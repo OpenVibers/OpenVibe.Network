@@ -642,18 +642,21 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     let onlineBase = null;
     let onlineBaseAt = 0;
     let onlineBaseVersion = -1;
-    let onlineInflight = null;   // { version, promise }: one read at a time per version of people's choices
-    /** { base, version }: the list and the version of people's choices it was read under (checked when it was returned). */
-    async function readOnlineBase(nowMs) {
-        if (onlineBase && onlineBaseVersion === seen.choicesVersion() && nowMs - onlineBaseAt < ONLINE_TTL_MS) return { base: onlineBase, version: onlineBaseVersion };
+    let onlineBaseSnap = null;   // the presence snapshot the list was made from (the people counts' reading's)
+    let onlineInflight = null;   // { version, snap, promise }: one read at a time per version of people's choices and snapshot
+    /** { base, version }: the list and the version of people's choices it was read under (checked when it was returned).
+     *  `snap`: the snapshot the people counts' reading counted, so the names and the guests' split are of the same people
+     *  as the number beside them (null: the reading's here now failed, the list is of now). */
+    async function readOnlineBase(nowMs, snap = null) {
+        if (onlineBase && onlineBaseVersion === seen.choicesVersion() && onlineBaseSnap === snap && nowMs - onlineBaseAt < ONLINE_TTL_MS) return { base: onlineBase, version: onlineBaseVersion };
         // A list read before someone changed who may see them is never used: it is read again, and after three
         // changes in a row it names nobody rather than someone who has just said no.
         let base = null;
         for (let tries = 0; tries < 3; tries++) {
             const version = seen.choicesVersion();
-            if (!onlineInflight || onlineInflight.version !== version) {
-                const run = { version, promise: null };
-                run.promise = buildOnlineBase(nowMs).finally(() => { if (onlineInflight === run) onlineInflight = null; });
+            if (!onlineInflight || onlineInflight.version !== version || onlineInflight.snap !== snap) {
+                const run = { version, snap, promise: null };
+                run.promise = buildOnlineBase(nowMs, snap).finally(() => { if (onlineInflight === run) onlineInflight = null; });
                 onlineInflight = run;
             }
             base = await onlineInflight.promise;
@@ -661,13 +664,14 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 onlineBase = base;
                 onlineBaseAt = nowMs;
                 onlineBaseVersion = version;
+                onlineBaseSnap = snap;
                 return { base, version };
             }
         }
         return { base: { ...base, visible: [] }, version: null };
     }
-    async function buildOnlineBase(nowMs) {
-        const snap = seen.snapshot(nowMs);
+    async function buildOnlineBase(nowMs, counted = null) {
+        const snap = counted || seen.snapshot(nowMs);
         const subjects = [...snap.members.keys()];
         let rows = [];
         if (subjects.length) {
@@ -746,7 +750,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const c = await counts.read(nowMs);
         // The named list is read after every other wait, and checked again with no wait between the check and the answer:
         // someone who turns Invisible (or stops being listed) while this answer waited is never named in it.
-        const { base: read, version } = await readOnlineBase(nowMs);
+        const { base: read, version } = await readOnlineBase(nowMs, typeof counts.snapshotOf === 'function' ? counts.snapshotOf(c) : null);
         const base = version !== null && version === seen.choicesVersion() ? read : { ...read, visible: [] };
         const here = c.here_now;
         const day = c.today && (c.today.n > 0 || c.today.peak > 0)

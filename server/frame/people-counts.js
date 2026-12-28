@@ -14,6 +14,7 @@
  *                                               Network never lowers it)
  *   }
  *   daily(sinceDay)  → Map day → people, the finished days (feed_peaks)
+ *   snapshotOf(reading) → the presence snapshot (frame/seen.js) its here now counted, for the footer's names
  *   WORDS            what each number is called, wherever it is shown
  *
  * One reading per clock minute: every caller in the same minute gets the same numbers, and no caller keeps one past
@@ -34,9 +35,14 @@ function secondsLeft(at) {
 function createPeopleCounts({ db, seen = require('./seen'), now = Date.now } = {}) {
     let memo = null;   // { minute, promise }
     let top = { day: '', n: 0, at: null };   // the most at once any reading of the day saw: feed_peaks is written every 2 minutes only
+    // reading → the presence snapshot its here now counted. Kept beside the reading (never in it, so never in an answer):
+    // the footer names people and splits the guests from this same snapshot, so it never shows more faces or guests than
+    // the number beside them (snapshotOf).
+    const snapshots = new WeakMap();
 
-    async function hereNow(at) {
+    async function hereNow(at, keep = () => {}) {
         const snap = seen.snapshot(at);
+        keep(snap);
         const subjects = [...snap.members.keys()];
         // A test, banned or deleted account seen in the window is counted out (an id Network has no row for still counts).
         const out = subjects.length ? await db.prepare(`SELECT subject_id FROM users WHERE subject_id = ANY(?)
@@ -84,10 +90,18 @@ function createPeopleCounts({ db, seen = require('./seen'), now = Date.now } = {
     }
 
     async function measure(at) {
-        const here = await hereNow(at).catch((err) => { console.warn('[People counts] here now:', err.message); return null; });
+        let snap = null;
+        const here = await hereNow(at, (s) => { snap = s; }).catch((err) => { console.warn('[People counts] here now:', err.message); return null; });
         observe(at, here);
         const day = await today(at, here).catch((err) => { console.warn('[People counts] today:', err.message); return null; });
-        return { at: new Date(at).toISOString(), day: dayOf(at), here_now: here, today: day };
+        const reading = { at: new Date(at).toISOString(), day: dayOf(at), here_now: here, today: day };
+        if (here && snap) snapshots.set(reading, snap);
+        return reading;
+    }
+
+    /** The presence snapshot a reading's here now was counted from (null when its here now failed). */
+    function snapshotOf(reading) {
+        return (reading && typeof reading === 'object' && snapshots.get(reading)) || null;
     }
 
     /** This minute's reading: the first caller of a minute measures, every other caller of that minute shares it. */
@@ -111,7 +125,7 @@ function createPeopleCounts({ db, seen = require('./seen'), now = Date.now } = {
         return new Map(rows.map((r) => [r.day, whole(r.members_day) + whole(r.guests_day)]));
     }
 
-    return { read, daily };
+    return { read, daily, snapshotOf };
 }
 
 // The feed's two Report cards say these numbers in their titles and side numbers: the collector writes them with these

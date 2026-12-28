@@ -289,6 +289,39 @@ const MIN = 60_000;
         assert.strictEqual(morning.here_now.guests, 1, 'the next minute still sees the guest here now');
         assert.ok(morning.today.guests >= 1, 'and today');
         seen.reset();
+
+        // The footer's faces and its guests' split are of the people its number counted: someone who comes later in the
+        // same minute is not named under a count that leaves them out (14:00:40 named 2 members and 1 guest under "1 here now").
+        for (const s of [OTHER, LATER]) {
+            await db.prepare('UPDATE users SET online_listed = 1 WHERE subject_id = ?').run(s);
+            await db.prepare("UPDATE person_presence SET show_status = 1, state = 'auto' WHERE subject_id = ?").run(s);
+        }
+        let t29 = Date.parse('2026-12-29T09:00:05Z');
+        seen.seenMember(OTHER, 'live', t29);
+        const pc29 = counts.createPeopleCounts({ db, seen, now: () => t29 });
+        const strip = await createFrameService(db, { services: { live: { internalUrl: 'http://127.0.0.1:1' }, report: { internalUrl: 'http://127.0.0.1:1' } } }, null,
+            { now: () => t29, people: pc29 });
+        const stripApp = express(); stripApp.use('/api/frame', strip.router);
+        const stripServer = await new Promise((r) => { const sv = stripApp.listen(0, '127.0.0.1', () => r(sv)); });
+        const viaStrip = async () => (await fetch(`http://127.0.0.1:${stripServer.address().port}/api/frame/online?site=live`)).json();
+        const shown = (o) => ({ total: o.total, members: o.members, guests: o.guests, named: o.people.map((p) => p.username).sort(), split: o.guest_sites.reduce((a, g) => a + g.n, 0) });
+        assert.deepStrictEqual(shown(await strip.online('live')), { total: 1, members: 1, guests: 0, named: ['pc_other'], split: 0 });
+        t29 += 30_000;   // past the list's own 30 seconds, still in the minute
+        seen.seenMember(LATER, 'live', t29);
+        seen.seenGuest('192.0.2.10', 'Mozilla/5.0 Firefox/132', t29, 'live');
+        t29 += 5_000;
+        assert.deepStrictEqual(shown(await strip.online('live')), { total: 1, members: 1, guests: 0, named: ['pc_other'], split: 0 },
+            'the same minute: no face and no guest the number beside them leaves out');
+        assert.deepStrictEqual(shown(await viaStrip()), { total: 1, members: 1, guests: 0, named: ['pc_other'], split: 0 }, 'and so says GET /api/frame/online');
+        t29 = Date.parse('2026-12-29T09:01:05Z');
+        assert.deepStrictEqual(shown(await viaStrip()), { total: 3, members: 2, guests: 1, named: ['pc_later', 'pc_other'], split: 1 }, 'the next minute: all of them, together');
+        // The list made from the reading's snapshot still follows people's choices within the minute.
+        await db.prepare("UPDATE person_presence SET state = 'invisible' WHERE subject_id = ?").run(LATER);
+        seen.choicesChanged();
+        assert.deepStrictEqual(shown(await viaStrip()).named, ['pc_other'], 'turned Invisible in the minute: no longer named');
+        await new Promise((r) => stripServer.close(r));
+        strip.stop && strip.stop();
+        seen.reset();
     } finally {
         await new Promise((r) => server.close(r));
         footer.stop && footer.stop();
