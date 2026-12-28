@@ -53,4 +53,51 @@ function createSsoCheckRoute(getCtx) {
     };
 }
 
-module.exports = { createSsoCheckRoute, allowedOrigin, renderCheck };
+// ═══════════════════════════════════════════════════════════════
+// POST /sso/sync — the httpOnly ov_sso cookie follows the page cookie, nothing else.
+//
+// The sign-in page's account chooser switches the browser's session by writing the ov_token page cookie itself; ov_sso,
+// which /sso/check reads for every other OpenVibe site, is httpOnly and only the server can move it. This answer sets
+// ov_sso to the ov_token cookie the request carried, when that is a person's session, and clears it otherwise. It never
+// writes ov_token and carries no token in its body: a late answer can make ov_sso name only what the page cookie was
+// when the request left, which the page compares with its cookie when the answer arrives (and asks again if they
+// differ), so a sign-out or another switch that landed meanwhile is never undone. Same-origin JSON requests only: a
+// write another site started is refused before anything is read.
+// ═══════════════════════════════════════════════════════════════
+function sameOriginWrite(req) {
+    const site = req.get('sec-fetch-site');
+    if (site && site !== 'same-origin') return false;
+    const origin = req.get('origin');
+    if (origin) {
+        try {
+            const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+            if (new URL(origin).host.toLowerCase() !== host) return false;
+        } catch { return false; }
+    }
+    return !!req.is('application/json');
+}
+
+function createSsoSyncRoute(getCtx) {
+    return async function ssoSync(req, res) {
+        res.setHeader('Cache-Control', 'no-store');
+        if (!sameOriginWrite(req)) return res.status(403).json({ error: 'Same-origin request required' });
+        const { verifySession, SSO_COOKIE } = require('./session');
+        const token = (req.cookies && req.cookies.ov_token) || null;
+        let user = null;
+        if (token) {
+            let out;
+            try { out = await verifySession(token, getCtx(req)); } catch { return res.status(503).json({ error: 'Try again' }); }
+            if (out && !out.error && out.user && !out.user.is_anon) user = out.user;
+        }
+        if (user) {
+            res.cookie('ov_sso', token, SSO_COOKIE);
+            res.set('Set-Login', 'logged-in');
+        } else {
+            res.clearCookie('ov_sso', { path: '/', sameSite: 'None', secure: true, httpOnly: true });
+            res.set('Set-Login', 'logged-out');
+        }
+        res.json({ ok: true, signed_in: !!user });
+    };
+}
+
+module.exports = { createSsoCheckRoute, createSsoSyncRoute, allowedOrigin, renderCheck };

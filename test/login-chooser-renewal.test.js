@@ -41,8 +41,11 @@ const SCHEDULED = { delete_after: '2027-02-01T00:00:00Z' };
  * stored unless the request went with credentials: 'omit'. `meStatus` is the account check's status (401: the page
  * asks /api/auth/refresh, which answers with `renews` and sets the cookies the same way). `before(path)` runs as the
  * request reaches the server, `after(path)` once its answer (and Set-Cookie) arrived, before the page reads it.
+ * POST /sso/sync sets the httpOnly ov_sso cookie to the page cookie the request carried when it left (before `before`
+ * ran), or clears it when there was none; it never writes the page cookie. `sync` 'down' makes it answer 503 and
+ * 'offline' makes it fail, writing nothing either way.
  */
-function harness({ renews = () => null, deletion = null, before = () => {}, after = () => {}, meStatus = 200, isOAuth = true } = {}) {
+function harness({ renews = () => null, deletion = null, before = () => {}, after = () => {}, meStatus = 200, isOAuth = true, sync = 'up' } = {}) {
     const calls = [];
     let sso = '';
     const toasts = [];
@@ -71,8 +74,16 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
             const method = opts.method || 'GET';
             const body = opts.body ? JSON.parse(opts.body) : null;
             const bearer = ((opts.headers && opts.headers.Authorization) || '').replace(/^Bearer /, '') || null;
-            calls.push({ method, path: p, bearer, body, credentials: opts.credentials });
+            const carried = opts.credentials === 'omit' ? '' : (String(ctx.document.cookie).match(/ov_token=([^;]*)/) || [])[1] || '';
+            calls.push({ method, path: p, bearer, body, credentials: opts.credentials, cookie: carried });
             before(p, method);
+            if (p === '/sso/sync') {
+                if (sync === 'offline') throw new TypeError('Failed to fetch');
+                if (sync === 'down') return answer(503, { error: 'Try again' });
+                sso = carried;
+                after(p, method);
+                return answer(200, { ok: true, signed_in: !!carried });
+            }
             // POST /api/auth/logout clears both session cookies (the page's and the httpOnly ov_sso).
             if (p === '/api/auth/logout') { ctx.document.cookie = ''; sso = ''; return answer(200, { ok: true }); }
             if (p === '/oauth/confirm') return answer(200, { redirect: `https://app.example/cb?code=for_${body.token}&state=s1` });
@@ -105,7 +116,7 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
             store.set('openvibe_active_account', String(user.id));
             return entry;
         },
-        forgetRegistered() {}, showAuthForm() {}, prefillAccount() {}, clearLocalAuthState() {}, removeAccount() {},
+        forgetRegistered() {}, showAuthForm() {}, showChooser() {}, prefillAccount() {}, clearLocalAuthState() {}, removeAccount() {},
         rememberChoice() {}, goBack: () => { wentBack = true; }, setActivePanel() {},
         askPurposes: async () => null, askEmailAddress: async () => null,
         escapeHtml: (s) => s, toast: (m, kind) => toasts.push(`${kind}: ${m}`),
@@ -376,74 +387,125 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
     }
 
     // Outside an app sign-in, a switch from A to a saved B that is due for renewal: the check goes without cookies, so
-    // its renewal no longer moved the httpOnly ov_sso cookie, and the page writes only ov_token: another OpenVibe site's
-    // /sso/check still read A's session. Once the pick stands the page asks /api/auth/refresh with B's token, whose answer
-    // sets both cookies to B's renewal, and that renewal becomes the stored and saved session.
+    // its renewal does not move the httpOnly ov_sso cookie, and the page writes only ov_token. Once the pick stands the
+    // page asks POST /sso/sync, whose answer makes ov_sso the page cookie it carried (B's renewal) and writes nothing
+    // else: another OpenVibe site's /sso/check sees B, not A.
     {
-        const h = harness({
-            isOAuth: false,
-            renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_r1' : t === 'tok_r1' && p === '/api/auth/refresh' ? 'tok_r2' : null),
-        });
+        const h = harness({ isOAuth: false, renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_r1' : null) });
         h.switchTo(3, 'tok_A');
         await h.pick();
         assert.deepStrictEqual(h.toasts.filter((t) => t.startsWith('error')), [], `no error: ${h.toasts.join(' | ')}`);
-        assert.strictEqual(h.sso(), 'tok_r2', 'the SSO cookie other sites read is B\'s session now, not A\'s');
-        assert.strictEqual(h.cookie(), 'tok_r2');
-        assert.strictEqual(h.store.get('ov_token'), 'tok_r2');
+        assert.strictEqual(h.sso(), 'tok_r1', 'the SSO cookie other sites read is B\'s session now, not A\'s');
+        assert.strictEqual(h.cookie(), 'tok_r1');
+        assert.strictEqual(h.store.get('ov_token'), 'tok_r1');
         assert.strictEqual(h.store.get('openvibe_active_account'), '7');
-        assert.strictEqual(JSON.parse(h.store.get('openvibe_accounts')).find((a) => a.id === 7).token, 'tok_r2');
-        const refresh = h.calls.find((c) => c.path === '/api/auth/refresh');
-        assert.strictEqual(refresh.bearer, 'tok_r1', 'asked with the renewal the check made');
-        assert.notStrictEqual(refresh.credentials, 'omit', 'its answer may set the cookies');
+        assert.strictEqual(JSON.parse(h.store.get('openvibe_accounts')).find((a) => a.id === 7).token, 'tok_r1');
+        const syncs = h.calls.filter((c) => c.path === '/sso/sync');
+        assert.strictEqual(syncs.length, 1);
+        assert.strictEqual(syncs[0].method, 'POST');
+        assert.strictEqual(syncs[0].bearer, null, 'no token goes with it: the server reads the page cookie');
+        assert.strictEqual(syncs[0].cookie, 'tok_r1', 'sent once the page cookie is B\'s');
+        assert.ok(!h.calls.some((c) => c.path === '/api/auth/refresh'), 'no refresh whose answer writes both cookies');
+        assert.ok(h.toasts.includes('success: Switched to ana'), h.toasts.join(' | '));
         assert.ok(h.wentBack(), 'and the page goes back as B');
         assert.deepStrictEqual(h.confirmTokens(), [], 'no app is involved');
     }
 
     // The same switch with no renewal due on the check: B's session still reaches the SSO cookie.
     {
-        const h = harness({ isOAuth: false, renews: (t, p) => (t === 'tok_old' && p === '/api/auth/refresh' ? 'tok_r' : null) });
+        const h = harness({ isOAuth: false });
         h.switchTo(3, 'tok_A');
         await h.pick();
-        assert.strictEqual(h.sso(), 'tok_r');
-        assert.strictEqual(h.store.get('ov_token'), 'tok_r');
+        assert.strictEqual(h.sso(), 'tok_old');
+        assert.strictEqual(h.store.get('ov_token'), 'tok_old');
         assert.ok(h.wentBack());
     }
 
-    // A full sign-out in another tab that lands while that cookie request is out: its answer wrote the cookies back, so
-    // the page clears them again (POST /api/auth/logout) and does not go on as B.
-    {
-        let h = null;
-        h = harness({
-            isOAuth: false,
-            renews: (t, p) => (t === 'tok_old' && p === '/api/auth/refresh' ? 'tok_r' : null),
-            before: (p) => {
-                if (p !== '/api/auth/refresh') return;
-                for (const k of ['ov_token', 'openvibe_accounts', 'openvibe_active_account']) h.store.delete(k);
-                h.logout();
-            },
+    // B's check renews, then the cookie request gets no answer (the server is down, or the browser offline): ov_sso still
+    // names A. Before, the chooser still announced B and went back, and other sites' /sso/check saw A. Now the switch is
+    // not announced: the page is put back as it was at the pick (A's token, A active, A's page cookie), matching ov_sso.
+    for (const sync of ['down', 'offline']) {
+        const h = harness({
+            isOAuth: false, sync,
+            renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_r1' : null),
         });
         h.switchTo(3, 'tok_A');
         await h.pick();
-        assert.strictEqual(h.sso(), '', 'the SSO cookie is cleared again');
+        assert.ok(!h.wentBack(), `${sync}: the page does not go back as B`);
+        assert.ok(!h.toasts.some((t) => t.startsWith('success')), `${sync}: nothing announces B: ${h.toasts.join(' | ')}`);
+        assert.ok(h.toasts.some((t) => /did not answer, so you are still signed in as before/.test(t)), `${sync}: ${h.toasts.join(' | ')}`);
+        assert.strictEqual(h.sso(), 'tok_A', `${sync}: other sites still see A`);
+        assert.strictEqual(h.cookie(), 'tok_A', `${sync}: and so does this page`);
+        assert.strictEqual(h.store.get('ov_token'), 'tok_A');
+        assert.strictEqual(h.store.get('openvibe_active_account'), '3');
+    }
+
+    // The cookie request's own answer can be late: a sign-out or a switch lands while it is out (the hook runs on the
+    // request this page makes to move the cookies, whichever it is). `renews` lets an older page's refresh renew B.
+    const lateRenews = (t, p) => (p === '/api/auth/refresh' ? `${t}_r` : null);
+    const whileOut = (h, fn) => { let done = false; return (p) => { if (!done && (p === '/sso/sync' || p === '/api/auth/refresh')) { done = true; fn(h); } }; };
+
+    // POST /api/auth/logout alone (both cookies cleared, the stored token left) while it is out. Before, the refresh's
+    // late answer wrote both cookies back and the page took that for B's session: signed in again here and on every site.
+    {
+        let h = null;
+        h = harness({ isOAuth: false, renews: lateRenews, before: (p) => hook(p) });
+        const hook = whileOut(h, (x) => x.logout());
+        h.switchTo(3, 'tok_A');
+        await h.pick();
+        assert.strictEqual(h.sso(), '', 'the SSO cookie stays cleared: other sites see the sign-out');
         assert.strictEqual(h.cookie(), '', 'and the page cookie');
-        assert.strictEqual(h.store.get('ov_token'), undefined, 'the renewal is not stored');
+        assert.ok(!h.wentBack(), 'the page does not go on as B');
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+        const syncs = h.calls.filter((c) => c.path === '/sso/sync');
+        assert.deepStrictEqual(syncs.map((c) => c.cookie), ['tok_old', ''], 'the late answer named B; asked again, ov_sso follows the cleared page cookie');
+    }
+
+    // A full sign-out in another tab while it is out (storage and cookies cleared): the same.
+    {
+        let h = null;
+        h = harness({ isOAuth: false, renews: lateRenews, before: (p) => hook(p) });
+        const hook = whileOut(h, (x) => {
+            for (const k of ['ov_token', 'openvibe_accounts', 'openvibe_active_account']) x.store.delete(k);
+            x.logout();
+        });
+        h.switchTo(3, 'tok_A');
+        await h.pick();
+        assert.strictEqual(h.sso(), '', 'the SSO cookie is cleared');
+        assert.strictEqual(h.cookie(), '', 'and the page cookie');
+        assert.strictEqual(h.store.get('ov_token'), undefined, 'nothing is stored');
         assert.ok(!h.wentBack(), 'the page does not go on as B');
         assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
     }
 
-    // A switch to C in another tab that lands while it is out: C's page cookie is put back, B is not taken.
+    // A switch to C in another tab while it is out (C's page cookie and ov_sso). Before, the late answer left ov_sso as
+    // B's renewal and the page put back only C's page cookie: this page was C, every other site B. Now both are C.
     {
         let h = null;
-        h = harness({
-            isOAuth: false,
-            renews: (t, p) => (t === 'tok_old' && p === '/api/auth/refresh' ? 'tok_r' : null),
-            before: (p) => { if (p === '/api/auth/refresh') h.switchTo(9, 'tok_C'); },
-        });
+        h = harness({ isOAuth: false, renews: lateRenews, before: (p) => hook(p) });
+        const hook = whileOut(h, (x) => x.switchTo(9, 'tok_C'));
         h.switchTo(3, 'tok_A');
         await h.pick();
+        assert.strictEqual(h.sso(), 'tok_C', 'other sites see C, not B');
         assert.strictEqual(h.cookie(), 'tok_C');
         assert.strictEqual(h.store.get('ov_token'), 'tok_C');
+        assert.strictEqual(h.store.get('openvibe_active_account'), '9');
         assert.ok(!h.wentBack());
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+    }
+
+    // The page cookie keeps moving under every answer (it never settles): both cookies are cleared rather than leave
+    // ov_sso naming an account this page no longer is.
+    {
+        let n = 0;
+        let h = null;
+        h = harness({ isOAuth: false, before: (p) => { if (p === '/sso/sync') h.ctx.document.cookie = `ov_token=tok_X${++n}`; } });
+        h.switchTo(3, 'tok_A');
+        await h.pick();
+        assert.strictEqual(h.sso(), '', 'cleared (POST /api/auth/logout)');
+        assert.strictEqual(h.cookie(), '');
+        assert.ok(!h.wentBack());
+        assert.ok(h.calls.filter((c) => c.path === '/sso/sync').length <= 4, 'a bounded number of requests');
     }
 
     // The sign-in page's deletion banner reads the status of the active account while it is picked, and that read

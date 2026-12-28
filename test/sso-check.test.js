@@ -1,12 +1,13 @@
 'use strict';
 // GET /sso/check — origin allow-list, headers that let exactly one OpenVibe origin frame it,
-// and the postMessage payload for signed-in / signed-out browsers.
+// and the postMessage payload for signed-in / signed-out browsers. POST /sso/sync — the httpOnly ov_sso cookie follows
+// the page cookie the request carried (the account chooser's switch), never the other way round, same-origin only.
 //   node test/sso-check.test.js
 const assert = require('assert');
 const http = require('http');
 const express = require('express');
 const cookieParser = require('cookie-parser');
-const { allowedOrigin, renderCheck, createSsoCheckRoute } = require('../server/auth/sso-check');
+const { allowedOrigin, renderCheck, createSsoCheckRoute, createSsoSyncRoute } = require('../server/auth/sso-check');
 
 assert.strictEqual(allowedOrigin('https://openvibe.tools'), 'https://openvibe.tools');
 assert.strictEqual(allowedOrigin('https://openvibe.space'), 'https://openvibe.space');
@@ -52,6 +53,7 @@ const secret = 'test-secret';
 const config = { jwt: { issuer: 'https://openvibe.network', expiresIn: '1h' } };
 const db = { prepare: () => ({ get: (id) => ({ id, username: 'goosely', is_banned: 0, token_valid_after: null }) }) };
 app.get('/sso/check', createSsoCheckRoute(() => ({ db, publicKey: secret, config })));
+app.post('/sso/sync', createSsoSyncRoute(() => ({ db, publicKey: secret, config })));
 const server = http.createServer(app);
 (async () => {
     await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -76,6 +78,47 @@ const server = http.createServer(app);
     assert.ok(r.body.includes('"signedIn":true'), 'the page cookie works too');
     r = await get('?origin=https://openvibe.community', `ov_sso=not-a-jwt`);
     assert.ok(r.body.includes('"signedIn":false'), 'garbage cookie → signed out, still 200');
+
+    // POST /sso/sync: ov_sso becomes the page cookie the request carried; ov_token itself is never written.
+    const sync = (cookie, headers = {}) => fetch(`${base}/sso/sync`, {
+        method: 'POST', body: '{}',
+        headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: base, ...(cookie ? { cookie } : {}), ...headers },
+    }).then(async (res) => ({ status: res.status, headers: res.headers, cookies: res.headers.getSetCookie(), body: await res.json().catch(() => null) }));
+    const ssoSet = (cookies) => cookies.find((c) => c.startsWith('ov_sso='));
+    const B = jwt.sign({ sub: 8, id: 8, username: 'bea' }, secret, { issuer: config.jwt.issuer, expiresIn: '1h' });
+    r = await sync(`ov_token=${B}; ov_sso=${token}`);
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(r.body, { ok: true, signed_in: true }, 'no token in the answer');
+    assert.ok(ssoSet(r.cookies) && ssoSet(r.cookies).startsWith(`ov_sso=${B};`), 'ov_sso is the page cookie\'s session now');
+    assert.ok(/HttpOnly/i.test(ssoSet(r.cookies)) && /SameSite=None/i.test(ssoSet(r.cookies)) && /Secure/i.test(ssoSet(r.cookies)), ssoSet(r.cookies));
+    assert.ok(!r.cookies.some((c) => c.startsWith('ov_token=')), 'the page cookie is never written: a late answer cannot restore it');
+    assert.strictEqual(r.headers.get('set-login'), 'logged-in');
+    assert.ok(/no-store/.test(r.headers.get('cache-control')));
+    // No page cookie (signed out meanwhile): ov_sso is cleared, not left naming the account before.
+    r = await sync(`ov_sso=${B}`);
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(r.body, { ok: true, signed_in: false });
+    assert.ok(/^ov_sso=;/.test(ssoSet(r.cookies)) && /Expires=Thu, 01 Jan 1970/.test(ssoSet(r.cookies)), 'cleared');
+    assert.ok(!r.cookies.some((c) => c.startsWith('ov_token=')));
+    assert.strictEqual(r.headers.get('set-login'), 'logged-out');
+    // A page cookie that is no person's session (garbage, a token for something else) is not copied.
+    r = await sync('ov_token=not-a-jwt');
+    assert.deepStrictEqual(r.body, { ok: true, signed_in: false });
+    assert.ok(/^ov_sso=;/.test(ssoSet(r.cookies)));
+    const fedcm = jwt.sign({ sub: 8, typ: 'fedcm' }, secret, { issuer: config.jwt.issuer, expiresIn: '1h' });
+    r = await sync(`ov_token=${fedcm}`);
+    assert.deepStrictEqual(r.body, { ok: true, signed_in: false }, 'a FedCM assertion is not a session');
+    // A write another site started is refused before anything is read or written.
+    for (const [why, headers] of [
+        ['another site (Sec-Fetch-Site)', { 'sec-fetch-site': 'cross-site' }],
+        ['a sibling subdomain', { 'sec-fetch-site': 'same-site' }],
+        ['a foreign Origin', { 'sec-fetch-site': '', origin: 'https://openvibe.tools' }],
+        ['a form post (not JSON)', { 'content-type': 'application/x-www-form-urlencoded' }],
+    ]) {
+        r = await sync(`ov_token=${B}`, headers);
+        assert.strictEqual(r.status, 403, why);
+        assert.deepStrictEqual(r.cookies, [], `${why}: no cookie written`);
+    }
 
     server.close();
     console.log('sso check: all checks passed');

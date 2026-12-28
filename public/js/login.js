@@ -780,11 +780,14 @@ function savedTokenOf(id) {
     } catch { return null; }
 }
 
-// The browser's session as the chooser was pressed: the stored token, the page cookie and the picked account's saved token.
+// The browser's session as the chooser was pressed: the stored token, the active account, the page cookie and the picked
+// account's saved token.
 function sessionAtPick(account) {
     let stored = null;
     try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
-    return { stored, cookie: pageCookieToken(), saved: savedTokenOf(account.id) || account.token };
+    let active = null;
+    try { active = localStorage.getItem('openvibe_active_account'); } catch { /* private mode */ }
+    return { stored, active, cookie: pageCookieToken(), saved: savedTokenOf(account.id) || account.token };
 }
 
 /**
@@ -858,7 +861,7 @@ async function selectAccount(account) {
     localStorage.setItem('openvibe_active_account', account.id);
     setAuthCookie(validToken);
 
-    await guardScheduledDeletion(validToken, () => continueAsAccount(account, validToken));
+    await guardScheduledDeletion(validToken, () => continueAsAccount(account, validToken, at));
 }
 
 // ── A scheduled deletion is offered before any sign-in continues ─────────────
@@ -931,57 +934,73 @@ async function guardScheduledDeletion(token, next) {
 }
 
 /**
+ * Make the httpOnly ov_sso cookie, which /sso/check reads for every other OpenVibe site, follow the ov_token page cookie
+ * (POST /sso/sync). Its answer writes only ov_sso, to the page cookie the request carried, and never ov_token.
+ * → that page cookie ('' for none) once the server answered, or null when it did not (then nothing was written).
+ */
+async function mirrorSsoCookie() {
+    const sent = pageCookieToken();
+    if (sent === null) return null;
+    try {
+        const res = await fetch(API_BASE + '/sso/sync', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', credentials: 'same-origin',
+        });
+        return res && res.ok ? sent : null;
+    } catch { return null; }
+}
+
+/**
  * Make the server's session cookies this account's, outside an app sign-in (there /oauth/confirm sets them). The
  * chooser's checks go without cookies (SESSION_CHECK) and the page can write only ov_token: the httpOnly ov_sso cookie
- * that /sso/check reads for every other OpenVibe site still named the account before the switch (before, a renewal's
- * Set-Cookie moved it, only when the picked token was due for one). Sent once the pick stood, like the confirm: one
- * POST /api/auth/refresh with this account's token sets both cookies to its renewal (the sign-in time stays), which the
- * page then takes as the session, when it still is. A sign-out or a switch that landed while it was out wins: the
- * cookies its answer wrote are put back (the other account's page cookie) or cleared again (POST /api/auth/logout),
- * and null is returned. Offline or refused, the switch stands as the page cookie alone, as before.
+ * that /sso/check reads still named the account before the switch. Once the pick stood and the page cookie is this
+ * account's, POST /sso/sync makes ov_sso the same session. → { token } when the switch stands on both cookies;
+ * { moved: true } when a sign-out or another switch landed meanwhile (that one wins); { failed: true } when the server
+ * did not answer, after the pick was undone.
+ *
+ * - The answer writes ov_sso only, and only to the page cookie its request carried. A sign-out or a switch that landed
+ *   while it was out shows as a page cookie other than that one when it arrives: ov_sso is asked to follow the page
+ *   cookie again (cleared after a sign-out, the other account after a switch), so a late answer never undoes either.
+ *   Should that not settle, POST /api/auth/logout clears both: signed out rather than seen as the wrong account.
+ * - No answer (offline, refused): ov_sso still names the account before the pick, so the switch is not announced as
+ *   done. The page is put back as it was at the pick (`at`: the stored token, the active account and the page cookie),
+ *   unless something else changed it meanwhile.
  */
-async function carrySessionCookies(account, token) {
+async function carrySessionCookies(account, token, at) {
     const sent = sessionStillIs(token);
-    if (!sent) return null;
-    let fresh = null;
-    try {
-        const res = await fetch(API_BASE + '/api/auth/refresh', {
-            method: 'POST',
-            headers: { Authorization: 'Bearer ' + sent, 'Content-Type': 'application/json' },
-            body: '{}',
-            credentials: 'same-origin',
-        });
-        const body = res.ok ? await res.json().catch(() => null) : null;
-        if (body && typeof body.token === 'string' && body.token && body.user && String(body.user.id) === String(account.id)) fresh = body.token;
-    } catch { /* offline: the page cookie alone */ }
-    let stored = null, active = null;
-    try { stored = localStorage.getItem('ov_token'); active = localStorage.getItem('openvibe_active_account'); } catch { /* private mode */ }
-    const cookie = pageCookieToken();
-    const stands = stored === sent && String(active) === String(account.id) && savedTokenOf(account.id) === sent
-        && (cookie === sent || (fresh !== null && cookie === fresh));
-    if (!stands) {
-        if (fresh !== null && cookie === fresh) {
-            if (stored && stored !== sent) setAuthCookie(stored);
-            else {
-                clearAuthCookie();
-                try { await fetch(API_BASE + '/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch { /* offline */ }
-            }
-        }
-        return null;
+    if (!sent) return { moved: true };
+    const standsAs = () => {
+        let stored = null, active = null;
+        try { stored = localStorage.getItem('ov_token'); active = localStorage.getItem('openvibe_active_account'); } catch { /* private mode */ }
+        return stored === sent && String(active) === String(account.id) && savedTokenOf(account.id) === sent && pageCookieToken() === sent;
+    };
+    let mirrored = await mirrorSsoCookie();
+    if (mirrored === null) {
+        if (at && standsAs()) undoPick(at);
+        return { failed: true };
     }
-    if (!fresh) return sent;
-    sessionRenewals.set(sent, fresh);
-    try { localStorage.setItem('ov_token', fresh); } catch { /* private mode */ }
-    setAuthCookie(fresh);
+    for (let i = 0; i < 3 && pageCookieToken() !== mirrored; i++) {
+        mirrored = await mirrorSsoCookie();
+        if (mirrored === null) break;
+    }
+    if (mirrored === null || pageCookieToken() !== mirrored) {
+        clearAuthCookie();
+        try { await fetch(API_BASE + '/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch { /* offline */ }
+        return { moved: true };
+    }
+    return standsAs() ? { token: sent } : { moved: true };
+}
+
+/** The page as it was when the chooser was pressed (sessionAtPick): the stored token, the active account, the page cookie. */
+function undoPick(at) {
     try {
-        const accounts = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
-        if (Array.isArray(accounts)) localStorage.setItem('openvibe_accounts', JSON.stringify(accounts.map((a) => (a && a.token === sent ? { ...a, token: fresh } : a))));
-    } catch { /* the saved list is a convenience */ }
-    return fresh;
+        if (at.stored) localStorage.setItem('ov_token', at.stored); else localStorage.removeItem('ov_token');
+        if (at.active) localStorage.setItem('openvibe_active_account', at.active); else localStorage.removeItem('openvibe_active_account');
+    } catch { /* private mode */ }
+    if (at.cookie) setAuthCookie(at.cookie); else clearAuthCookie();
 }
 
 /** The part of a saved-account sign-in that leaves this page (an OAuth app, or back to the site). */
-async function continueAsAccount(account, validToken) {
+async function continueAsAccount(account, validToken, at) {
     if (isOAuth) {
         // Call /oauth/confirm to get the redirect URL (after the purposes step, when the app asks for permission)
         try {
@@ -1012,8 +1031,12 @@ async function continueAsAccount(account, validToken) {
         }
     } else {
         // Not an app sign-in: this account is the active one now, once the server's session cookies say so too.
-        const carried = await carrySessionCookies(account, validToken);
-        if (!carried) {
+        const carried = await carrySessionCookies(account, validToken, at);
+        if (carried.failed) {
+            toast('OpenVibe.Network did not answer, so you are still signed in as before. Try again.', 'error');
+            return showChooser();
+        }
+        if (!carried.token) {
             toast('You signed out or switched account while this was open. Sign in again to continue.', 'error');
             return showAuthForm('login');
         }
