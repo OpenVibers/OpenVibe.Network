@@ -7,6 +7,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS role_since timestamptz;
 
 CREATE OR REPLACE FUNCTION users_role_since() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    IF TG_OP = 'INSERT' THEN   -- the first admin of a new installation is made with the role
+        IF NEW.role IN ('global_mod', 'admin') THEN NEW.role_since := clock_timestamp(); END IF;
+        RETURN NEW;
+    END IF;
     IF NEW.role IS DISTINCT FROM OLD.role OR NEW.is_banned IS DISTINCT FROM OLD.is_banned
         OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at OR NEW.merged_into IS DISTINCT FROM OLD.merged_into THEN
         NEW.role_since := clock_timestamp();
@@ -15,7 +19,7 @@ BEGIN
 END $$;
 
 DROP TRIGGER IF EXISTS users_role_since ON users;
-CREATE TRIGGER users_role_since BEFORE UPDATE OF role, is_banned, deleted_at, merged_into ON users
+CREATE TRIGGER users_role_since BEFORE INSERT OR UPDATE OF role, is_banned, deleted_at, merged_into ON users
     FOR EACH ROW EXECUTE FUNCTION users_role_since();
 
 -- Today's staff: known to hold it now, and any later change is another time.

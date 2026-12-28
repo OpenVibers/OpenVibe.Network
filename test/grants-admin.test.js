@@ -117,6 +117,7 @@ assert.deepStrictEqual([ev.payload.change, ev.payload.actor_subject, ev.actor.ty
     // Since when (role_since): the same while nothing changes, another time after the role was taken away and given back, whichever way.
     const since = async () => (await call('GET', '/api/v1/staff/moderators')).body.staff.find((s) => s.username === 'mod').role_since;
     const set = (sql) => db.prepare(`UPDATE users SET ${sql} WHERE username = 'mod'`).run();
+    assert.ok(await since(), 'also somebody whose account was made with the role, as a new installation makes its first admin');
     await set("role = 'user'"); await set("role = 'global_mod'");
     const t1 = await since(); assert.match(t1, /^\d{4}-\d\d-\d\dT[\d:.]+Z$/);
     await set("display_name = 'Mod'"); await set("role = 'global_mod'");
