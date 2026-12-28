@@ -83,5 +83,49 @@ const figures = (n) => n.all((x) => x.tagName === 'FIGURE');
         assert.strictEqual(sockets, 0, 'the late answer opens no video connection for the card that is gone');
     }
 
+    // 3. Show my screen and Watch a desk, then a redraw before the start answers: the late answer mounts no player on
+    //    the card that is gone, and nothing reads /screen for it afterwards.
+    for (const which of ['screen', 'desk']) {
+        const releases = [];
+        const p = page({ answers: (m, url) => {
+            if (url === '/api/v1/machines/roles') return { roles: [] };
+            if (m === 'GET' && url === '/api/v1/machines') {
+                const one = machine();
+                one.controls.screen.live = false;
+                one.controls.desk = { available: true };
+                return { machines: [one] };
+            }
+            if (m === 'GET' && url === '/api/v1/machines/dev_S/desks') return { desks: [{ desk: 'agent-1', kind: 'desk' }] };
+            if (m === 'POST' && url === '/api/v1/machines/dev_S/screen') return new Promise((r) => { releases.push(r); });
+            if (m === 'GET' && url === '/api/v1/machines/dev_S/screen') return { live: false, state: 'off', online: true };
+            return {};
+        } });
+        await p.sandbox.loadMachines();
+        await flush();
+        const old = p.ids['mc-list'].children[0];
+        const buttons = old.all((n) => n.tagName === 'BUTTON');
+        if (which === 'screen') {
+            buttons.find((b) => /Show my screen/.test(b.textContent)).click();
+        } else {
+            buttons.find((b) => /See its desks/.test(b.textContent)).click();
+            await flush();
+            old.all((n) => n.tagName === 'BUTTON' && /Watch and take over/.test(n.textContent))[0].click();
+        }
+        await flush();
+        assert.strictEqual(releases.length, 1, `${which}: the start is on its way`);
+        await p.sandbox.loadMachines();
+        await flush();
+        const reads = screenReads(p);
+        releases[0]({ ok: true });
+        await flush();
+        assert.ok(!old._mcPlayer, `${which}: the late start mounts no player on the card that is gone`);
+        assert.strictEqual(figures(old).length, 0, `${which}: and no picture`);
+        assert.strictEqual(screenReads(p), reads, `${which}: the gone card does not read its screen`);
+        await p.tick();
+        await flush();
+        assert.strictEqual(screenReads(p), reads, `${which}: nor later, off the page`);
+        assert.ok(!/Showing/.test(p.ids['mc-status'].textContent), `${which}: no "Showing" for a picture that is not there`);
+    }
+
     console.log('machines-redraw-stops-screen: a redraw stops the old card\'s screen, its picture and its polling');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -651,8 +651,9 @@ function mcScreenBlock(card, m) {
         show.disabled = true;
         try {
             await apiFetch(`/api/v1/machines/${encodeURIComponent(m.id)}/screen`, { method: 'POST', body: JSON.stringify({ desk: 'main' }) });
+            // The list was drawn again while the start was on its way: the card is gone, and so is its picture.
+            if (!mcMountPlayer(card, block, m, 'main', true)) return;
             mcSay('Showing the screen: the picture appears in a few seconds.');
-            mcMountPlayer(card, block, m, 'main', true);
             show.hidden = true;
         } catch (e) { mcSay(e.message || 'The screen could not be shown.', true); }
         finally { show.disabled = false; }
@@ -822,7 +823,7 @@ function mcDesksBlock(card, m) {
                 watch.disabled = true;
                 try {
                     await apiFetch(`/api/v1/machines/${encodeURIComponent(m.id)}/screen`, { method: 'POST', body: JSON.stringify({ desk: desk.desk }) });
-                    mcMountPlayer(card, block, m, desk.desk, true);
+                    if (!mcMountPlayer(card, block, m, desk.desk, true)) return;
                     mcSay(`Showing ${desk.desk}.`);
                 } catch (e) { mcSay(e.message || 'The desk could not be shown.', true); }
                 finally { watch.disabled = false; }
@@ -964,8 +965,12 @@ function mcPlayStream(video, url, say) {
     return { stop() { stopped = true; if (timer) { clearTimeout(timer); timer = null; } teardown(); video.hidden = true; } };
 }
 
-/** Mount one player on the card (stopping any other) and poll the screen's state for its viewer URL. */
+/**
+ * Mount one player on the card (stopping any other) and poll the screen's state for its viewer URL. A card a redraw
+ * took away (mcRedrawList) gets none: a start that answers late would otherwise poll and stream off the page. Null then.
+ */
 function mcMountPlayer(card, block, m, desk, takeOver) {
+    if (!card || card._mcGone) return null;
     mcUnmountPlayer(card);
     const figure = mcEl('figure', 'mc-screen', [], { tabindex: '0', 'data-desk': desk });
     const video = mcEl('video', '', [], { muted: '', autoplay: '', playsinline: '' });
@@ -1017,7 +1022,7 @@ function mcUnmountPlayer(card) {
 
 /** Draw the machines list anew: every card's live screen stops first, so a card that is gone streams and polls no more. */
 function mcRedrawList(list, kids) {
-    for (const card of list.querySelectorAll('[data-machine]')) mcUnmountPlayer(card);
+    for (const card of list.querySelectorAll('[data-machine]')) { card._mcGone = true; mcUnmountPlayer(card); }
     list.replaceChildren(...kids);
 }
 

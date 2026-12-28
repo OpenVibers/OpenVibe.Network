@@ -192,6 +192,7 @@ function setAuthCookie(token) {
 }
 
 function clearLocalAuthState() {
+    forgetRegistered();
     clearAuthCookie();
     localStorage.removeItem('ov_token');
     localStorage.removeItem('openvibe_active_account');
@@ -557,8 +558,11 @@ async function postConfirm(token, consent, emailAddressId) {
 async function confirmWithPurposes(token) {
     let out, consent, emailAddressId;
     const before = (document.querySelector('.form-panel.active') || {}).id || 'panel-chooser';
+    const restore = () => setActivePanel(before, { showTabs: before === 'panel-login' || before === 'panel-register', showExtras: true });
     for (let step = 0; step < 3; step++) {
-        out = await postConfirm(token, consent, emailAddressId);
+        // A dropped connection (fetch rejects) after the person answered: back to the form they came from, where the
+        // caller shows the error and the person can press again, not on a permissions panel whose Continue is spent.
+        try { out = await postConfirm(token, consent, emailAddressId); } catch (err) { restore(); throw err; }
         if (!out.res.ok || !out.data) break;
         if (out.data.email_choice) {
             oauthConfirmInFlight = false;
@@ -575,7 +579,7 @@ async function confirmWithPurposes(token) {
         }
         break;
     }
-    if (!out?.res.ok) setActivePanel(before, { showTabs: before === 'panel-login' || before === 'panel-register', showExtras: true });
+    if (!out?.res.ok) restore();
     return out;
 }
 
@@ -684,6 +688,7 @@ function askPurposes(step) {
 // ── Account Selection ───────────────────────────────────────
 async function selectAccount(account) {
     if (oauthConfirmInFlight) return;
+    forgetRegistered();
     // Validate the saved token first — refresh if expired (7-day grace)
     let validToken = account.token;
     try {
@@ -1017,8 +1022,23 @@ async function finishSignIn(data) {
 
 // ── Register Handler ────────────────────────────────────────
 // The account this page has just made, kept while its app sign-in is still to finish: a second press of Create Account
-// with the same username continues as it, instead of asking the server for a username that is now its own.
+// with the same username continues as it, instead of asking the server for a username that is now its own. Only while
+// it is still this browser's session: a sign-out, another account or a guest (here or in another tab) drops it, so a
+// retry never sends its token to /oauth/confirm, which would set that account's session cookie again.
 let registeredHere = null;
+function forgetRegistered() { registeredHere = null; }
+
+/** The kept account's sign-in answer for this username, when it is still the active session; null otherwise. */
+function registeredRetry(username) {
+    const kept = registeredHere;
+    if (!kept || !kept.data || !kept.data.token || !kept.data.user) return null;
+    let stored = null, active = null, cookie = null;
+    try { stored = localStorage.getItem('ov_token'); active = localStorage.getItem('openvibe_active_account'); } catch { /* private mode */ }
+    try { cookie = decodeURIComponent((String(document.cookie || '').match(/(?:^|; )ov_token=([^;]*)/) || [])[1] || ''); } catch { cookie = null; }
+    const token = kept.data.token;
+    if (stored !== token || cookie !== token || String(active) !== String(kept.data.user.id)) { forgetRegistered(); return null; }
+    return String(kept.username).toLowerCase() === String(username || '').toLowerCase() ? kept.data : null;
+}
 
 async function handleRegister(e) {
     e.preventDefault();
@@ -1042,11 +1062,8 @@ async function handleRegister(e) {
     ripple(btn, e);
 
     try {
-        let data;
-        const sameName = registeredHere && String(registeredHere.username).toLowerCase() === String(username || '').toLowerCase();
-        if (isOAuth && sameName) {
-            data = registeredHere.data;
-        } else {
+        let data = isOAuth ? registeredRetry(username) : null;
+        if (!data) {
             const res = await fetch(API_BASE + '/api/auth/register', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -1072,7 +1089,7 @@ async function handleRegister(e) {
             const { res: confirmRes, data: confirmData } = await confirmWithPurposes(data.token);
             if (!confirmRes.ok) {
                 if (confirmRes.status === 401 || confirmRes.status === 403) {
-                    registeredHere = null;
+                    forgetRegistered();
                     clearLocalAuthState();
                     throw new Error('Session invalid during redirect. Please sign in again.');
                 }
@@ -1172,6 +1189,7 @@ async function continueAnonymous() {
         const res = await fetch(API_BASE + '/api/auth/anon-session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed');
+        forgetRegistered();
         clearAuthCookie();
         localStorage.removeItem('ov_token');
         saveAnonAccount(data.user, data.token);

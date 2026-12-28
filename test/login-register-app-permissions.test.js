@@ -2,7 +2,10 @@
 // Creating an account from an app's sign-in (public/js/login.js handleRegister) finishes the way a sign-in does: when
 // the app asks permission (consent:<purpose>), /oauth/confirm answers { consent } first, the person answers on this
 // page, and the confirm is sent again with that answer and returns the app's redirect. A second press of Create
-// Account after a failed confirm continues as the account just made, without registering it again.
+// Account after a failed confirm continues as the account just made, without registering it again, but only while that
+// account is still this browser's session: after a sign-out or a switch to another account the retry registers again
+// (and the server says the name is taken) instead of confirming with the kept token. A connection that drops after the
+// person answered the permissions brings the registration form back, with the error on it.
 // Runs the page's own functions with stand-ins for the network and the page.
 //   node test/login-register-app-permissions.test.js
 const assert = require('assert');
@@ -32,6 +35,8 @@ function harness({ confirm }) {
     const calls = [];
     const msgs = [];
     const asked = [];
+    const panels = [];
+    const store = new Map();
     let left = null;
     const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
     const ctx = {
@@ -50,17 +55,28 @@ function harness({ confirm }) {
                 if (calls.filter((c) => c[0] === '/api/auth/register').length > 1) return json(409, { error: 'That username is taken' });
                 return json(201, { token: 'tok_new', user: { id: 9, username: body.username } });
             }
-            if (/\/oauth\/confirm$/.test(url)) return json(...confirm(body, calls));
+            if (/\/oauth\/confirm$/.test(url)) {
+                const out = confirm(body, calls);
+                if (out instanceof Error) throw out;
+                return json(...out);
+            }
             return json(404, {});
         },
         askPurposes: async (step) => { asked.push(step); return ANSWER; },
         askEmailAddress: async () => null,
-        setActivePanel: () => {},
-        document: { querySelector: () => null, getElementById: () => ({ classList: { add() {}, remove() {} }, textContent: '', innerHTML: '' }) },
+        setActivePanel: (id) => panels.push(id),
+        document: {
+            cookie: '',
+            querySelector: (sel) => (sel === '.form-panel.active' ? { id: panels.length ? panels[panels.length - 1] : 'panel-register' } : null),
+            getElementById: () => ({ classList: { add() {}, remove() {} }, textContent: '', innerHTML: '' }),
+        },
         FormData: class { constructor(f) { this.f = f; } get(k) { return this.f[k]; } },
-        localStorage: { setItem() {} },
-        setAuthCookie() {}, saveAccount() {}, clearLocalAuthState() {}, ripple() {}, toast() {},
-        showMsg: (id, text) => msgs.push(text),
+        localStorage: { setItem: (k, v) => store.set(k, String(v)), getItem: (k) => (store.has(k) ? store.get(k) : null), removeItem: (k) => store.delete(k) },
+        // The page's own cookie and saved-account writes, on this test's memory (one cookie: ov_token).
+        setAuthCookie: (t) => { ctx.document.cookie = `ov_token=${t}`; },
+        saveAccount: (user) => store.set('openvibe_active_account', String(user.id)),
+        clearLocalAuthState() {}, ripple() {}, toast() {},
+        showMsg: (id, text) => msgs.push([id, text].join(': ')),
         isLoginLikeRedirect: (u) => /\/login/.test(u),
         viaFanout: (u) => u, oauthClientId: () => 'app_1', getReturnUrl: () => '/',
         window: { location: { href: '' } },
@@ -70,7 +86,11 @@ function harness({ confirm }) {
     vm.runInContext(`${confirmSrc}\n${registerSrc}\nthis.handleRegister = handleRegister;`, ctx);
     const press = (f = { username: 'newbie', password: 'pw-long-enough', password_confirm: 'pw-long-enough' }) =>
         ctx.handleRegister({ preventDefault() {}, target: f });
-    return { ctx, calls, msgs, asked, press, left: () => left };
+    // Another account becomes this browser's session (a switch here or in another tab), or a sign-out clears it.
+    const switchTo = (id, token) => { store.set('ov_token', token); store.set('openvibe_active_account', String(id)); ctx.document.cookie = `ov_token=${token}`; };
+    const signOut = () => { ctx.document.cookie = ''; };
+    const confirmTokens = () => calls.filter((c) => c[0] === '/oauth/confirm').map((c) => c[1].token);
+    return { ctx, calls, msgs, asked, panels, press, switchTo, signOut, confirmTokens, left: () => left };
 }
 
 (async () => {
@@ -93,10 +113,10 @@ function harness({ confirm }) {
         let n = 0;
         const h = harness({ confirm: () => (++n === 1 ? [500, { error: 'server_error', error_description: 'Try again' }] : [200, { redirect: 'https://app.example/cb?code=c2' }]) });
         await h.press();
-        assert.deepStrictEqual(h.msgs, ['Try again']);
+        assert.deepStrictEqual(h.msgs, ['register-msg: Try again']);
         await h.press();
         assert.strictEqual(h.calls.filter((c) => c[0] === '/api/auth/register').length, 1, 'the account is made once');
-        assert.deepStrictEqual(h.msgs, ['Try again'], 'no "username is taken" on the second press');
+        assert.deepStrictEqual(h.msgs, ['register-msg: Try again'], 'no "username is taken" on the second press');
         assert.strictEqual(h.left(), 'https://app.example/cb?code=c2');
         // A different username is a new account.
         await h.press({ username: 'other', password: 'pw-long-enough', password_confirm: 'pw-long-enough' });
@@ -110,6 +130,52 @@ function harness({ confirm }) {
         assert.match(h.msgs[0], /sign in again/);
         await h.press();
         assert.strictEqual(h.calls.filter((c) => c[0] === '/api/auth/register').length, 2, 'not continued with a refused token');
+    }
+
+    // The confirm failed, then another account became the session: the retry is not continued as the kept account, so
+    // its token never reaches /oauth/confirm (which would set its session cookie again).
+    {
+        const h = harness({ confirm: () => [500, { error: 'server_error', error_description: 'Try again' }] });
+        await h.press();
+        assert.deepStrictEqual(h.confirmTokens(), ['tok_new']);
+        h.switchTo(10, 'tok_B');
+        await h.press();
+        assert.strictEqual(h.calls.filter((c) => c[0] === '/api/auth/register').length, 2, 'the retry asks the server again');
+        assert.deepStrictEqual(h.confirmTokens(), ['tok_new'], 'the kept token is not confirmed once another account is active');
+        assert.strictEqual(h.msgs[h.msgs.length - 1], 'register-msg: That username is taken');
+        // Back to the first account later: still not continued, the kept one was dropped.
+        h.switchTo(9, 'tok_new');
+        await h.press();
+        assert.deepStrictEqual(h.confirmTokens(), ['tok_new'], 'a dropped retry stays dropped');
+    }
+
+    // The confirm failed, then a sign-out cleared the session cookie (POST /api/auth/logout): the retry registers again.
+    {
+        const h = harness({ confirm: () => [500, { error: 'server_error', error_description: 'Try again' }] });
+        await h.press();
+        h.signOut();
+        await h.press();
+        assert.deepStrictEqual(h.confirmTokens(), ['tok_new'], 'a signed-out account is not signed back in by a retry');
+        assert.strictEqual(h.calls.filter((c) => c[0] === '/api/auth/register').length, 2);
+    }
+
+    // The connection drops after the person answered the permissions: the registration form comes back with the error,
+    // and pressing again finishes as the account just made.
+    {
+        let n = 0;
+        const h = harness({ confirm: (body) => {
+            n++;
+            if (n === 1) return [200, CONSENT];
+            if (n === 2) return new TypeError('Failed to fetch');
+            return body.consent ? [200, { redirect: 'https://app.example/cb?code=c3' }] : [200, CONSENT];
+        } });
+        await h.press();
+        assert.deepStrictEqual(h.msgs, ['register-msg: Failed to fetch'], 'the error is shown');
+        assert.strictEqual(h.panels[h.panels.length - 1], 'panel-register', 'on the registration form, not the spent permissions panel');
+        assert.strictEqual(h.ctx.oauthConfirmInFlight, false, 'the page takes a new press');
+        await h.press();
+        assert.strictEqual(h.calls.filter((c) => c[0] === '/api/auth/register').length, 1, 'the account is made once');
+        assert.strictEqual(h.left(), 'https://app.example/cb?code=c3', 'and the retry reaches the app');
     }
 
     console.log('login-register-app-permissions: a new account answers the app\'s permission step and returns to the app');
