@@ -151,6 +151,15 @@ const MIN = 60_000;
         const old = await first;
         assert.notStrictEqual(old.at, next.at);
         assert.strictEqual((await late.read()).at, next.at, 'the late reading never takes the place of the new minute');
+        assert.strictEqual((await late.read(NOW - MIN)).at, next.at, 'nor does a caller that still asks for the old minute');
+        assert.strictEqual((await late.read()).at, next.at);
+
+        // Midnight between the menu's two parts: the answer is one day's.
+        let clock = Date.parse('2026-12-27T23:59:59Z');
+        const crossing = { daily: async () => new Map(), read: async (at) => { const day = new Date(at).toISOString().slice(0, 10); return { day, here_now: { n: 1 }, today: { n: day === '2026-12-28' ? 9 : 165 } }; } };
+        const night = createToday({ reportUrl: 'https://report.test', now: () => clock, people: crossing, fetchImpl: async (url) => { const r = await report(url); clock += 2000; return r; } });
+        const over = await night.get();
+        assert.deepStrictEqual([over.day, over.people_today, over.series[13].day, over.series[13].people], ['2026-12-28', 9, '2026-12-28', 9]);
 
         // A source that fails is no number, never a zero, and is read again by the next caller.
         let failing = true;
@@ -167,7 +176,14 @@ const MIN = 60_000;
         assert.deepStrictEqual([fo.total, fo.members, fo.guests], [null, null, null], 'the footer says nothing rather than 0 here now');
         assert.strictEqual((await awayMenu.get()).people_here_now, null, 'and so does the menu');
         assert.strictEqual(typeof fo.today.people, 'number', 'what could be read is still shown');
+        const awayApp = express(); awayApp.use('/api/frame', awayFooter.router); awayApp.use('/menu', awayMenu.router);
+        const awayServer = await new Promise((r) => { const s = awayApp.listen(0, '127.0.0.1', () => r(s)); });
+        const ask = async (path) => { const r = await fetch(`http://127.0.0.1:${awayServer.address().port}${path}`); return [r.headers.get('cache-control'), await r.json()]; };
+        for (const path of ['/api/frame/online?site=live', '/menu']) assert.strictEqual((await ask(path))[0], 'no-store', `${path} without its number is kept nowhere`);
         failing = false;
+        const [kept, footerNow] = await ask('/api/frame/online?site=live');
+        assert.ok(footerNow.total > 0 && /^public, max-age=/.test(kept), 'the footer has its number again with the next question');
+        await new Promise((r) => awayServer.close(r));
         assert.strictEqual((await away.read()).here_now.n > 0, true, 'a failed reading is not kept for the minute');
         console.warn = warn;
     } finally {

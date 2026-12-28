@@ -56,9 +56,11 @@ function createToday({ db, reportUrl, fetchImpl = globalThis.fetch, now = Date.n
     }
     /** The day's part as kept for five minutes, and the people of this minute (the same reading the footer shows). */
     async function get() {
-        const value = await days();
+        let value = await days();
         if (!people) return value;
-        const c = await people.read(now());
+        let c = await people.read(now());
+        // Midnight came in between: both parts again, so one answer never carries two days.
+        if (c.day !== value.day) { value = await days(); c = await people.read(now()); }
         const n = c.today ? c.today.n : null, here = c.here_now ? c.here_now.n : null;
         // A reading that failed shows no card: an unknown number is never a zero.
         const card = here === null ? [] : [{ id: 'now', label: 'Here now', value: here, series: Array(14).fill(null), href: 'https://openvibe.network/' }];
@@ -69,9 +71,11 @@ function createToday({ db, reportUrl, fetchImpl = globalThis.fetch, now = Date.n
     router.get('/', async (_req, res) => {
         try {
             const value = await get();
-            // Its people numbers are this minute's: no copy is kept past the minute (frame/people-counts.js).
+            // Its people numbers are this minute's: no copy is kept past the minute (frame/people-counts.js), and none of an
+            // answer they are missing from.
             const at = now(), keep = Math.min(secondsLeft(at), Math.max(0, Math.floor((expires - at) / 1000)));
-            res.set({ 'Cache-Control': `public, max-age=${keep}`, 'Access-Control-Allow-Origin': '*',
+            const whole = !people || (value.people_here_now !== null && value.people_today !== null);
+            res.set({ 'Cache-Control': whole ? `public, max-age=${keep}` : 'no-store', 'Access-Control-Allow-Origin': '*',
                 'Cross-Origin-Resource-Policy': 'cross-origin' }).json(value);
         } catch (err) {
             console.error('[FrameToday] read:', err);

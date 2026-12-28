@@ -734,7 +734,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const id = /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(asked || '').toLowerCase()) ? String(asked).toLowerCase() : '';
         return id ? SITES.find((s) => s.id === id || s.service === id) || null : null;
     };
-    async function onlineFor(asked, nowMs = now()) {
+    const onlineFor = async (asked, nowMs = now()) => (await onlineRead(asked, nowMs)).body;
+    /** { body, whole }: whole is false when a part of the people counts could not be read just now. */
+    async function onlineRead(asked, nowMs) {
         const base = await readOnlineBase(nowMs);
         const site = siteAsked(asked);
         // Here now and today are this minute's reading, never the list's older one; a part that failed is null.
@@ -742,7 +744,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const here = c.here_now;
         const day = c.today && (c.today.n > 0 || c.today.peak > 0)
             ? { peak: c.today.peak > 0 ? c.today.peak : null, peak_at: c.today.peak_at, people: c.today.n, signed_in: c.today.signed_in } : null;
-        return {
+        const body = {
             updated: base.updated,
             members: here ? here.members : null,
             guests: here ? here.guests : null,
@@ -759,6 +761,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             sites: base.sites,
             views_7d: base.views_7d,
         };
+        return { body, whole: !!(c.here_now && c.today) };
     }
     const onlineCache = new Map();   // site id ('' for none) → { at, body }
     router.get('/online', async (req, res) => {
@@ -770,16 +773,18 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         if (!e || nowMs - e.at >= ONLINE_TTL_MS || Math.floor(e.at / peopleCounts.MINUTE) !== Math.floor(nowMs / peopleCounts.MINUTE) || e.version !== seen.choicesVersion()) {
             try {
                 const version = seen.choicesVersion();
-                e = { at: nowMs, version, body: JSON.stringify(await onlineFor(site, nowMs)) };
+                const { body, whole } = await onlineRead(site, nowMs);
+                e = { at: nowMs, version, whole, body: JSON.stringify(body) };
             } catch {
                 e = null;
             }
-            if (e) {
+            // An answer with a number missing is said once and kept nowhere: the next footer asks again.
+            if (e && e.whole) {
                 if (onlineCache.size >= 200) onlineCache.clear();
                 onlineCache.set(site, e);
             }
         }
-        res.set({ 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Cache-Control': `public, max-age=${Math.min(30, peopleCounts.secondsLeft(nowMs))}`, 'Content-Type': 'application/json; charset=utf-8' });
+        res.set({ 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Cache-Control': e && e.whole ? `public, max-age=${Math.min(30, peopleCounts.secondsLeft(nowMs))}` : 'no-store', 'Content-Type': 'application/json; charset=utf-8' });
         res.send(e ? e.body : JSON.stringify({ updated: null, members: null, guests: null, total: null, people: [], more: 0, live: null, counts: [], items: [], sites: LISTED_TOTAL, views_7d: null }));
     });
 

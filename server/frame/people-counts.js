@@ -82,7 +82,9 @@ function createPeopleCounts({ db, seen = require('./seen'), now = Date.now } = {
     /** This minute's reading: the first caller of a minute measures, every other caller of that minute shares it. */
     function read(at = now()) {
         const minute = Math.floor(at / MINUTE);
-        if (memo && memo.minute === minute) return memo.promise;
+        // A caller that took its time and asks for a minute already over gets the newer reading, and never puts its own in the
+        // newer one's place. (A clock set back by more than a few minutes starts again.)
+        if (memo && memo.minute >= minute && memo.minute - minute <= 5) return memo.promise;
         const entry = { minute, promise: null };
         entry.promise = measure(at).then((v) => {
             // A part that failed is not kept for the minute: the next caller measures again.
