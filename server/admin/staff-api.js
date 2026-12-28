@@ -5,7 +5,7 @@ const cache = require('openvibe-shared/cache-policy');
  *
  *   GET /api/v1/staff/capabilities   the signed-in person's role, owner flag and staff capabilities
  *   GET /api/v1/staff/moderators     the network's staff (global moderators, admins, the owner) with
- *                                    their capabilities; ?service=chat|live|community|space|pastes|calls keeps
+ *                                    their capabilities and since when (role_since); ?service=chat|live|community|space|pastes|calls keeps
  *                                    those who moderate it. For staff holding staff.moderation.logs, or a
  *                                    service token with network.staff.read (Contracts 0.47.0).
  *
@@ -21,11 +21,13 @@ const MODERATES = { chat: 'staff.moderation.chat', live: 'staff.moderation.chann
 
 async function staffList(db, { service = null } = {}) {
     const need = service ? (MODERATES[service] || 'staff.content.moderate') : null;
-    return (await db.prepare("SELECT id, username, display_name, role, subject_id FROM users WHERE role IN ('global_mod', 'admin') AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_anon, 0) = 0 AND merged_into IS NULL AND deleted_at IS NULL ORDER BY role DESC, username")
+    return (await db.prepare("SELECT id, username, display_name, role, role_since, subject_id FROM users WHERE role IN ('global_mod', 'admin') AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_anon, 0) = 0 AND merged_into IS NULL AND deleted_at IS NULL ORDER BY role DESC, username")
         .all())
         .map((u) => {
             const owner = u.role === 'admin' && isOwner(u);
-            return { subject: u.subject_id || null, username: u.username, display_name: u.display_name || u.username, role: owner ? 'owner' : u.role, is_owner: owner, capabilities: staff.capabilitiesOf({ role: u.role, is_owner: owner }) };
+            return { subject: u.subject_id || null, username: u.username, display_name: u.display_name || u.username, role: owner ? 'owner' : u.role, is_owner: owner, capabilities: staff.capabilitiesOf({ role: u.role, is_owner: owner }),
+                // Since when they hold it (0172): a role taken away and given back is another time.
+                role_since: u.role_since ? new Date(u.role_since).toISOString() : null };
         })
         .filter((s) => !need || s.capabilities.includes(need));
 }

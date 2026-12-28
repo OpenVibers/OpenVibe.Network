@@ -114,6 +114,17 @@ assert.deepStrictEqual([ev.payload.change, ev.payload.actor_subject, ev.actor.ty
     assert.strictEqual(r.body.role, 'global_mod'); assert.ok(r.body.capabilities.includes('staff.moderation.logs'));
     r = await call('GET', '/api/v1/staff/moderators?service=chat');
     assert.deepStrictEqual(r.body.staff.map((s) => [s.username, s.role]).sort(), [['alex', 'owner'], ['mod', 'global_mod']]);
+    // Since when (role_since): the same while nothing changes, another time after the role was taken away and given back, whichever way.
+    const since = async () => (await call('GET', '/api/v1/staff/moderators')).body.staff.find((s) => s.username === 'mod').role_since;
+    const set = (sql) => db.prepare(`UPDATE users SET ${sql} WHERE username = 'mod'`).run();
+    await set("role = 'user'"); await set("role = 'global_mod'");
+    const t1 = await since(); assert.match(t1, /^\d{4}-\d\d-\d\dT[\d:.]+Z$/);
+    await set("display_name = 'Mod'"); await set("role = 'global_mod'");
+    assert.strictEqual(await since(), t1, 'a new name, or the same role written again, is no change');
+    await new Promise((ok) => setTimeout(ok, 5)); await set("role = 'user'"); await set("role = 'global_mod'");
+    const t2 = await since(); assert.ok(t2 > t1, 'taken away and given back');
+    await new Promise((ok) => setTimeout(ok, 5)); await set('is_banned = 1'); await set('is_banned = 0');
+    assert.ok(await since() > t2, 'a ban takes somebody off the staff list too');
     as = 3;
     assert.deepStrictEqual((await call('GET', '/api/v1/staff/capabilities')).body.capabilities, []);
     assert.strictEqual((await call('GET', '/api/v1/staff/moderators')).status, 403, 'not staff');
