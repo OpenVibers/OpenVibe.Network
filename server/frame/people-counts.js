@@ -69,16 +69,23 @@ function createPeopleCounts({ db, seen = require('./seen'), now = Date.now } = {
         const guests = Math.max(whole(inMemory.guests), await guestsOn(db, day), whole(stored && stored.guests_day));
         const storedPeak = whole(stored && stored.peak);
         const nowPeak = here ? here.n : 0;
-        if (day > top.day) top = { day, n: 0, at: null };
-        if (day === top.day && nowPeak > top.n) top = { day, n: nowPeak, at: new Date(at).toISOString() };
         const seenPeak = day === top.day ? top.n : nowPeak;
         const peak = Math.max(storedPeak, seenPeak);
         const peakAt = peak > storedPeak ? (day === top.day ? top.at : new Date(at).toISOString()) : (stored && stored.peak_at ? new Date(stored.peak_at).toISOString() : null);
         return { n: signedIn + guests, signed_in: signedIn, guests, peak, peak_at: peak > 0 ? peakAt : null };
     }
 
+    /** Keep the most at once a reading saw the moment it is seen, so a daily query that fails after it does not lose it. A
+     *  reading of a day already over (one that came back late) changes nothing. */
+    function observe(at, here) {
+        const day = dayOf(at);
+        if (day > top.day) top = { day, n: 0, at: null };
+        if (here && day === top.day && here.n > top.n) top = { day, n: here.n, at: new Date(at).toISOString() };
+    }
+
     async function measure(at) {
         const here = await hereNow(at).catch((err) => { console.warn('[People counts] here now:', err.message); return null; });
+        observe(at, here);
         const day = await today(at, here).catch((err) => { console.warn('[People counts] today:', err.message); return null; });
         return { at: new Date(at).toISOString(), day: dayOf(at), here_now: here, today: day };
     }

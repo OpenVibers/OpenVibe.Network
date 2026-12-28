@@ -9,6 +9,7 @@ const express = require('express');
 const { getDb } = require('../server/db/database');
 const seen = require('../server/frame/seen');
 const counts = require('../server/frame/people-counts');
+const peopleCounts = counts;
 const { createToday } = require('../server/frame/today');
 const { createFrameService } = require('../server/frame/service');
 const { createFeedApi } = require('../server/feed/api');
@@ -125,6 +126,18 @@ const MIN = 60_000;
         assert.match(c.where.title, /^Online now: 5 people on 2 sites$/);
         assert.deepStrictEqual(c.where.stat.facts, [{ label: 'on Live', n: 4 }, { label: 'on Video', n: 1 }], 'where they are, from the same reading');
 
+        // Searching "Online now" or opening the card by its reference says the same 5, not the 3 its row was written with.
+        const searched = await fetch(`${base}/api/v1/feed/search?q=${encodeURIComponent('Online now')}`);
+        const hit = (await searched.json()).items.find((x) => x.id === `f:report:where:where:${DAY}`);
+        assert.ok(hit, 'search finds the where card');
+        assert.deepStrictEqual([hit.title, hit.counts.people], ['Online now: 5 people on 2 sites', 5], "search says this minute's here now, as the feed does");
+        assert.ok(Number(/max-age=(\d+)/.exec(searched.headers.get('cache-control'))[1]) <= peopleCounts.secondsLeft(NOW), 'and is kept no longer than the minute');
+        const byRef = await fetch(`${base}/api/v1/feed/items/ref?service=report&type=where&id=${encodeURIComponent(`where:${DAY}`)}`);
+        assert.strictEqual((await byRef.json()).item.title, 'Online now: 5 people on 2 sites', 'the card by its reference says the same');
+        assert.ok(Number(/max-age=(\d+)/.exec(byRef.headers.get('cache-control'))[1]) <= peopleCounts.secondsLeft(NOW), 'nor kept past its minute');
+        const peakRef = await (await fetch(`${base}/api/v1/feed/items/ref?service=report&type=peak&id=${encodeURIComponent(`peak:${DAY}`)}`)).json();
+        assert.strictEqual(peakRef.item.title, 'Most at once today: 5 people online together', 'and the peak card by its reference');
+
         // Fewer people a minute later: "most at once today" keeps what was seen, also between two samples, and the next sample stores it.
         const crowd = { n: 0 }, some = { snapshot: () => ({ members: new Map(), guests: crowd.n, guestSites: new Map() }) };
         let tick = Date.parse('2026-12-26T10:00:00Z');
@@ -195,6 +208,87 @@ const MIN = 60_000;
         await new Promise((r) => awayServer.close(r));
         assert.strictEqual((await away.read()).here_now.n > 0, true, 'a failed reading is not kept for the minute');
         console.warn = warn;
+
+        // An observed high is kept even when the day's queries fail in the reading that saw it: 6, then 9 with today failing, then 2.
+        let peaksDown = false;
+        const flaky = { prepare: (q) => (peaksDown && /FROM feed_peaks WHERE day/.test(q) ? { get: async () => { throw new Error('database away'); } } : db.prepare(q)) };
+        let t24 = Date.parse('2026-12-24T10:00:00Z');
+        const crowd24 = { n: 0 }, some24 = { snapshot: () => ({ members: new Map(), guests: crowd24.n, guestSites: new Map() }) };
+        const day24 = counts.createPeopleCounts({ db: flaky, seen: some24, now: () => t24 });
+        console.warn = () => {};
+        crowd24.n = 6; assert.strictEqual((await day24.read()).today.peak, 6);
+        crowd24.n = 9; t24 += MIN; peaksDown = true;
+        const failed = await day24.read();
+        assert.deepStrictEqual([failed.here_now.n, failed.today], [9, null], 'here now 9, today unreadable');
+        crowd24.n = 2; t24 += MIN; peaksDown = false;
+        const after = (await day24.read()).today;
+        console.warn = warn;
+        assert.deepStrictEqual([after.peak, after.peak_at], [9, '2026-12-24T10:01:00.000Z'], 'the 9 seen while the day could not be read is the most at once');
+
+        // Someone who turns Invisible while the footer's answer waits on the counts is not named in it.
+        await db.prepare('UPDATE users SET online_listed = 1 WHERE subject_id = ?').run(REAL);
+        await db.prepare("UPDATE person_presence SET show_status = 1, state = 'auto' WHERE subject_id = ?").run(REAL);
+        let letGo = null, signal = null, begun = null;
+        const arm = () => { begun = new Promise((r) => { signal = r; }); };
+        const waiting = { read: (at) => new Promise((r) => { letGo = () => r(people.read(at)); signal(); }), daily: people.daily };
+        const quiet = await createFrameService(db, { services: { live: { internalUrl: 'http://127.0.0.1:1' }, report: { internalUrl: 'http://127.0.0.1:1' } } }, null,
+            { now: () => NOW, people: { read: (at) => people.read(at), daily: people.daily } });
+        assert.deepStrictEqual((await quiet.online('live')).people.map((p) => p.username), ['pc_real'], 'listed, status shown: named');
+        const watched = await createFrameService(db, { services: { live: { internalUrl: 'http://127.0.0.1:1' }, report: { internalUrl: 'http://127.0.0.1:1' } } }, null,
+            { now: () => NOW, people: waiting });
+        const goInvisible = async () => {
+            await db.prepare("UPDATE person_presence SET state = 'invisible' WHERE subject_id = ?").run(REAL);
+            seen.choicesChanged();
+        };
+        arm();
+        const pending = watched.online('live');
+        await begun;   // the footer is waiting on the counts
+        await goInvisible();
+        letGo();
+        const answered = await pending;
+        assert.deepStrictEqual(answered.people, [], 'turned Invisible during the wait: not named');
+        assert.ok(!JSON.stringify(answered).includes('pc_real'), 'nowhere in the answer');
+        // The same through GET /api/frame/online, the read every footer makes (and /api/chrome, the same router).
+        await db.prepare("UPDATE person_presence SET state = 'auto' WHERE subject_id = ?").run(REAL);
+        seen.choicesChanged();
+        arm();
+        const footApp = express(); footApp.use('/api/frame', watched.router);
+        const footServer = await new Promise((r) => { const sv = footApp.listen(0, '127.0.0.1', () => r(sv)); });
+        const asked = fetch(`http://127.0.0.1:${footServer.address().port}/api/frame/online?site=live`).then(async (r) => [r.headers.get('cache-control'), await r.json()]);
+        await begun;   // the route is waiting on the counts
+        await goInvisible();
+        letGo();
+        const [, viaRoute] = await asked;
+        await new Promise((r) => footServer.close(r));
+        assert.deepStrictEqual(viaRoute.people, [], 'the route names nobody who turned Invisible during the wait');
+        watched.stop && watched.stop(); quiet.stop && quiet.stop();
+
+        // A reading that waited past midnight does not take the day's store back: the new day's guest is still counted.
+        seen.reset();
+        const eve = Date.parse('2026-12-27T23:59:50Z');
+        seen.seenMember(REAL, 'live', eve);
+        let unblock;
+        const blocked = new Promise((r) => { unblock = r; });
+        let hold = true;
+        const lateDb = { prepare(sql) {
+            const q = db.prepare(sql);
+            if (!hold || !/subject_id = ANY/.test(sql)) return q;
+            return { all: async (...a) => { await blocked; return q.all(...a); }, get: (...a) => q.get(...a) };
+        } };
+        let t28 = eve + 5000;
+        const midnight = counts.createPeopleCounts({ db: lateDb, seen, now: () => t28 });
+        const stale = midnight.read();
+        t28 = Date.parse('2026-12-28T00:00:10Z');
+        seen.seenGuest('192.0.2.9', 'Mozilla/5.0 Firefox/131', t28, 'live');
+        hold = false;
+        unblock();
+        await stale;
+        assert.deepStrictEqual(seen.today(t28), { day: '2026-12-28', members: 0, guests: 1 }, "the late reading left the new day's guest in place");
+        t28 = Date.parse('2026-12-28T00:01:05Z');
+        const morning = await midnight.read();
+        assert.strictEqual(morning.here_now.guests, 1, 'the next minute still sees the guest here now');
+        assert.ok(morning.today.guests >= 1, 'and today');
+        seen.reset();
     } finally {
         await new Promise((r) => server.close(r));
         footer.stop && footer.stop();

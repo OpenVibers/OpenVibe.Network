@@ -526,7 +526,12 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch, checked);
             avatarAnswer(req, res, read.rows);
             const actors = await actorsFor(db, read.rows);
-            const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => couponOfferMatches(c, q, now())), now());
+            // Today's two Report cards say this minute's people numbers here too, as the feed and the footer do.
+            const found = read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null));
+            if (await currentPeople(found, read.rows) && res.get('Cache-Control') === 'public, max-age=30') {
+                res.set('Cache-Control', `public, max-age=${Math.min(30, peopleCounts.secondsLeft(now()))}`);
+            }
+            const cards = foldCards(oneCardPerThing(found).filter((c) => couponOfferMatches(c, q, now())), now());
             const kept = spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want);
             for (const card of kept) {
                 const bulk = card.bulk;
@@ -561,7 +566,8 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             if (!row || !await require('../profile/pictures').visible(db, row, avatarFetch)) { res.set('Cache-Control', cache); return res.status(404).send('{"error":"No such public item","code":"feed.not_found"}'); }
             const person = row.actor_subject ? await db.prepare('SELECT display_name, username FROM users WHERE subject_id = ? AND deleted_at IS NULL').get(row.actor_subject) : null;
             const card = cardOf(row, null);
-            res.set('Cache-Control', cache);
+            // Today's Report card by its reference says this minute's people numbers, as the feed does, kept no longer.
+            res.set('Cache-Control', await currentPeople([card], [row]) ? `public, max-age=${Math.min(60, peopleCounts.secondsLeft(now()))}` : cache);
             return res.json({ item: { id: card.id, title: card.title, url: card.url, site: card.site, site_name: card.site_name, kind: card.kind,
                 picture: card.media && card.media.thumb ? card.media.thumb : null, by: person?.display_name || person?.username || row.actor_name || null, subject: card.subject, at: card.at, ...(card.achievements ? { achievements: card.achievements } : {}) } });
         } catch (err) { return next(err); }

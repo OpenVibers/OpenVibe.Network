@@ -643,8 +643,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     let onlineBaseAt = 0;
     let onlineBaseVersion = -1;
     let onlineInflight = null;   // { version, promise }: one read at a time per version of people's choices
+    /** { base, version }: the list and the version of people's choices it was read under (checked when it was returned). */
     async function readOnlineBase(nowMs) {
-        if (onlineBase && onlineBaseVersion === seen.choicesVersion() && nowMs - onlineBaseAt < ONLINE_TTL_MS) return onlineBase;
+        if (onlineBase && onlineBaseVersion === seen.choicesVersion() && nowMs - onlineBaseAt < ONLINE_TTL_MS) return { base: onlineBase, version: onlineBaseVersion };
         // A list read before someone changed who may see them is never used: it is read again, and after three
         // changes in a row it names nobody rather than someone who has just said no.
         let base = null;
@@ -660,10 +661,10 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 onlineBase = base;
                 onlineBaseAt = nowMs;
                 onlineBaseVersion = version;
-                return base;
+                return { base, version };
             }
         }
-        return { ...base, visible: [] };
+        return { base: { ...base, visible: [] }, version: null };
     }
     async function buildOnlineBase(nowMs) {
         const snap = seen.snapshot(nowMs);
@@ -734,13 +735,19 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const id = /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(asked || '').toLowerCase()) ? String(asked).toLowerCase() : '';
         return id ? SITES.find((s) => s.id === id || s.service === id) || null : null;
     };
-    const onlineFor = async (asked, nowMs = now()) => (await onlineRead(asked, nowMs)).body;
-    /** { body, whole }: whole is false when a part of the people counts could not be read just now. */
+    /** The answer as it leaves: checked against people's choices once more, after the caller's own last wait. */
+    const named = (r) => (r.version !== null && r.version === seen.choicesVersion() ? r : { ...r, whole: false, body: { ...r.body, people: [], more: 0 } });
+    const onlineFor = async (asked, nowMs = now()) => named(await onlineRead(asked, nowMs)).body;
+    /** { body, whole }: whole is false when a part of the people counts could not be read just now, or when the names
+     *  were left out because someone changed who may see them while this answer was made. */
     async function onlineRead(asked, nowMs) {
-        const base = await readOnlineBase(nowMs);
         const site = siteAsked(asked);
         // Here now and today are this minute's reading, never the list's older one; a part that failed is null.
         const c = await counts.read(nowMs);
+        // The named list is read after every other wait, and checked again with no wait between the check and the answer:
+        // someone who turns Invisible (or stops being listed) while this answer waited is never named in it.
+        const { base: read, version } = await readOnlineBase(nowMs);
+        const base = version !== null && version === seen.choicesVersion() ? read : { ...read, visible: [] };
         const here = c.here_now;
         const day = c.today && (c.today.n > 0 || c.today.peak > 0)
             ? { peak: c.today.peak > 0 ? c.today.peak : null, peak_at: c.today.peak_at, people: c.today.n, signed_in: c.today.signed_in } : null;
@@ -761,7 +768,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             sites: base.sites,
             views_7d: base.views_7d,
         };
-        return { body, whole: !!(c.here_now && c.today) };
+        return { body, whole: !!(c.here_now && c.today), version: base === read ? version : null };
     }
     const onlineCache = new Map();   // site id ('' for none) → { at, body }
     router.get('/online', async (req, res) => {
@@ -772,8 +779,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         // Never kept past the minute its numbers were read in (frame/people-counts.js).
         if (!e || nowMs - e.at >= ONLINE_TTL_MS || Math.floor(e.at / peopleCounts.MINUTE) !== Math.floor(nowMs / peopleCounts.MINUTE) || e.version !== seen.choicesVersion()) {
             try {
-                const version = seen.choicesVersion();
-                const { body, whole } = await onlineRead(site, nowMs);
+                const { body, whole, version } = named(await onlineRead(site, nowMs));
                 e = { at: nowMs, version, whole, body: JSON.stringify(body) };
             } catch {
                 e = null;

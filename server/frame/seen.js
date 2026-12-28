@@ -38,10 +38,12 @@ const dayGuests = new Set();
 let dayOver = { members: 0, guests: 0 };
 
 /** A new key at UTC midnight: yesterday's hashes cannot be recomputed from today's, so the guest entries
- *  they named go with it (the count starts again rather than mixing two days under one read). */
+ *  they named go with it (the count starts again rather than mixing two days under one read). The day only moves
+ *  forward: a caller that still carries a time from before midnight (a read that waited on the database) must not
+ *  take the store back to yesterday and erase today's guests. */
 function rotate(now) {
     const d = new Date(now).toISOString().slice(0, 10);
-    if (d !== day) {
+    if (d > day) {
         day = d;
         dayKey = crypto.randomBytes(32);
         guests.clear();
@@ -136,7 +138,8 @@ function forgetGuest(ip, ua, now = Date.now()) {
     dayGuests.delete(k);   // the same browser, signed in: counted once, as a member
 }
 
-/** The UTC day's distinct people so far: { day, members, guests } (counts only). */
+/** The UTC day's distinct people so far: { day, members, guests } (counts only). `day` is the store's day, which is
+ *  later than the asked time's when that time is from a day already over. */
 function today(now = Date.now()) {
     rotate(now);
     return { day, members: dayMembers.size + dayOver.members, guests: dayGuests.size + dayOver.guests };
