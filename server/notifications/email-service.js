@@ -368,15 +368,17 @@ class EmailService {
                 if (!digest) await notifService.markEmailed(notif.id);
                 continue;
             }
-            // Quiet hours hold a normal email until the window ends; a critical one breaks through.
-            if (notif.priority !== 'critical' && notifService.inQuietHours && await notifService.inQuietHours(notif.user_id)) {
-                skipped++;
-                continue;
-            }
+            // The guard first: a go-live that is stale or already emailed is marked done even inside quiet hours, so
+            // held rows that will never send do not stay at the front of the queue.
             const why = notifService.emailGuard ? await notifService.emailGuard(notif) : null;
             if (why) {
                 // Caps: leave the row un-emailed only if the cap may lift (it won't for stale/dup).
                 if (why === 'stale' || why === 'dup') await notifService.markEmailed(notif.id);
+                skipped++;
+                continue;
+            }
+            // Quiet hours hold a normal email until the window ends; a critical one breaks through.
+            if (notif.priority !== 'critical' && notifService.inQuietHours && await notifService.inQuietHours(notif.user_id)) {
                 skipped++;
                 continue;
             }

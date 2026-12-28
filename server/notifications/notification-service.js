@@ -182,7 +182,8 @@ class NotificationService {
             AND (n.priority = 'critical' OR NOT EXISTS (
                 SELECT 1 FROM notification_preferences p
                 WHERE p.user_id = n.user_id AND p.category = n.category AND p.digest IN ('hourly', 'daily', 'weekly')))
-            ORDER BY n.created_at ASC
+            -- Critical first: a full page of normal rows held for quiet hours must not keep a critical email waiting.
+            ORDER BY (n.priority = 'critical') DESC, n.created_at ASC
             LIMIT 200
         `);
         // Dedupe: an unread go-live from the same streamer within the hour means the viewer
