@@ -2,7 +2,7 @@
 // A deleted account keeps no email address (audit 12-24). Erasure removes the account's addresses and the apps they
 // were shared with; the verified-address check answers false for the erased subject; the person can sign up again
 // with a provider using the same address, or verify it on another account. An account erased before this rule is
-// answered false at once and cleaned by migrations/0172_erased_account_emails.sql.
+// answered false at once and cleaned by migrations/0174_erased_account_emails.sql.
 //   node test/erased-account-emails.test.js
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -91,12 +91,61 @@ const providers = require('../server/auth/providers/routes');
             await address(keeper, kept, true);
             assert.equal(await check(carol.subject_id, old), false);
 
-            await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0172_erased_account_emails.sql'), 'utf8'));
+            await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0174_erased_account_emails.sql'), 'utf8'));
             assert.deepEqual(await rows(carol), { emails: 0, grants: 0 });
             assert.equal(await check(keeper.subject_id, kept), true, "a live account's address stays");
             const dave = await person(`dave_${tag}`, null);
             await address(dave, old, true);
             assert.equal(await check(dave.subject_id, old), true);
+        });
+        await run('a tombstone a rolled-back release left after the migration ran blocks no sign-up and no verify link', async () => {
+            // A release without the erasure step (rolled back to after 0174 ran) erases three people and keeps their
+            // verified rows; the migration has run already and will not run again.
+            const tombstone = async (name, email) => {
+                const u = await person(`${name}_${tag}`, email);
+                await address(u, email, true);
+                await db.tx(async () => {
+                    const locked = await db.prepare('SELECT * FROM users WHERE id = ? FOR UPDATE').all(u.id);
+                    await require('../server/identity/usernames').retire(db, locked, now);
+                    await db.prepare('UPDATE users SET username = ?, email = NULL, email_verified = 0, deleted_at = ? WHERE id = ?')
+                        .run(`deleted-${name}-${tag}`, new Date(now).toISOString(), u.id);
+                });
+                return u;
+            };
+            const linkFor = async (user, email, accountEmailId) => {
+                const raw = crypto.randomBytes(16).toString('hex');
+                await db.prepare(`INSERT INTO email_verification_tokens (token_hash, user_id, email, expires_at, account_email_id) VALUES (?, ?, ?, datetime('now', '+60 minutes'), ?)`)
+                    .run(crypto.createHash('sha256').update(raw).digest('hex'), user.id, email, accountEmailId);
+                return raw;
+            };
+            const { consumeToken } = require('../server/auth/email-verify');
+
+            // A provider sign-up with the address.
+            const gone1 = `erin-${tag}@example.test`;
+            const erin = await tombstone('erin', gone1);
+            const back = await db.tx(() => providers.createAccount(db, 'github', { email: gone1, email_verified: true, name: `erin again ${tag}`, provider_user_id: `gh-erin-${tag}` }));
+            assert.equal(await check(back.subject_id, gone1), true);
+            assert.equal((await rows(erin)).emails, 0);
+
+            // The verify link of an address added on the Email addresses card.
+            const gone2 = `frank-${tag}@example.test`;
+            await tombstone('frank', gone2);
+            const gina = await person(`gina_${tag}`, null);
+            const ginaRow = crypto.randomUUID();
+            await db.prepare('INSERT INTO account_emails (id, user_id, email) VALUES (?, ?, ?)').run(ginaRow, gina.id, gone2);
+            const added = await consumeToken(db, await linkFor(gina, gone2, ginaRow));
+            assert.equal(added.state, 'verified', JSON.stringify(added));
+            assert.equal(await check(gina.subject_id, gone2), true);
+
+            // The verify link of a main address.
+            const gone3 = `hank-${tag}@example.test`;
+            await tombstone('hank', gone3);
+            const ivy = await person(`ivy_${tag}`, null);
+            await db.prepare('UPDATE users SET email = ?, email_verified = 0 WHERE id = ?').run(gone3, ivy.id);
+            await db.prepare('INSERT INTO account_emails (id, user_id, email, verified, is_primary) VALUES (?, ?, ?, 0, 1)').run(crypto.randomUUID(), ivy.id, gone3);
+            const main = await consumeToken(db, await linkFor(ivy, gone3, null));
+            assert.equal(main.state, 'verified', JSON.stringify(main));
+            assert.equal(await check(ivy.subject_id, gone3), true);
         });
         quiet('erased account emails passed');
     } finally {
