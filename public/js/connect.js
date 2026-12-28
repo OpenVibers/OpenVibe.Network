@@ -29,7 +29,7 @@
         return fetch(API + path, {
             method: opts.method || 'GET',
             headers: headers,
-            credentials: 'include',
+            credentials: opts.credentials || 'include',
             body: opts.body ? JSON.stringify(opts.body) : undefined,
         }).then(function (res) {
             return res.text().then(function (text) {
@@ -278,7 +278,10 @@
         var asked = 0, painted = 0;
         setInterval(function () {
             var mine = ++asked;
-            api('/approvals?state=pending').then(function (out) {
+            // The look goes with the Bearer alone, never the cookies: a look that renews the session answers with both
+            // session cookies, and one that lands after a sign-out would write them back (signed in again, here and on
+            // every site). With credentials 'omit' the browser neither sends nor stores a cookie for it.
+            api('/approvals?state=pending', { credentials: 'omit' }).then(function (out) {
                 // A read that left before the one already shown says nothing newer; a reply without a list is no answer.
                 if (mine <= painted || !out || !Array.isArray(out.approvals)) return;
                 painted = mine;

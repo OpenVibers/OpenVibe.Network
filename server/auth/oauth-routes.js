@@ -167,8 +167,14 @@ router.get('/authorize', async (req, res) => {
     if (String(req.query.prompt || '') === 'none') {
         const sep = redirect_uri.includes('?') ? '&' : '?';
         try {
-            const { verifySession, setSessionCookies } = require('./session');
-            const have = isExtensionOrigin(req.headers.origin) ? null : (req.cookies?.ov_token || req.cookies?.ov_sso);
+            const { verifySession, setSessionCookies, silentSignInToken } = require('./session');
+            // A page load without the page cookie but with ov_sso: a sign-out whose ov_sso was left behind. Nobody is
+            // signed in, and the cookie is cleared so /sso/check stops showing that account to every other site.
+            const { token: have, stale } = silentSignInToken(req);
+            if (stale) {
+                res.clearCookie('ov_sso', { path: '/', sameSite: 'None', secure: true, httpOnly: true });
+                res.set('Set-Login', 'logged-out');
+            }
             const out = await verifySession(have, { db, publicKey: req.app.locals.publicKey, config: getConfig(req) });
             // A renewal waits on the standing look; the account is checked again after it (a ban meanwhile signs no one in).
             const ok = out.error ? out : out.renew ? await require('./session').readyToRenew(db, out.user, out.decoded) : out;

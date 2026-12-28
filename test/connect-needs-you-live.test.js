@@ -3,6 +3,7 @@
 // even when nothing waits (hidden then), so an ask that arrives while the page is open shows within one look; when
 // the count drops to 0 the rows go and the section hides again. A failed look and an older look answered late change
 // nothing. GET /api/v1/connect/approvals?state=pending offers only asks that can still be decided, as the page does.
+// The look goes without cookies: a renewal it answers with after a sign-out writes no session cookie back.
 // The page is rendered with a stand-in database and run on linkedom; no network.
 //   node test/connect-needs-you-live.test.js
 const assert = require('assert');
@@ -27,13 +28,17 @@ async function openPage(rowsAtRender) {
     const { window, document } = parseHTML(html);
     let tick = null;
     let answer = null;
+    // The browser's cookie jar: a renewal's Set-Cookie (ov_token and the httpOnly ov_sso) is stored unless the request
+    // went with credentials: 'omit'.
+    let jar = '';
+    const sent = [];
     const ctx = {
         window, document, console, JSON, String, Array, Object, Date, Error,
         localStorage: { getItem: () => null },
         setInterval: (fn) => { tick = fn; return 1; }, setTimeout: () => 0, clearTimeout() {},
-        fetch: (url) => answer(String(url)),
+        fetch: (url, opts = {}) => { sent.push({ url: String(url), opts }); return answer(String(url), opts); },
     };
-    Object.defineProperty(document, 'cookie', { value: '', configurable: true });
+    Object.defineProperty(document, 'cookie', { get: () => jar, set: (v) => { jar = v; }, configurable: true });
     vm.createContext(ctx);
     vm.runInContext(JS, ctx);
     document.dispatchEvent(new window.Event('DOMContentLoaded'));
@@ -45,6 +50,16 @@ async function openPage(rowsAtRender) {
         rows: () => [...document.querySelectorAll('#ovk-needs-you .ovk-list li')].map((li) => li.querySelector('strong').textContent),
         look: async (body, status) => { answer = async () => reply(body, status); tick(); await flush(); },
         lookHeld: () => { let release; answer = () => new Promise((r) => { release = (body) => r(reply(body)); }); tick(); return async (body) => { release(body); await flush(); }; },
+        // A look the server answers with a renewal (Set-Cookie for both session cookies), released by the caller.
+        lookRenewed: (fresh) => {
+            let release;
+            answer = (_url, opts) => new Promise((r) => { release = (body) => { if (opts.credentials !== 'omit') jar = `ov_token=${fresh}`; r(reply(body)); }; });
+            tick();
+            return async (body) => { release(body); await flush(); };
+        },
+        cookie: () => jar,
+        setCookie: (v) => { jar = v; },
+        sent,
     };
 }
 
@@ -81,6 +96,22 @@ async function openPage(rowsAtRender) {
     assert.deepStrictEqual(p.rows(), [], 'no old rows at 0');
     assert.strictEqual(p.section().hidden, true, 'hidden again at 0');
     assert.strictEqual(p.section().querySelector('.ovk-count').textContent, '0');
+
+    // Opened with nothing waiting, signed in: a look renews the session and its answer lands after a sign-out. Before,
+    // the look went with the cookies, so the answer's Set-Cookie wrote both session cookies back: signed in again here
+    // and, through ov_sso, on every other site. Now it goes with the Bearer alone and stores no cookie.
+    {
+        const r = await openPage([]);
+        r.setCookie('ov_token=tok_me');
+        const late = r.lookRenewed('tok_fresh');
+        const look = r.sent[r.sent.length - 1];
+        assert.ok(/\/approvals\?state=pending$/.test(look.url), look.url);
+        assert.strictEqual(look.opts.headers.Authorization, 'Bearer tok_me', 'the look still goes as the person');
+        assert.strictEqual(look.opts.credentials, 'omit', 'the look sends no cookie, so its answer stores none');
+        r.setCookie('');                        // POST /api/auth/logout while the look is out
+        await late({ approvals: [] });
+        assert.strictEqual(r.cookie(), '', 'the sign-out stands: the late renewal wrote no cookie back');
+    }
 
     // Opened with something waiting: shown at once, with its row.
     const q = await openPage([ask('apr_9', 'Send a reply')]);

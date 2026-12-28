@@ -936,7 +936,9 @@ async function guardScheduledDeletion(token, next) {
 /**
  * Make the httpOnly ov_sso cookie, which /sso/check reads for every other OpenVibe site, follow the ov_token page cookie
  * (POST /sso/sync). Its answer writes only ov_sso, to the page cookie the request carried, and never ov_token.
- * → that page cookie ('' for none) once the server answered, or null when it did not (then nothing was written).
+ * → { cookie, signedIn } once the server answered: `cookie` is the page cookie the request carried ('' for none), and
+ * `signedIn` whether the server took it for a person's session and set ov_sso to it (false: it cleared ov_sso, as for a
+ * session revoked since it was last checked). null when it did not answer (then nothing was written).
  */
 async function mirrorSsoCookie() {
     const sent = pageCookieToken();
@@ -945,8 +947,51 @@ async function mirrorSsoCookie() {
         const res = await fetch(API_BASE + '/sso/sync', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', credentials: 'same-origin',
         });
-        return res && res.ok ? sent : null;
+        if (!res || !res.ok) return null;
+        let body = null;
+        try { body = await res.json(); } catch { body = null; }
+        return { cookie: sent, signedIn: !!(body && body.signed_in === true) };
     } catch { return null; }
+}
+
+// Set while ov_sso may name an account this page is not (a late answer wrote it and the correction got no answer).
+const SSO_UNSETTLED = 'ov_sso_unsettled';
+
+/**
+ * Ask once more that ov_sso follow the page cookie, when it may not (SSO_UNSETTLED). Settled once an answer came and the
+ * page cookie is still the one it carried; otherwise the mark stays and the next try (back online, or this page opened
+ * again) asks again. Until then the browser is told it is signed out here (FedCM login status, which needs no server),
+ * and a silent sign-in from another site refuses an ov_sso that comes without the page cookie (server/auth/session.js
+ * silentSignInToken).
+ */
+async function settleSsoCookie() {
+    let marked = null;
+    try { marked = localStorage.getItem(SSO_UNSETTLED); } catch { /* private mode */ }
+    if (!marked) return true;
+    const answer = await mirrorSsoCookie();
+    if (!answer || pageCookieToken() !== answer.cookie) return false;
+    try { localStorage.removeItem(SSO_UNSETTLED); } catch { /* private mode */ }
+    return true;
+}
+function markSsoUnsettled() {
+    try { localStorage.setItem(SSO_UNSETTLED, '1'); } catch { /* private mode */ }
+    try { if (navigator.login && typeof navigator.login.setStatus === 'function') navigator.login.setStatus('logged-out'); } catch { /* not offered */ }
+}
+try { window.addEventListener('online', () => { settleSsoCookie(); }); } catch { /* no window events */ }
+
+/**
+ * ov_sso could not be made to follow the page cookie: sign out here rather than be seen as the wrong account. Both
+ * cookies are cleared (POST /api/auth/logout); when that gets no answer either, ov_sso may still name the account a late
+ * answer wrote, so it is marked for settleSsoCookie.
+ */
+async function dropSessionCookies() {
+    clearAuthCookie();
+    let cleared = false;
+    try {
+        const res = await fetch(API_BASE + '/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+        cleared = !!(res && res.ok);
+    } catch { /* offline */ }
+    if (!cleared) markSsoUnsettled();
 }
 
 /**
@@ -955,15 +1000,19 @@ async function mirrorSsoCookie() {
  * that /sso/check reads still named the account before the switch. Once the pick stood and the page cookie is this
  * account's, POST /sso/sync makes ov_sso the same session. → { token } when the switch stands on both cookies;
  * { moved: true } when a sign-out or another switch landed meanwhile (that one wins); { failed: true } when the server
- * did not answer, after the pick was undone.
+ * did not answer, after the pick was undone; { ended: true } when the server no longer takes this account's session
+ * (revoked since the check), after the pick was undone.
  *
  * - The answer writes ov_sso only, and only to the page cookie its request carried. A sign-out or a switch that landed
  *   while it was out shows as a page cookie other than that one when it arrives: ov_sso is asked to follow the page
  *   cookie again (cleared after a sign-out, the other account after a switch), so a late answer never undoes either.
- *   Should that not settle, POST /api/auth/logout clears both: signed out rather than seen as the wrong account.
+ *   Should that not settle, POST /api/auth/logout clears both: signed out rather than seen as the wrong account; and
+ *   should that get no answer either, ov_sso is asked to follow again once the browser is back online.
  * - No answer (offline, refused): ov_sso still names the account before the pick, so the switch is not announced as
  *   done. The page is put back as it was at the pick (`at`: the stored token, the active account and the page cookie),
  *   unless something else changed it meanwhile.
+ * - An answer that this page cookie is no session (signed_in: false): the server cleared ov_sso, and other sites see
+ *   no one. The switch is not announced; the page is put back as at the pick and ov_sso asked to follow that.
  */
 async function carrySessionCookies(account, token, at) {
     const sent = sessionStillIs(token);
@@ -978,16 +1027,22 @@ async function carrySessionCookies(account, token, at) {
         if (at && standsAs()) undoPick(at);
         return { failed: true };
     }
-    for (let i = 0; i < 3 && pageCookieToken() !== mirrored; i++) {
+    for (let i = 0; i < 3 && pageCookieToken() !== mirrored.cookie; i++) {
         mirrored = await mirrorSsoCookie();
         if (mirrored === null) break;
     }
-    if (mirrored === null || pageCookieToken() !== mirrored) {
-        clearAuthCookie();
-        try { await fetch(API_BASE + '/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch { /* offline */ }
+    if (mirrored === null || pageCookieToken() !== mirrored.cookie) {
+        await dropSessionCookies();
         return { moved: true };
     }
-    return standsAs() ? { token: sent } : { moved: true };
+    if (!standsAs()) return { moved: true };
+    if (!mirrored.signedIn) {
+        if (at) undoPick(at);
+        markSsoUnsettled();
+        await settleSsoCookie();
+        return { ended: true };
+    }
+    return { token: sent };
 }
 
 /** The page as it was when the chooser was pressed (sessionAtPick): the stored token, the active account, the page cookie. */
@@ -1035,6 +1090,10 @@ async function continueAsAccount(account, validToken, at) {
         if (carried.failed) {
             toast('OpenVibe.Network did not answer, so you are still signed in as before. Try again.', 'error');
             return showChooser();
+        }
+        if (carried.ended) {
+            prefillAccount(account, 'This sign-in of ' + escapeHtml(account.display_name || account.username) + ' has ended — enter your password to continue.');
+            return;
         }
         if (!carried.token) {
             toast('You signed out or switched account while this was open. Sign in again to continue.', 'error');
@@ -1529,6 +1588,7 @@ window.addEventListener('pageshow', refreshProvidersOnShow);
 // ── Page Init ───────────────────────────────────────────────
 (function init() {
     loadSignInProviders();
+    settleSsoCookie();
     const accounts = getSavedAccounts();
     hasAccounts = accounts.length > 0;
     const resetToken = params.get('token');

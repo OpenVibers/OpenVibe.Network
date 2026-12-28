@@ -45,8 +45,14 @@ const SCHEDULED = { delete_after: '2027-02-01T00:00:00Z' };
  * ran), or clears it when there was none; it never writes the page cookie. `sync` 'down' makes it answer 503 and
  * 'offline' makes it fail, writing nothing either way.
  */
-function harness({ renews = () => null, deletion = null, before = () => {}, after = () => {}, meStatus = 200, isOAuth = true, sync = 'up' } = {}) {
+function harness({ renews = () => null, deletion = null, before = () => {}, after = () => {}, meStatus = 200, isOAuth = true, sync = 'up', revoked = [] } = {}) {
     const calls = [];
+    // `net.offline`: every request fails (the browser lost its connection). `revoked`: sessions the server no longer
+    // takes (signed out everywhere since the check): /sso/sync clears ov_sso for them and answers signed_in: false.
+    const net = { offline: false };
+    const listeners = {};
+    const loginStatus = [];
+    const prefilled = [];
     let sso = '';
     const toasts = [];
     const store = new Map();
@@ -76,13 +82,15 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
             const bearer = ((opts.headers && opts.headers.Authorization) || '').replace(/^Bearer /, '') || null;
             const carried = opts.credentials === 'omit' ? '' : (String(ctx.document.cookie).match(/ov_token=([^;]*)/) || [])[1] || '';
             calls.push({ method, path: p, bearer, body, credentials: opts.credentials, cookie: carried });
+            if (net.offline) throw new TypeError('Failed to fetch');
             before(p, method);
             if (p === '/sso/sync') {
                 if (sync === 'offline') throw new TypeError('Failed to fetch');
                 if (sync === 'down') return answer(503, { error: 'Try again' });
-                sso = carried;
+                const live = !!carried && !revoked.includes(carried);
+                sso = live ? carried : '';
                 after(p, method);
-                return answer(200, { ok: true, signed_in: !!carried });
+                return answer(200, { ok: true, signed_in: live });
             }
             // POST /api/auth/logout clears both session cookies (the page's and the httpOnly ov_sso).
             if (p === '/api/auth/logout') { ctx.document.cookie = ''; sso = ''; return answer(200, { ok: true }); }
@@ -116,7 +124,9 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
             store.set('openvibe_active_account', String(user.id));
             return entry;
         },
-        forgetRegistered() {}, showAuthForm() {}, showChooser() {}, prefillAccount() {}, clearLocalAuthState() {}, removeAccount() {},
+        addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
+        navigator: { login: { setStatus: (status) => loginStatus.push(status) } },
+        forgetRegistered() {}, showAuthForm() {}, showChooser() {}, prefillAccount: (account, msg) => prefilled.push({ id: account.id, msg }), clearLocalAuthState() {}, removeAccount() {},
         rememberChoice() {}, goBack: () => { wentBack = true; }, setActivePanel() {},
         askPurposes: async () => null, askEmailAddress: async () => null,
         escapeHtml: (s) => s, toast: (m, kind) => toasts.push(`${kind}: ${m}`),
@@ -135,7 +145,10 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
     const logout = () => { ctx.document.cookie = ''; sso = ''; };
     const cookie = () => (String(ctx.document.cookie).match(/ov_token=([^;]*)/) || [])[1] || '';
     const confirmTokens = () => calls.filter((c) => c.path === '/oauth/confirm').map((c) => c.body.token);
-    return { ctx, calls, toasts, store, el, saved, switchTo, logout, cookie, sso: () => sso, confirmTokens, left: () => left, wentBack: () => wentBack, pick: () => ctx.selectAccount(saved) };
+    // The browser is back online: the page's 'online' listeners run.
+    const online = async () => { net.offline = false; for (const fn of listeners.online || []) fn(); await settle(); };
+    return { ctx, calls, toasts, store, el, saved, switchTo, logout, cookie, sso: () => sso, confirmTokens, left: () => left, wentBack: () => wentBack, pick: () => ctx.selectAccount(saved),
+        net, online, loginStatus, prefilled };
 }
 
 (async () => {
@@ -492,6 +505,53 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
         assert.strictEqual(h.store.get('openvibe_active_account'), '9');
         assert.ok(!h.wentBack());
         assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+    }
+
+    // B's session is revoked after the chooser's check (signed out everywhere on another device): POST /sso/sync clears
+    // ov_sso and answers 200 with signed_in: false. Before, the chooser took any 200 for done, announced B and went back
+    // while every other site saw no one signed in. Now the switch is not announced: the page is put back as at the pick
+    // (A), ov_sso is asked to follow A again, and B's password is asked for.
+    {
+        const h = harness({ isOAuth: false, revoked: ['tok_r1'], renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_r1' : null) });
+        h.switchTo(3, 'tok_A');
+        await h.pick();
+        assert.ok(!h.toasts.some((t) => t.startsWith('success')), `nothing announces B: ${h.toasts.join(' | ')}`);
+        assert.ok(!h.wentBack(), 'the page does not go back as B');
+        assert.deepStrictEqual(h.calls.filter((c) => c.path === '/sso/sync').map((c) => c.cookie), ['tok_r1', 'tok_A'], 'B was refused; ov_sso is asked to follow A');
+        assert.strictEqual(h.sso(), 'tok_A', 'other sites see A again, as this page does');
+        assert.strictEqual(h.cookie(), 'tok_A');
+        assert.strictEqual(h.store.get('ov_token'), 'tok_A');
+        assert.strictEqual(h.store.get('openvibe_active_account'), '3');
+        assert.deepStrictEqual(h.prefilled.map((x) => x.id), [7], 'B\'s password is asked for');
+        assert.ok(/has ended/.test(h.prefilled[0].msg), h.prefilled[0].msg);
+        assert.strictEqual(h.store.get('ov_sso_unsettled'), undefined, 'settled');
+    }
+
+    // B's late answer lands after a sign-out and the connection drops before the correction: the second /sso/sync and
+    // POST /api/auth/logout both fail, so ov_sso still names B. Before, nothing more happened: other sites' /sso/check saw
+    // B and a silent sign-in could sign B back in. Now the page tells the browser it is signed out (FedCM login status),
+    // remembers that ov_sso is not settled, and asks again once back online: ov_sso follows the cleared page cookie.
+    {
+        let h = null;
+        let first = true;
+        h = harness({
+            isOAuth: false,
+            before: (p) => { if (p === '/sso/sync' && first) h.logout(); },
+            after: (p) => { if (p === '/sso/sync' && first) { first = false; h.net.offline = true; } },
+        });
+        h.switchTo(3, 'tok_A');
+        await h.pick();
+        assert.strictEqual(h.sso(), 'tok_old', 'offline, nothing could move ov_sso off B yet');
+        assert.strictEqual(h.cookie(), '', 'the page cookie stays cleared');
+        assert.ok(!h.wentBack());
+        assert.ok(!h.toasts.some((t) => t.startsWith('success')), h.toasts.join(' | '));
+        assert.ok(h.calls.some((c) => c.path === '/api/auth/logout'), 'the logout was tried');
+        assert.strictEqual(h.store.get('ov_sso_unsettled'), '1', 'the page remembers ov_sso is not settled');
+        assert.deepStrictEqual(h.loginStatus, ['logged-out'], 'the browser is told this site is signed out');
+        await h.online();
+        assert.strictEqual(h.sso(), '', 'back online: ov_sso follows the cleared page cookie, other sites see the sign-out');
+        assert.strictEqual(h.cookie(), '');
+        assert.strictEqual(h.store.get('ov_sso_unsettled'), undefined, 'settled');
     }
 
     // The page cookie keeps moving under every answer (it never settles): both cookies are cleared rather than leave

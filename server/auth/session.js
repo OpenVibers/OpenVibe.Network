@@ -119,6 +119,25 @@ function requestToken(req) {
     return req.cookies?.ov_token || req.cookies?.ov_sso || null;
 }
 
+/**
+ * The session a silent sign-in (GET /oauth/authorize?prompt=none) may continue as: the page cookie, else the cross-site
+ * ov_sso one, which a hidden frame from another site sends without the page cookie (SameSite=Lax). → { token, stale }.
+ *
+ * A page load in the browser's own window (Sec-Fetch-Dest: document) always carries the Lax page cookie with it, same
+ * site or not. One that carries ov_sso without it is a sign-out (or a switch) whose httpOnly ov_sso could not be cleared:
+ * the sign-in page clears the page cookie itself, but only the server moves ov_sso, and a late answer that named the
+ * account before, with no connection left to correct it, leaves ov_sso behind. That cookie is stale (`stale: true`):
+ * never a session, and the caller clears it. Without the header (an older browser) the fallback stays as it was.
+ */
+function silentSignInToken(req) {
+    if (isExtensionOrigin(req.headers?.origin)) return { token: null, stale: false };
+    const page = req.cookies?.ov_token || null;
+    if (page) return { token: page, stale: false };
+    const sso = req.cookies?.ov_sso || null;
+    if (sso && String(req.headers?.['sec-fetch-dest'] || '').toLowerCase() === 'document') return { token: null, stale: true };
+    return { token: sso, stale: false };
+}
+
 /** The token `requireAuth` reads: Bearer, else the page cookie (never ov_sso); none from an extension origin without Bearer. */
 function sessionToken(req) {
     const h = req.headers?.authorization;
@@ -181,4 +200,4 @@ function makeRequireAuth(getCtx, signToken, { dockScope = null } = {}) {
     };
 }
 
-module.exports = { verifySession, checkSessionUser, readyToRenew, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken };
+module.exports = { verifySession, checkSessionUser, readyToRenew, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken, silentSignInToken };
