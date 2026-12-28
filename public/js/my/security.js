@@ -517,6 +517,9 @@ let _histOffset = 0, _histService = '', _histTimer = null, _histLoaded = false;
 // of leaving the last ones in view. _histReadSeq numbers the reads, _histSettingsGen the settings changes sent,
 // _histPutsOut the changes not answered yet.
 let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = null, _histForgotAt = null;
+// What the newest read said about AI looks (plan 372): whether the server offers them, the person's choice and the last
+// look (`ai_last_read`). A settings answer that leaves the choice out keeps the last one known.
+let _histAi = { analysis: false, allowed: false, last: null };
 const HIST_TOGGLES = [['hist-pause', (d) => !d.paused], ['hist-agents', (d) => !!d.agents_allowed], ['hist-private', (d) => !!d.keep_private], ['hist-mature', (d) => !!d.keep_mature]];
 function histShowToggles(data) {
     for (const [id, on] of HIST_TOGGLES) { const cb = document.getElementById(id); cb.checked = on(data); cb.indeterminate = false; }
@@ -527,6 +530,9 @@ function histSettingsUnknown() {
     note.textContent = 'Could not check your history settings, so whether your agents may read your history is unknown. Reload the page to check.';
     note.dataset.state = 'unknown';
     note.hidden = false;
+    // A past AI look that was in view is not dropped as if there were none: its record is unknown now too.
+    const ai = document.getElementById('hist-ai-note');
+    if (_histAi.analysis || _histAi.last) { ai.textContent = 'Could not check when AI last looked at your visits.'; ai.dataset.state = 'unknown'; ai.hidden = false; }
 }
 function histDebounce() { clearTimeout(_histTimer); _histTimer = setTimeout(() => loadHistory(false), 250); }
 function histFilter(svc, btn) { _histService = svc; document.querySelectorAll('#hist-chips button').forEach(b => b.classList.toggle('active', b === btn)); loadHistory(false); }
@@ -543,7 +549,10 @@ async function loadHistory(more) {
         const data = await apiFetch('/api/history?' + q);
         if (seq !== _histReadSeq) return; // a newer read owns the list and the settings
         // A settings change out when this read started or sent since: its answer, and the read after it, are newer.
-        if (gen === _histSettingsGen) { histShowToggles(data); _histLastRead = data.agents_last_read || null; _histForgotAt = data.agents_forgot_at || null; histAgentsNote(data); }
+        if (gen === _histSettingsGen) {
+            histShowToggles(data); _histLastRead = data.agents_last_read || null; _histForgotAt = data.agents_forgot_at || null; histAgentsNote(data);
+            _histAi = { analysis: data.ai_analysis === true, allowed: data.ai_allowed === true, last: data.ai_last_read || null }; histAiNote(data);
+        }
         if (!_histLoaded || !more) {
             const chips = document.getElementById('hist-chips');
             chips.innerHTML = `<button class="${_histService ? '' : 'active'}" onclick="histFilter('', this)">All</button>` + (data.services || []).map(s => `<button class="${_histService === s.service ? 'active' : ''}" onclick="histFilter('${esc(s.service)}', this)">${esc(s.label || s.service)} <span style="opacity:.6">${s.count}</span></button>`).join('');
@@ -581,7 +590,11 @@ async function histPutSettings(cb, body, done) {
     try {
         const settings = await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify(body) });
         _histPutsOut--;
-        if (gen === _histSettingsGen && !_histPutsOut) { histShowToggles(settings); _histForgotAt = settings.agents_forgot_at || _histForgotAt; histAgentsNote({ ...settings, agents_last_read: _histLastRead }); }
+        if (gen === _histSettingsGen && !_histPutsOut) {
+            histShowToggles(settings); _histForgotAt = settings.agents_forgot_at || _histForgotAt; histAgentsNote({ ...settings, agents_last_read: _histLastRead });
+            if ('ai_allowed' in settings) _histAi.allowed = settings.ai_allowed === true;
+            histAiNote({ ...settings, ai_allowed: _histAi.allowed });
+        }
         if (done) done();
     } catch (e) { _histPutsOut--; if (gen === _histSettingsGen) cb.checked = !cb.checked; toast(e.message, 'error'); }
     loadHistory(false);
@@ -606,6 +619,23 @@ function histAgentsNote(data) {
     if (forgot && last) {
         const when = new Date(forgot).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         text += ` Agents were told to forget what they read on ${when}.`;
+    }
+    note.textContent = text;
+    delete note.dataset.state;
+    note.hidden = !text;
+}
+// The last AI look at the visits (plan 372), to review like the agents note: when it ran and how many titles it saw.
+// Network keeps only those two; nothing shows when the server sends no AI look (before it, or with no look yet).
+function histAiNote(data) {
+    const note = document.getElementById('hist-ai-note');
+    const last = _histAi.last;
+    let text = '';
+    if (_histAi.analysis && data.ai_allowed) text = data.paused ? 'History is paused, so AI can\'t look at it.' : (last ? '' : 'AI hasn\'t looked at your visits yet.');
+    if (last) {
+        const at = new Date(last.at), items = Number(last.items) || 0;
+        const when = Number.isNaN(at.getTime()) ? 'at a time we could not read' : 'on ' + at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const saw = `${when} and saw ${items} ${items === 1 ? 'title' : 'titles'}.`;
+        text = text ? `${text} It last looked ${saw}` : (data.ai_allowed ? `AI last looked ${saw}` : `AI can't look at your visits now. It last looked ${saw}`);
     }
     note.textContent = text;
     delete note.dataset.state;
