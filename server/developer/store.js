@@ -547,6 +547,15 @@ function credentialState(c, now = Date.now()) {
     return c.expires_at ? 'expiring' : 'active';
 }
 
+/** A credential that still authenticates now: not revoked and not expired. The one rule matchSecret and the grant views share. */
+const credentialLive = (c, now = Date.now()) => !!c && !c.revoked_at && credentialState(c, now) !== 'expired';
+
+/** Whether a confidential app has a credential that authenticates now (else both OAuth flows answer invalid_client). */
+async function hasLiveCredential(db, appId) {
+    const now = Date.now();
+    return (await db.prepare('SELECT * FROM dev_credentials WHERE app_id = ? AND revoked_at IS NULL').all(appId)).some((c) => credentialLive(c, now));
+}
+
 function credentialView(c) {
     return { id: c.id, hint: c.hint, state: credentialState(c), created_at: c.created_at, expires_at: c.expires_at || null, revoked_at: c.revoked_at || null, last_used_at: c.last_used_at || null };
 }
@@ -614,7 +623,7 @@ async function matchSecret(db, appId, secret) {
     const want = Buffer.from(hashSecret(secret), 'hex');
     const now = Date.now();
     for (const c of await db.prepare('SELECT * FROM dev_credentials WHERE app_id = ? AND revoked_at IS NULL').all(appId)) {
-        if (credentialState(c, now) === 'expired') continue;
+        if (!credentialLive(c, now)) continue;
         if (crypto.timingSafeEqual(Buffer.from(c.secret_hash, 'hex'), want)) {
             await db.prepare('UPDATE dev_credentials SET last_used_at = ? WHERE id = ?').run(nowIso(), c.id);
             return c;
@@ -635,7 +644,7 @@ function grantView(g) {
  *   sensitive   the catalog's mark for the capability (a consequential call), null when the catalog no longer knows it
  *   in_tokens   whether an app token minted now by /oauth/token carries it
  *   held_back   for an approved grant that is not in tokens, why (the same rules as /oauth/token): app.revoked,
- *               project.archived, project.environment_not_enabled, audience.sandbox_off, grant.not_grantable,
+ *               app.no_credential (a confidential app with no live secret), project.archived, project.environment_not_enabled, audience.sandbox_off, grant.not_grantable,
  *               grant.unknown_capability, grant.audience_changed or grant.beyond_allowance; otherwise null
  * Approved is a decision; in_tokens is what the app can do with it now. A failed read is an error, never "in tokens".
  */
@@ -643,7 +652,9 @@ async function grantViews(db, appId, rows, settings) {
     const app = await db.prepare('SELECT * FROM dev_apps WHERE id = ?').get(appId);
     const project = app ? await db.prepare('SELECT * FROM dev_projects WHERE id = ?').get(app.project_id) : null;
     const s = settings || policy.settings();
-    const whole = policy.appHeldBack(app, project);
+    // A confidential app authenticates with a secret in both OAuth flows: with none that is live, nothing is minted.
+    const whole = policy.appHeldBack(app, project)
+        || (app.client_type !== 'public' && !(await hasLiveCredential(db, app.id)) ? 'app.no_credential' : null);
     return rows.filter(Boolean).map((g) => {
         const held = g.status !== 'approved' ? null
             : (whole || (policy.sandboxAudienceOff(app, g.audience, s) ? 'audience.sandbox_off' : null)

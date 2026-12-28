@@ -124,11 +124,43 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual(grants['media.object.read'].held_back, 'audience.sandbox_off');
         app.locals.config.developer.sandboxAudiences = 'openvibe.media';
 
+        // ── The app's last credential is revoked while the app stays active: no secret mints, so nothing is in tokens ──
+        let creds = (await api('owner', 'GET', `/${P}/apps/${A}/credentials`)).body.credentials;
+        assert.strictEqual(creds.length, 1, 'the app has one credential');
+        r = await api('owner', 'POST', `/${P}/apps/${A}/credentials/${creds[0].id}/revoke`);
+        assert.strictEqual(r.status, 200, r.text);
+        ({ grants } = await agrees(P, A, secret, 'last credential revoked'));
+        assert.strictEqual((await mint(A, secret)).error, 'invalid_client', 'the revoked secret no longer mints');
+        assert.deepStrictEqual([grants['media.object.read'].status, grants['media.object.read'].in_tokens, grants['media.object.read'].held_back],
+            ['approved', false, 'app.no_credential'], 'an eligible grant of an app with no live secret is held back, not "minted now"');
+        assert.strictEqual(grants['media.object.delete'].held_back, 'app.no_credential', 'the app-wide reason comes first');
+        // A new secret brings it back, and the labels follow at once.
+        r = await api('owner', 'POST', `/${P}/apps/${A}/credentials/rotate`, { overlap_seconds: 0 });
+        assert.strictEqual(r.status, 201, r.text);
+        let secret2 = r.body.credential.client_secret;
+        ({ grants } = await agrees(P, A, secret2, 'a new credential'));
+        assert.deepStrictEqual([grants['media.object.read'].in_tokens, grants['media.object.read'].held_back], [true, null]);
+        // The clock moves past the only secret's expiry (an overlap that ran out): the same as revoked.
+        await db.prepare('UPDATE dev_credentials SET expires_at = ? WHERE app_id = ? AND revoked_at IS NULL').run(new Date(Date.now() - 1000).toISOString(), A);
+        ({ grants } = await agrees(P, A, secret2, 'only credential expired'));
+        assert.strictEqual(grants['media.object.read'].held_back, 'app.no_credential', 'an expired secret is no live credential');
+        r = await api('owner', 'POST', `/${P}/apps/${A}/credentials/rotate`, { overlap_seconds: 0 });
+        assert.strictEqual(r.status, 201, r.text);
+        secret2 = r.body.credential.client_secret;
+        ({ grants } = await agrees(P, A, secret2, 'credential again'));
+        assert.strictEqual(grants['media.object.read'].in_tokens, true);
+        // A public app has no secret to lose: its grants are not held back for want of one.
+        r = await api('owner', 'POST', `/${P}/apps`, { name: 'Browser', environment: 'sandbox', type: 'public', redirect_uris: ['https://example.com/cb'] });
+        assert.strictEqual(r.status, 201, r.text);
+        const PUB = r.body.id;
+        r = await api('owner', 'POST', `/${P}/apps/${PUB}/grants`, { capability: 'media.object.read' });
+        assert.deepStrictEqual([r.body.status, r.body.in_tokens, r.body.held_back], ['approved', true, null], r.text);
+
         // ── Revoking the app: nothing is in tokens, and the reason is the app ──
         assert.strictEqual((await api('owner', 'DELETE', `/${P}/apps/${A}`)).status < 300, true);
-        ({ grants } = await agrees(P, A, secret, 'app revoked'));
+        ({ grants } = await agrees(P, A, secret2, 'app revoked'));
         assert.ok(['media.object.read', 'media.object.gone'].every((c) => grants[c].in_tokens === false && grants[c].held_back === 'app.revoked'), 'a revoked app holds nothing');
-        assert.strictEqual((await mint(A, secret)).status, 401, 'and its secret no longer mints');
+        assert.strictEqual((await mint(A, secret2)).status, 401, 'and its secret no longer mints');
 
         console.log('developer-grant-labels: ok');
     } finally {
