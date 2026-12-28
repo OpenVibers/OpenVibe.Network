@@ -18,6 +18,8 @@ function createAgentPages({ openStats, release = null } = {}) {
             try { data = await openStats.collect(days); } catch { data = null; }
             return { html: stats.render(data, days, { releaseId }) };
         }
+        // /ai has its own range-aware handler and public examples. The layer's automatic twin reads that same HTML.
+        if (path === '/ai') return null;
         if (path === '/bot') return { html: bot.render({ releaseId }) };
         // /agents (12-17, M19): gathered live per site, cached an hour in the page module; never throws.
         if (path === '/agents') return { html: await agentsPage.renderPage({ releaseId }) };

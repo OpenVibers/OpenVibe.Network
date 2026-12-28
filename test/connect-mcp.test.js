@@ -47,7 +47,7 @@ const { startApp } = require('./helpers/connect-app');
     const gateway = createGateway({ db, config, defs: [def], defaultRequestOptions: app.options });
     const expressApp = express();
     expressApp.use(express.json({ limit: '256kb' }));
-    expressApp.post('/mcp', createMcpHandler({ db, config, gateway, publicPage: async (handle) => ({ username: handle, profile_url: `https://openvibe.my/@${handle}` }), myTrust: async () => ({ kind: 'guest', age_band: 'under_1d', age_hours: 2, age_days: 0, networks_seen: 1, guests_from_same_networks_24h: 2, converted: false }) }));
+    expressApp.post('/mcp', createMcpHandler({ db, config, gateway, publicPage: async (handle) => ({ value: { username: handle, profile_url: `https://openvibe.my/@${handle}` }, noTraining: false }), myTrust: async () => ({ kind: 'guest', age_band: 'under_1d', age_hours: 2, age_days: 0, networks_seen: 1, guests_from_same_networks_24h: 2, converted: false }) }));
     const server = http.createServer(expressApp);
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const url = `http://127.0.0.1:${server.address().port}/mcp`;

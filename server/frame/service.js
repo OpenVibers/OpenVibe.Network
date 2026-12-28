@@ -8,6 +8,7 @@
 //   GET /api/frame/mentions?q=&site=   the composer's @ menu: public people, the person's agents, places (max 8)
 //   GET /api/frame/feed, /api/frame/wall  the menu's Feed and wall: Community's /api/v1/feed and /api/v1/pulse, relayed
 //   GET|POST|PUT /api/frame/wallet/…   the wallet sheet's fixed Billing/Inventory paths, relayed (bearer, or the ov_token cookie; no cache)
+//   GET /api/frame/session-reports/unread  the Dock's unread session reports, Report's /api/v1/me/… relayed (bearer only; no cache)
 //   POST /api/frame/menu-click         public, CORS *, text/plain, max 512 bytes, 60/min per IP: one menu click counted
 //   → { updated, nav: [{ id, name, url, icon, tagline, group, of? }], open sites, most used first (of: a product
 //                                                                      on its own domain, served by that site)
@@ -306,14 +307,16 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
 
     async function refreshRank() {
         const scores = Object.assign({}, rank.scores);
-        // Live runs its own navbar and its own analytics: ask it for totals (live.analytics.read, totals only).
+        // Every site is ranked and summed by the same counter, the browsers' page-view beacon below. Live's own analytics
+        // (live.analytics.read, totals only) counts requests its server answered: it stands in only while the beacon does
+        // not know each of the six full days before today, the rule the stats page follows (server/stats/open.js).
         const liveToken = selfToken('openvibe.live', ['live.analytics.read']);
         const live = liveToken ? await getJson(`${svcUrl('live', 'http://127.0.0.1:3000')}/internal/analytics-summary?days=7`, { Authorization: `Bearer ${liveToken}` }) : null;
         if (live && live.summary) scores.live = Math.round(Number(live.summary.total_pageviews) || 0);
-        // Everything else: the navbar's page-view beacon, summed per site over 7 days.
+        // The navbar's page-view beacon, summed per site over 7 days.
         let tools = rank.tools || [];
         try {
-            const rows = await db.prepare("SELECT host, SUM(hits)::bigint AS n FROM frame_hits WHERE day >= substring(datetime('now', '-7 days'), 1, 10) GROUP BY host").all();
+            const rows = await db.prepare("SELECT host, SUM(hits)::bigint AS n, COUNT(DISTINCT day) FILTER (WHERE day >= substring(datetime('now', '-6 days'), 1, 10) AND day < substring(datetime('now'), 1, 10)) AS full_days FROM frame_hits WHERE day >= substring(datetime('now', '-7 days'), 1, 10) GROUP BY host").all();
             const perSite = {}; const perTool = new Map();
             const { catalog } = toolsCatalog.peek();
             const toolOfHost = new Map();
@@ -324,7 +327,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 perSite[site.id] = (perSite[site.id] || 0) + r.n;
                 const tool = toolOfHost.get(r.host); if (tool) perTool.set(tool, (perTool.get(tool) || 0) + r.n);
             }
-            for (const [id, n] of Object.entries(perSite)) if (id !== 'live') scores[id] = Math.round(id === 'network' ? n * 0.5 : n);   // the account desk is not a destination
+            const liveDays = Math.max(0, ...rows.filter((r) => (siteForHost(r.host) || {}).id === 'live').map((r) => Number(r.full_days) || 0));
+            if (scores.live && live && live.summary && liveDays < 6) delete perSite.live;
+            for (const [id, n] of Object.entries(perSite)) scores[id] = Math.round(id === 'network' ? n * 0.5 : n);   // the account desk is not a destination
             if (perTool.size) tools = [...perTool.entries()].sort((x, y) => y[1] - x[1]).slice(0, 12).map(x => x[0]);
         } catch { /* */ }
         // Signed-in history is a second opinion that also covers hosts without the shared navbar. Service names that
@@ -603,8 +608,8 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
 
     // ── GET /api/frame/online — who is on the network, and a few counts (owner, 2026-11-10) ────────────────────────
     // The footer strip on every site mounts from this one read. Members are signed-in people whose presence
-    // heartbeat arrived on any site in the last thirty minutes; one who hides their status is counted but never
-    // named. Guests are distinct anonymous visitors, counted from the page-view beacon as a keyed hash of the
+    // heartbeat arrived on any site in the last thirty minutes; each is counted, and named only after turning on
+    // "Show me in Who's online" (off by default) with their status shown and not Invisible. Guests are distinct anonymous visitors, counted from the page-view beacon as a keyed hash of the
     // address and the browser's user agent — held in memory for thirty minutes, never written anywhere, and only
     // ever returned as a number (server/frame/seen.js). Live is the first three public channels, empty when none.
     // Counts open the thing they count; a service that does not publish a count contributes no item. A site's own
@@ -633,87 +638,105 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     }
     let onlineBase = null;
     let onlineBaseAt = 0;
-    let onlineInflight = null;
+    let onlineBaseVersion = -1;
+    let onlineInflight = null;   // { version, promise }: one read at a time per version of people's choices
     async function readOnlineBase(nowMs) {
-        if (onlineBase && nowMs - onlineBaseAt < ONLINE_TTL_MS) return onlineBase;
-        onlineInflight = onlineInflight || (async () => {
-            const snap = seen.snapshot(nowMs);
-            const subjects = [...snap.members.keys()];
-            let rows = [];
-            if (subjects.length) {
-                try {
-                    rows = await db.prepare(`SELECT u.username, u.display_name, u.subject_id, u.is_test, u.profile_public, p.show_status, p.state
-                        FROM person_presence p JOIN users u ON u.subject_id = p.subject_id
-                        WHERE p.subject_id = ANY(?) AND COALESCE(u.is_banned, 0) = 0 AND COALESCE(u.deleted_at, '') = ''`).all(subjects);
-                } catch { rows = []; }
+        if (onlineBase && onlineBaseVersion === seen.choicesVersion() && nowMs - onlineBaseAt < ONLINE_TTL_MS) return onlineBase;
+        // A list read before someone changed who may see them is never used: it is read again, and after three
+        // changes in a row it names nobody rather than someone who has just said no.
+        let base = null;
+        for (let tries = 0; tries < 3; tries++) {
+            const version = seen.choicesVersion();
+            if (!onlineInflight || onlineInflight.version !== version) {
+                const run = { version, promise: null };
+                run.promise = buildOnlineBase(nowMs).finally(() => { if (onlineInflight === run) onlineInflight = null; });
+                onlineInflight = run;
             }
-            const bySubject = new Map(rows.map((r) => [r.subject_id, r]));
-            const testSeen = rows.filter((r) => Number(r.is_test)).length;
-            const visible = [];
-            for (const [subject, entry] of snap.members) {
-                const r = bySubject.get(subject);
-                // A test account (the probes) is never a public member: it is counted out, not just unnamed.
-                if (!r || Number(r.is_test)) continue;
-                // The person's own presence choice decides whether they may be named: the "Show my status"
-                // switch off, or Invisible, means counted among members and never in the list.
-                if (!Number(r.show_status) || r.state === 'invisible') continue;
-                const username = String(r.username || '').slice(0, 40);
-                if (!username) continue;
-                const name = SITE_TEXT(r.display_name || username, 60) || username;
-                const at = entry.site ? SITES.find((s) => s.id === entry.site) : null;
-                // §Z.3 (11-13): the subject, so the name wears its effect (only people who chose to be named are here).
-                visible.push({ name, username, subject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) ? subject : null, avatar: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) && Number(r.profile_public) ? `https://openvibe.network/avatar/u/${subject}?s=64` : null, site: at ? at.name : null, at: entry.at });
+            base = await onlineInflight.promise;
+            if (version === seen.choicesVersion()) {
+                onlineBase = base;
+                onlineBaseAt = nowMs;
+                onlineBaseVersion = version;
+                return base;
             }
-            const live = await readLive(nowMs);
-            // Someone who is live now says so (11-14, the owner: "detect if … a user's live and make them red"), and goes first.
-            const liveBy = new Map(((live && live.list) || []).map((c) => [String(c.username || '').toLowerCase(), c]));
-            for (const p of visible) { const c = liveBy.get(p.username.toLowerCase()); if (c) { p.live = true; p.live_url = c.url; p.viewers = c.viewers; } }
-            visible.sort((a, b) => (b.live ? 1 : 0) - (a.live ? 1 : 0) || b.at - a.at);
-            // Where the guests are (11-14: "see the split of where the guests are … which sites they're on and what they're
-            // up to"): counts per site, the most first, with what people do there; the rest as one "elsewhere".
-            const guestSites = [];
-            let elsewhere = 0;
-            for (const [id, n] of [...(snap.guestSites || new Map()).entries()].sort((a, b) => b[1] - a[1])) {
-                const site = id && id !== 'tools' ? SITES.find((x) => x.id === id) : null;
-                if (id === 'tools') { guestSites.push({ id: 'tools', name: 'Tools', icon: 'tools', n, doing: GUEST_DOING.tools, url: 'https://openvibe.tools/' }); continue; }
-                if (!site || guestSites.length >= 8) { elsewhere += n; continue; }
-                guestSites.push({ id: site.id, name: site.name, icon: site.icon || site.id, n, doing: GUEST_DOING[site.id] || "looking around", url: site.host ? `https://${site.host}/` : null });
-            }
-            if (elsewhere > 0) guestSites.push({ id: 'other', name: 'Elsewhere', icon: 'ov', n: elsewhere, doing: 'looking around', url: null });
-            // Each guest by their anon number (12-18): "anon4821", as in chat, the site they are on and what people do there.
-            const guestsList = (snap.guestList || []).map((g) => {
-                const site = g.site && g.site !== 'tools' ? SITES.find((x) => x.id === g.site) : null;
-                const tools = g.site === 'tools';
-                return { label: g.anon ? `anon${g.anon}` : 'A guest', site: tools ? 'Tools' : site ? site.name : null, icon: tools ? 'tools' : site ? site.icon || site.id : 'ov',
-                    doing: tools ? GUEST_DOING.tools : site ? GUEST_DOING[site.id] || 'looking around' : 'looking around',
-                    url: tools ? 'https://openvibe.tools/' : site && site.host ? `https://${site.host}/` : null };
-            });
-            const views = Object.entries(rank.scores || {}).filter(([k]) => !k.includes(':')).reduce((a, [, n]) => a + (Number(n) || 0), 0);
-            const members = Math.max(0, snap.members.size - testSeen);
-            // Today so far (the feed's peak and the day's distinct people, migration 0082): the footer's "today" line.
-            let todayLine = null;
+        }
+        return { ...base, visible: [] };
+    }
+    async function buildOnlineBase(nowMs) {
+        const snap = seen.snapshot(nowMs);
+        const subjects = [...snap.members.keys()];
+        let rows = [];
+        if (subjects.length) {
             try {
-                const row = await db.prepare('SELECT peak, peak_at, members_day, guests_day FROM feed_peaks WHERE day = ?').get(new Date(nowMs).toISOString().slice(0, 10));
-                if (row && Number(row.peak) > 0) todayLine = { peak: Number(row.peak), peak_at: new Date(row.peak_at).toISOString(), people: Number(row.members_day || 0) + Number(row.guests_day || 0), signed_in: Number(row.members_day || 0) };
-            } catch { todayLine = null; }
-            onlineBase = {
-                members,
-                guests: snap.guests,
-                guest_sites: guestSites,
-                guests_list: guestsList,
-                today: todayLine,
-                total: members + snap.guests,
-                visible,
-                counts: await countsOf(nowMs),
-                live: live ? { channels: live.channels, watching: live.watching, first: live.list.slice(0, 3).map((s) => ({ name: s.name, url: s.url })) } : { channels: 0, watching: 0, first: [] },
-                sites: LISTED_TOTAL,
-                views_7d: views > 0 ? Math.round(views) : null,
-                updated: new Date(nowMs).toISOString(),
-            };
-            onlineBaseAt = nowMs;
-            return onlineBase;
-        })().finally(() => { onlineInflight = null; });
-        return await onlineInflight;
+                rows = await db.prepare(`SELECT u.username, u.display_name, u.subject_id, u.is_test, u.profile_public, u.online_listed, p.show_status, p.state
+                    FROM person_presence p JOIN users u ON u.subject_id = p.subject_id
+                    WHERE p.subject_id = ANY(?) AND COALESCE(u.is_banned, 0) = 0 AND COALESCE(u.deleted_at, '') = ''`).all(subjects);
+            } catch { rows = []; }
+        }
+        const bySubject = new Map(rows.map((r) => [r.subject_id, r]));
+        const testSeen = rows.filter((r) => Number(r.is_test)).length;
+        const visible = [];
+        for (const [subject, entry] of snap.members) {
+            const r = bySubject.get(subject);
+            // A test account (the probes) is never a public member: it is counted out, not just unnamed.
+            if (!r || Number(r.is_test)) continue;
+            // The person's own choices decide whether they may be named. This list goes to every visitor, so it
+            // needs its own opt-in (users.online_listed, Edit Profile's "Show me in Who's online", off unless
+            // turned on); "Show my status" off, or Invisible, still hides them too. Counted, never named.
+            if (!Number(r.online_listed) || !Number(r.show_status) || r.state === 'invisible') continue;
+            const username = String(r.username || '').slice(0, 40);
+            if (!username) continue;
+            const name = SITE_TEXT(r.display_name || username, 60) || username;
+            const at = entry.site ? SITES.find((s) => s.id === entry.site) : null;
+            // §Z.3 (11-13): the subject, so the name wears its effect (only people who chose to be named are here).
+            visible.push({ name, username, subject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) ? subject : null, avatar: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) && Number(r.profile_public) ? `https://openvibe.network/avatar/u/${subject}?s=64` : null, site: at ? at.name : null, at: entry.at });
+        }
+        const live = await readLive(nowMs);
+        // Someone who is live now says so (11-14, the owner: "detect if … a user's live and make them red"), and goes first.
+        const liveBy = new Map(((live && live.list) || []).map((c) => [String(c.username || '').toLowerCase(), c]));
+        for (const p of visible) { const c = liveBy.get(p.username.toLowerCase()); if (c) { p.live = true; p.live_url = c.url; p.viewers = c.viewers; } }
+        visible.sort((a, b) => (b.live ? 1 : 0) - (a.live ? 1 : 0) || b.at - a.at);
+        // Where the guests are (11-14: "see the split of where the guests are … which sites they're on and what they're
+        // up to"): counts per site, the most first, with what people do there; the rest as one "elsewhere".
+        const guestSites = [];
+        let elsewhere = 0;
+        for (const [id, n] of [...(snap.guestSites || new Map()).entries()].sort((a, b) => b[1] - a[1])) {
+            const site = id && id !== 'tools' ? SITES.find((x) => x.id === id) : null;
+            if (id === 'tools') { guestSites.push({ id: 'tools', name: 'Tools', icon: 'tools', n, doing: GUEST_DOING.tools, url: 'https://openvibe.tools/' }); continue; }
+            if (!site || guestSites.length >= 8) { elsewhere += n; continue; }
+            guestSites.push({ id: site.id, name: site.name, icon: site.icon || site.id, n, doing: GUEST_DOING[site.id] || "looking around", url: site.host ? `https://${site.host}/` : null });
+        }
+        if (elsewhere > 0) guestSites.push({ id: 'other', name: 'Elsewhere', icon: 'ov', n: elsewhere, doing: 'looking around', url: null });
+        // Each guest by their anon number (12-18): "anon4821", as in chat, the site they are on and what people do there.
+        const guestsList = (snap.guestList || []).map((g) => {
+            const site = g.site && g.site !== 'tools' ? SITES.find((x) => x.id === g.site) : null;
+            const tools = g.site === 'tools';
+            return { label: g.anon ? `anon${g.anon}` : 'A guest', site: tools ? 'Tools' : site ? site.name : null, icon: tools ? 'tools' : site ? site.icon || site.id : 'ov',
+                doing: tools ? GUEST_DOING.tools : site ? GUEST_DOING[site.id] || 'looking around' : 'looking around',
+                url: tools ? 'https://openvibe.tools/' : site && site.host ? `https://${site.host}/` : null };
+        });
+        const views = Object.entries(rank.scores || {}).filter(([k]) => !k.includes(':')).reduce((a, [, n]) => a + (Number(n) || 0), 0);
+        const members = Math.max(0, snap.members.size - testSeen);
+        // Today so far (the feed's peak and the day's distinct people, migration 0082): the footer's "today" line.
+        let todayLine = null;
+        try {
+            const row = await db.prepare('SELECT peak, peak_at, members_day, guests_day FROM feed_peaks WHERE day = ?').get(new Date(nowMs).toISOString().slice(0, 10));
+            if (row && Number(row.peak) > 0) todayLine = { peak: Number(row.peak), peak_at: new Date(row.peak_at).toISOString(), people: Number(row.members_day || 0) + Number(row.guests_day || 0), signed_in: Number(row.members_day || 0) };
+        } catch { todayLine = null; }
+        return {
+            members,
+            guests: snap.guests,
+            guest_sites: guestSites,
+            guests_list: guestsList,
+            today: todayLine,
+            total: members + snap.guests,
+            visible,
+            counts: await countsOf(nowMs),
+            live: live ? { channels: live.channels, watching: live.watching, first: live.list.slice(0, 3).map((s) => ({ name: s.name, url: s.url })) } : { channels: 0, watching: 0, first: [] },
+            sites: LISTED_TOTAL,
+            views_7d: views > 0 ? Math.round(views) : null,
+            updated: new Date(nowMs).toISOString(),
+        };
     }
     /** The site an asking footer means: its site id (the icon name) or its service id (openre is the site `stream`). */
     const siteAsked = (asked) => {
@@ -747,9 +770,10 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const site = (siteAsked(req.query.site) || {}).id || '';
         const nowMs = now();
         let e = onlineCache.get(site);
-        if (!e || nowMs - e.at >= ONLINE_TTL_MS) {
+        if (!e || nowMs - e.at >= ONLINE_TTL_MS || e.version !== seen.choicesVersion()) {
             try {
-                e = { at: nowMs, body: JSON.stringify(await onlineFor(site, nowMs)) };
+                const version = seen.choicesVersion();
+                e = { at: nowMs, version, body: JSON.stringify(await onlineFor(site, nowMs)) };
             } catch {
                 e = null;
             }
@@ -1049,14 +1073,31 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // inventory.openvibe.network (4.244.0's names drew CSP refusals on 34 sites). Public data: no credentials, CORS open,
     // a short shared cache per exact request.
     const itemsCache = new Map();
-    async function itemsRelay(res, path, ttl) {
+    async function itemsRelay(res, path, ttl, subjects) {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': `public, max-age=${ttl}` });
         const hit = itemsCache.get(path);
         if (hit && hit.until > Date.now()) return res.status(200).send(hit.text);
         try {
             const r = await fetch(new URL(path, svcUrl('inventory', 'http://127.0.0.1:5030')).href, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(6000) });
-            const text = (await r.text()).slice(0, 256 * 1024);
+            let text = (await r.text()).slice(0, 256 * 1024);
             if (!r.ok) return res.status(r.status >= 500 ? 502 : r.status).set('Cache-Control', 'no-store').send(text);
+            if (subjects) {
+                // Public display spelling travels with the equipped set: no extra request from every page.
+                const rows = await db.prepare(`SELECT subject_id, username, display_name FROM users WHERE subject_id IN (${subjects.map(() => '?').join(',')})
+                    AND COALESCE(is_anon, 0) = 0 AND COALESCE(is_banned, 0) = 0 AND COALESCE(deleted_at, '') = '' AND merged_into IS NULL`).all(...subjects);
+                const people = new Map(rows.map((p) => [p.subject_id, p]));
+                const body = JSON.parse(text);
+                for (const set of body.equipped || []) {
+                    const person = people.get(set.subject);
+                    delete set.username;
+                    delete set.display_name;
+                    if (person) {
+                        set.username = person.username;
+                        set.display_name = person.display_name;
+                    }
+                }
+                text = JSON.stringify(body);
+            }
             itemsCache.set(path, { until: Date.now() + ttl * 1000, text });
             if (itemsCache.size > 2000) itemsCache.delete(itemsCache.keys().next().value);
             return res.status(200).send(text);
@@ -1065,7 +1106,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     router.get('/items/equipped', (req, res) => {
         const subjects = [...new Set(String(req.query.subjects || '').split(',').map((x) => x.trim()).filter((x) => USR.test(x)))].sort().slice(0, 100);
         if (!subjects.length) return res.status(400).set('Access-Control-Allow-Origin', '*').json({ error: 'subjects: 1 to 100 usr_ ids, comma-separated' });
-        return itemsRelay(res, `/api/v1/equipped?subjects=${subjects.join(',')}`, 30);
+        return itemsRelay(res, `/api/v1/equipped?subjects=${subjects.join(',')}`, 30, subjects);
     });
     // 12-16 (the owner: "users are still missing their hats/equips/name effects … applies to user's names everywhere across
     // all sites"): a page that knows a name only by its username marks it data-ov-user, and openvibe-shared items.js asks
@@ -1141,7 +1182,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     const dockId = (v) => (DOCK_ID.test(String(v || '')) ? String(v) : '');
     function dockRelay(service, method, upstream, { image = false, maxBytes = 64 * 1024, timeoutMs = 15000, wipe = false } = {}) {
         const upstreamPath = typeof upstream === 'function' ? upstream : () => upstream;
-        const fallback = service === 'codes' ? 'http://127.0.0.1:4900' : 'http://127.0.0.1:4950';
+        const fallback = { codes: 'http://127.0.0.1:4900', report: 'http://127.0.0.1:5080' }[service] || 'http://127.0.0.1:4950';
         return async (req, res) => {
             res.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, no-store' });
             const auth = dockAuth(req);
@@ -1180,7 +1221,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         });
     }
     const dockJson = express.json({ limit: '8kb' });
-    router.options(['/agent-view', '/agent-view/*', '/agent/*', '/agents/*', '/codes-agents/*', '/tasks/*', '/actor', '/actor/*', '/codes-tasks', '/codes-tasks/*', '/codes-runs/*', '/agent-runs/*'], (req, res) => {
+    router.options(['/agent-view', '/agent-view/*', '/agent/*', '/agents/*', '/codes-agents/*', '/tasks/*', '/actor', '/actor/*', '/codes-tasks', '/codes-tasks/*', '/codes-runs/*', '/agent-runs/*', '/session-reports/*'], (req, res) => {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, Last-Event-ID', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE', 'Access-Control-Max-Age': '600' });
         res.status(204).end();
     });
@@ -1242,6 +1283,10 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     router.post('/agents/:id/memory', dockJson, dockRelay('actor', 'POST', (req) => agentPath(req, '/memory')));
     router.patch('/agents/:id/memory/:mem', dockJson, dockRelay('actor', 'PATCH', (req) => MEMORY_ID.test(String(req.params.mem || '')) ? agentPath(req, `/memory/${req.params.mem}`) : null));
     router.delete('/agents/:id/memory/:mem', dockRelay('actor', 'DELETE', (req) => MEMORY_ID.test(String(req.params.mem || '')) ? agentPath(req, `/memory/${req.params.mem}`) : null));
+    // The sheet's Access (plan 57): take back one step the person said this agent may always take. Actor checks it
+    // is the person's own agent and a rule still in force (else 404); the next identical step asks again.
+    const ALLOW_ID = /^alw_[0-9A-HJKMNP-TV-Z]{26}$/;
+    router.delete('/agents/:id/access/:allow', dockRelay('actor', 'DELETE', (req) => ALLOW_ID.test(String(req.params.allow || '')) ? agentPath(req, `/access/${req.params.allow}`) : null));
     // OpenVibe.Codes' person tasks API (the Dock's Code tab): the latest tasks running first, one start, one stop.
     // ?limit= is the list's cap (the Dock asks with 8); the stop's id is a tsk_ id, anything else is not a task.
     const TASK_ID = /^tsk_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -1251,6 +1296,10 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     }));
     router.post('/codes-tasks', dockJson, dockRelay('codes', 'POST', '/api/v1/tasks'));
     router.post('/codes-tasks/:id/stop', dockJson, dockRelay('codes', 'POST', (req) => (TASK_ID.test(String(req.params.id || '')) ? `/api/v1/tasks/${req.params.id}/stop` : null)));
+    // OpenVibe.Report's one unread mark per session report (DESK-04): the count and the newest unread report, the
+    // person's own (Report answers 401 to anyone else and keeps the mark; opening the report clears it). A read only:
+    // Report's nginx lets only GETs through, and nothing here writes the mark.
+    router.get('/session-reports/unread', dockRelay('report', 'GET', '/api/v1/me/session-reports/unread'));
     // A task card follows its AG-UI run through Network. Codes authorizes the bearer on both reads; the
     // stream forwards only SSE and its id so a reconnect can resume at the last event.
     const RUN_ID = /^tsk_[0-9A-HJKMNP-TV-Z]{26}(?:~[1-9][0-9]*)?$/;
@@ -1488,7 +1537,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
 
     // POST /api/frame/speech — answers read aloud in an OpenVibe voice (Shared 4.308.0 ov-speak.js; server/frame/speech.js):
     // AI's /v1/audio/speech on behalf of the signed-in person, whose allowance pays.
-    const speech = privateKey && issuer ? require('./speech').createSpeech({ privateKey, issuer, aiUrl: aiUrl || 'http://127.0.0.1:4700', log: console }) : null;
+    const speech = privateKey && issuer ? require('./speech').createSpeech({ privateKey, issuer, db, aiUrl: aiUrl || 'http://127.0.0.1:4700', log: console }) : null;
     router.post('/speech', express.json({ limit: '8kb' }), async (req, res) => {
         res.set({ 'Cache-Control': 'private, no-store', Vary: 'Authorization, Origin' });
         const user = /^Bearer [A-Za-z0-9._~+/=-]{20,4096}$/.test(String(req.headers.authorization || '')) ? await personOf(req).catch(() => null) : null;
@@ -1498,7 +1547,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const out = await speech.speak({ subject, text: b.text, voice: b.voice, speed: b.speed });
         if (out.audio) { res.set('Content-Type', out.type); return res.status(200).send(out.audio); }
-        return res.status(out.status).json({ error: out.error });
+        return res.status(out.status).json({ error: out.error, code: out.code, retry_at: out.retry_at });
     });
 
     // GET /api/frame/commands?site=<host>&q= — the composer's slash commands (composer-post-ask-do.md, R3):
@@ -1602,7 +1651,8 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 // left earlier in the window.
                 const ip = req.ip;
                 const dnt = declined(req);
-                if (/^(1|true)$/.test(String(req.query.in || ''))) seen.forgetGuest(ip, ua, at);
+                const member = /^(1|true)$/.test(String(req.query.in || ''));
+                if (member) seen.forgetGuest(ip, ua, at);
                 else {
                     // Passive traffic never creates or refreshes chat identities. A privacy opt-out skips even
                     // the read and leaves this browser counted only under a generic guest label.
@@ -1611,6 +1661,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 }
                 await bump.run(host);
                 await visitors.seen({ ip, ua, host, dnt }).catch(() => {});
+                await visitors.person({ ip, ua, dnt, member }).catch(() => {});
             }
         } catch { /* counting must never fail a page */ }
         res.status(204).end();

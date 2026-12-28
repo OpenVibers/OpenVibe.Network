@@ -13,6 +13,7 @@ const { createFrameService } = require('../server/frame/service');
 const TOKEN = 'Bearer abcdefghijklmnop.qrstu';
 const AGENT_ID = 'agt_00000000000000000000000000';
 const MEMORY_ID = 'mem_00000000000000000000000000';
+const ALLOW_ID = 'alw_00000000000000000000000000';
 // A one-pixel JPEG: the still the Dock shows when nothing is live.
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
 
@@ -71,6 +72,7 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 
         if (u.pathname === `/api/v1/me/agents/${AGENT_ID}` && req.method === 'PATCH') return res.end(JSON.stringify({ status: JSON.parse(req.body || '{}').status }));
         if (u.pathname === `/api/v1/me/agents/${AGENT_ID}/memory` && req.method === 'POST') { res.statusCode = 201; return res.end(JSON.stringify({ text: JSON.parse(req.body || '{}').text })); }
         if (u.pathname === `/api/v1/me/agents/${AGENT_ID}/memory/${MEMORY_ID}` && (req.method === 'PATCH' || req.method === 'DELETE')) { res.statusCode = req.method === 'DELETE' ? 204 : 200; return res.end(req.method === 'DELETE' ? '' : JSON.stringify({ text: JSON.parse(req.body || '{}').text })); }
+        if (u.pathname === `/api/v1/me/agents/${AGENT_ID}/access/${ALLOW_ID}` && req.method === 'DELETE') { res.statusCode = 204; return res.end(); }
         if (u.pathname === '/api/v1/agent/timeline' && req.method === 'GET') return res.end(JSON.stringify({ now: null, needs_you: [], entries: [], counts: { mode: u.searchParams.get('mode') } }));
         if (/^\/api\/v1\/agent\/approvals\/[a-z]+\/[A-Za-z0-9._~-]+\/decide$/.test(u.pathname) && req.method === 'POST') { res.statusCode = 201; return res.end(JSON.stringify({ product: 'actor', state: 'approved' })); }
         if (u.pathname === '/api/v1/agent/kill-switch' && req.method === 'POST') return res.end(JSON.stringify({ ok: true }));
@@ -275,6 +277,22 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 
     assert.strictEqual((await editMemory.json()).text, 'Revised fact');
     const removeMemory = await fetch(`${base}/agents/${AGENT_ID}/memory/${MEMORY_ID}`, { method: 'DELETE', headers: { Authorization: TOKEN } });
     assert.strictEqual(removeMemory.status, 204);
+    // Taking back one permission from the sheet's Access: a DELETE at Actor with the Bearer only; a rule id of
+    // any other shape, or a bad agent id, is a 404 and Actor is not asked.
+    const takeBack = await fetch(`${base}/agents/${AGENT_ID}/access/${ALLOW_ID}`, { method: 'DELETE', headers: { Authorization: TOKEN, Cookie: 'ov_token=secret' } });
+    assert.strictEqual(takeBack.status, 204, 'the permission is taken back');
+    hit = asked.at(-1);
+    assert.deepStrictEqual([hit.method, hit.url, hit.auth, hit.cookie], ['DELETE', `/api/v1/me/agents/${AGENT_ID}/access/${ALLOW_ID}`, TOKEN, '']);
+    const accessCalls = asked.length;
+    for (const path of [`/agents/${AGENT_ID}/access/${MEMORY_ID}`, `/agents/${AGENT_ID}/access/alw_..%2F..`, `/agents/bad/access/${ALLOW_ID}`]) {
+        const res = await fetch(`${base}${path}`, { method: 'DELETE', headers: { Authorization: TOKEN } });
+        assert.strictEqual(res.status, 404, `${path} is not a permission`);
+    }
+    assert.strictEqual((await fetch(`${base}/agents/${AGENT_ID}/access/${ALLOW_ID}`, { method: 'DELETE' })).status, 401, 'signed out, nothing taken back');
+    assert.strictEqual(asked.length, accessCalls, 'Actor is not asked for a malformed or signed-out take-back');
+    const preflight = await fetch(`${base}/agents/${AGENT_ID}/access/${ALLOW_ID}`, { method: 'OPTIONS' });
+    assert.strictEqual(preflight.status, 204);
+    assert.match(preflight.headers.get('access-control-allow-methods'), /DELETE/);
 
     // A preflight is answered for every path; an upstream status passes back, and a service that is not there is
     // a 502, never a hang.

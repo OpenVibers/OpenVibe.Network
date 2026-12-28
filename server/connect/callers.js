@@ -19,6 +19,9 @@ const LEVELS = ['read', 'write'];
 const KEY_PREFIX = 'ovc_';
 
 const nowIso = () => new Date().toISOString();
+/** A write for a person goes in only while their account is not erased (INSERT ... SELECT ... WHERE NOT_ERASED, the
+ *  subject as its parameter): a call that started before the erasure committed leaves no Connect row behind it. */
+const NOT_ERASED = 'NOT EXISTS (SELECT 1 FROM users WHERE subject_id = ? AND deleted_at IS NOT NULL)';
 const hash = (text) => crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
 
 class ConnectError extends Error {
@@ -41,9 +44,9 @@ async function ensurePersonCaller(db, subject, name = 'You') {
     const id = `per_${hash(subject).slice(0, 32)}`;
     const row = await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id);
     if (row) return row;
-    await db.prepare(`INSERT INTO connect_callers (id, subject, kind, name, created_at) VALUES (?, ?, 'person', ?, ?)
-                      ON CONFLICT (id) DO NOTHING`).run(id, subject, String(name || 'You').slice(0, 100), nowIso());
-    return await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id);
+    await db.prepare(`INSERT INTO connect_callers (id, subject, kind, name, created_at) SELECT ?, ?, 'person', ?, ? WHERE ${NOT_ERASED}
+                      ON CONFLICT (id) DO NOTHING`).run(id, subject, String(name || 'You').slice(0, 100), nowIso(), subject);
+    return (await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id)) || null;
 }
 
 /** A service acting for the person: one row per service, made on first use. */
@@ -53,9 +56,9 @@ async function ensureServiceCaller(db, subject, service, name) {
     const id = `svc_${String(service || '').replace(/[^a-z0-9-]/gi, '').slice(0, 40).toLowerCase()}_${hash(subject).slice(0, 24)}`;
     const row = await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id);
     if (row) return row;
-    await db.prepare(`INSERT INTO connect_callers (id, subject, kind, name, created_at) VALUES (?, ?, 'service', ?, ?)
-                      ON CONFLICT (id) DO NOTHING`).run(id, subject, String(name || service || 'A service').slice(0, 100), nowIso());
-    return await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id);
+    await db.prepare(`INSERT INTO connect_callers (id, subject, kind, name, created_at) SELECT ?, ?, 'service', ?, ? WHERE ${NOT_ERASED}
+                      ON CONFLICT (id) DO NOTHING`).run(id, subject, String(name || service || 'A service').slice(0, 100), nowIso(), subject);
+    return (await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id)) || null;
 }
 
 /**
@@ -120,12 +123,30 @@ async function grantsOf(db, callerId) {
     return Object.fromEntries(rows.map((r) => [r.app, r.level]));
 }
 
-/** Give a caller a grant (read or write), or take it away (null). */
+/**
+ * The caller with this id, if it is this person's own; otherwise 404. Every change to a caller or its grants goes
+ * through here first: an id alone never names a caller, because the person and service ids are derived from the
+ * subject and anyone can compute them.
+ */
+async function ownCaller(db, callerId, subject) {
+    const id = String(callerId || '');
+    const who = subject === null || subject === undefined ? '' : String(subject);
+    const row = id && who ? await db.prepare('SELECT * FROM connect_callers WHERE id = ? AND subject = ?').get(id, who) : null;
+    if (!row) fail(404, 'connect.not_found', 'no such caller');
+    return row;
+}
+
+/** Give one of this person's callers a grant (read or write), or take it away (null). */
 async function setGrant(db, callerId, app, level, subject) {
     const appKey = String(app || '');
     if (!/^[a-z][a-z0-9_]*$/.test(appKey)) fail(422, 'connect.invalid_app', 'that is not an app in the catalogue');
+    await ownCaller(db, callerId, subject);
+    const id = String(callerId);
+    const who = String(subject);
+    // The write names the subject again, so a caller taken away between the check and the write is not written to.
+    const owned = 'SELECT id FROM connect_callers WHERE id = ? AND subject = ?';
     if (level === null || level === undefined || level === '') {
-        await db.prepare('DELETE FROM connect_grants WHERE caller_id = ? AND app = ?').run(callerId, appKey);
+        await db.prepare(`DELETE FROM connect_grants WHERE caller_id = ? AND app = ? AND caller_id IN (${owned})`).run(id, appKey, id, who);
         return {};
     }
     if (!LEVELS.includes(level)) fail(422, 'connect.invalid_grant', 'a grant is read or write');
@@ -133,25 +154,30 @@ async function setGrant(db, callerId, app, level, subject) {
     // their own account, always connected.
     if (!require('./first-party').isFirstParty(appKey)) {
         const has = await db.prepare('SELECT 1 AS ok FROM connect_credentials WHERE subject = ? AND app = ? AND revoked_at IS NULL LIMIT 1')
-            .get(String(subject), appKey);
+            .get(who, appKey);
         if (!has) fail(409, 'connect.not_connected', 'connect that app first');
     }
     const at = nowIso();
-    await db.prepare(`INSERT INTO connect_grants (caller_id, app, level, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+    const r = await db.prepare(`INSERT INTO connect_grants (caller_id, app, level, created_at, updated_at)
+                      SELECT ?, ?, ?, ?, ? WHERE EXISTS (${owned})
                       ON CONFLICT (caller_id, app) DO UPDATE SET level = excluded.level, updated_at = excluded.updated_at`)
-        .run(callerId, appKey, level, at, at);
-    return grantsOf(db, callerId);
+        .run(id, appKey, level, at, at, id, who);
+    if (!r.changes) fail(404, 'connect.not_found', 'no such caller');
+    return grantsOf(db, id);
 }
 
-/** Take a caller away: its grants go with it (the table cascades). */
-async function revokeCaller(db, callerId) {
-    await db.prepare('DELETE FROM connect_grants WHERE caller_id = ?').run(callerId);
-    const r = await db.prepare('DELETE FROM connect_callers WHERE id = ?').run(callerId);
+/** Take one of this person's callers away: its grants go with it (the table cascades). */
+async function revokeCaller(db, callerId, subject) {
+    await ownCaller(db, callerId, subject);
+    const id = String(callerId);
+    const who = String(subject);
+    await db.prepare('DELETE FROM connect_grants WHERE caller_id IN (SELECT id FROM connect_callers WHERE id = ? AND subject = ?)').run(id, who);
+    const r = await db.prepare('DELETE FROM connect_callers WHERE id = ? AND subject = ?').run(id, who);
     if (!r.changes) fail(404, 'connect.not_found', 'no such caller');
     return { revoked: true };
 }
 
 module.exports = {
     ensurePersonCaller, ensureServiceCaller, createKeyCaller, findByKey, touch, listCallers,
-    grantOf, grantsOf, setGrant, revokeCaller, view, ConnectError, LEVELS, KEY_PREFIX,
+    grantOf, grantsOf, setGrant, revokeCaller, view, ConnectError, LEVELS, KEY_PREFIX, NOT_ERASED,
 };

@@ -8,7 +8,7 @@
 //   open stats carry unique_visitors for a site from them (summed over the window), and Live keeps its own.
 const assert = require('assert');
 const { getDb, initDb } = require('../server/db/database');
-const { createVisitors, declined } = require('../server/frame/visitors');
+const { createVisitors, guestsOn, declined } = require('../server/frame/visitors');
 const { createOpenStats } = require('../server/stats/open');
 
 (async () => {
@@ -32,6 +32,17 @@ const { createOpenStats } = require('../server/stats/open');
     // No address or browser is stored: a hash only, never the inputs.
     const rows = await db.prepare('SELECT v FROM frame_visitors').all();
     assert.ok(rows.every((r) => /^[A-Za-z0-9_-]{22}$/.test(r.v) && !r.v.includes('203')), 'hashes only');
+
+    // The day's people: a browser counts once across every site, leaves when it signs in, and no site's count sees it.
+    await vis.person({ ip: '203.0.113.7', ua: 'Firefox' });
+    await createVisitors({ db, now: () => t, load, save }).person({ ip: '203.0.113.7', ua: 'Firefox' });
+    await vis.person({ ip: '203.0.113.7', ua: 'Chrome' });
+    assert.strictEqual(await vis.person({ ip: '198.51.100.1', ua: 'Safari', dnt: true }), false);
+    assert.strictEqual(await guestsOn(db, '2026-11-16'), 2, 'two browsers, through a restart; an opt-out is not one');
+    await vis.person({ ip: '203.0.113.7', ua: 'Chrome', member: true });
+    assert.strictEqual(await guestsOn(db, '2026-11-16'), 1, 'signed in: its heartbeat counts it');
+    assert.ok((await vis.byDay('2026-11-16')).every((r) => /^openvibe\./.test(r.host)), 'sites only');
+    await vis.person({ ip: '203.0.113.7', ua: 'Firefox', member: true });
 
     // A restart the same day keeps the salt (the same person is still one visitor).
     const again = createVisitors({ db, now: () => t, load, save });

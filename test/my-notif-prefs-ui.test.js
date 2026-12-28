@@ -44,10 +44,15 @@ function makeContext() {
     const ctx = {
         console, Promise, JSON, Map, Number, setTimeout,
         isAnonSession: () => false,
+        // The page's account (the header's) is the active one: these saves go with its token.
+        myPageAccount: { active: '1', token: 'tokA', userId: '1' },
+        localStorage: { getItem: (k) => (k === 'openvibe_active_account' ? '1' : null) },
+        getAuthToken: () => 'tokA',
         toast: (msg, kind) => toasts.push({ msg, kind }),
         document: { getElementById: (id) => (id === 'notif-prefs' ? grid : null) },
         apiFetch: (url, opts) => new Promise((resolve, reject) => {
-            if (!opts) {
+            if (opts && opts.method && opts.token !== 'tokA') { reject(new Error('saved with another account\'s token')); return; }
+            if (!opts || !opts.method) {
                 if (ctx.holdGets) { gets.push({ url, resolve, reject }); return; }
                 if (ctx.prefsAnswer instanceof Error) reject(ctx.prefsAnswer);
                 else resolve(JSON.parse(JSON.stringify(ctx.prefsAnswer)));

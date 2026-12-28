@@ -38,20 +38,44 @@ async function verifySession(token, { db, publicKey, config }) {
     // Same signing key, different token kinds: a FedCM assertion (minted for one RP origin, to be
     // exchanged by that RP's server) and service/app tokens are never a person's session.
     if (!isUserSessionClaims(decoded)) return { error: 'Invalid token', status: 401 };
+    const checked = await checkSessionUser(db, decoded);
+    if (checked.error) return checked;
+    const { user } = checked;
+    // Renew when expired, or when more than half of its lifetime is gone (keeps busy users' cookies fresh).
+    const life = (decoded.exp - decoded.iat) * 1000;
+    const renew = expired || (Number.isFinite(life) && life > 0 && Date.now() > decoded.iat * 1000 + life / 2);
+    return { user, decoded, renew };
+}
+
+/**
+ * The account half of verifySession: the person still exists, is not banned, merged or deleted, and (unless
+ * `revocation: false`, for a route that has just revoked the person's older tokens itself) has not revoked this token
+ * since it was signed. → { user } or { error, status, … }.
+ */
+async function checkSessionUser(db, decoded, { revocation = true } = {}) {
     const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(decoded.sub || decoded.id);
     if (!user) return { error: 'User not found', status: 401 };
     if (user.is_banned) return { error: 'Account banned', status: 403, ban_reason: user.ban_reason };
     if (user.merged_into) return { error: 'Invalid session', status: 401 };
     // A deleted account (ADR-033) is a tombstone: none of its tokens is accepted.
     if (user.deleted_at) return { error: 'Account deleted', status: 401, deleted: true };
-    if (user.token_valid_after) {
+    if (revocation && user.token_valid_after) {
         const validAfter = new Date(user.token_valid_after + (user.token_valid_after.includes('Z') ? '' : 'Z')).getTime();
         if (decoded.iat * 1000 < validAfter) return { error: 'Token revoked', status: 401 };
     }
-    // Renew when expired, or when more than half of its lifetime is gone (keeps busy users' cookies fresh).
-    const life = (decoded.exp - decoded.iat) * 1000;
-    const renew = expired || (Number.isFinite(life) && life > 0 && Date.now() > decoded.iat * 1000 + life / 2);
-    return { user, decoded, renew };
+    return { user };
+}
+
+/**
+ * Before a session token is signed again (every renewal, prompt=none, a new multi-account session, sign out
+ * everywhere): the standing look the new token carries (server/identity/standing.js readyForToken), then the account
+ * checked again, since that look waits on the database. A ban, a sign-out everywhere or a deletion that landed while
+ * it waited must get no fresh token: one signed after it carries an iat the revocation does not refuse (#1591).
+ * → { user } (the row read now, to sign) or { error, status, … }.
+ */
+async function readyToRenew(db, user, decoded, { revocation = true } = {}) {
+    await require('../identity/standing').readyForToken(user, decoded);
+    return checkSessionUser(db, decoded || {}, { revocation });
 }
 
 const COOKIE = { httpOnly: false, maxAge: 90 * 24 * 60 * 60 * 1000, sameSite: 'Lax', secure: true, path: '/' };
@@ -117,12 +141,19 @@ function makeRequireAuth(getCtx, signToken, { dockScope = null } = {}) {
                 out = dockOut;
             }
         }
+        // The renewed token carries the standing read now (a sanction included), with this verified session's own
+        // level as evidence for what cannot be read here; the account is checked again after that look waited.
+        const renewing = out.renew && !dock && typeof signToken === 'function';
+        if (!out.error && renewing) {
+            const again = await readyToRenew(ctx.db, out.user, out.decoded);
+            out = again.error ? again : { ...out, user: again.user };
+        }
         if (out.error) return res.status(out.status).json(out.status === 403 ? { error: out.error, ban_reason: out.ban_reason } : { error: out.error });
         req.user = out.user;
         req.token = token;
         req.tokenClaims = out.decoded;   // auth_time: sensitive account settings need a recent real sign-in
         req.dockScope = dock ? (out.scopes || []) : null;
-        if (out.renew && !dock && typeof signToken === 'function') {
+        if (renewing) {
             try {
                 const fresh = signToken(out.user, req.app.locals.privateKey, ctx.config, { renew: out.decoded });
                 req.token = fresh;
@@ -139,4 +170,4 @@ function makeRequireAuth(getCtx, signToken, { dockScope = null } = {}) {
     };
 }
 
-module.exports = { verifySession, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken };
+module.exports = { verifySession, checkSessionUser, readyToRenew, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken };
