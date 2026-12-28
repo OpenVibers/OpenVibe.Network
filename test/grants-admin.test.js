@@ -127,6 +127,26 @@ assert.deepStrictEqual([ev.payload.change, ev.payload.actor_subject, ev.actor.ty
     const t2 = await since(); assert.ok(t2 > t1, 'taken away and given back');
     await new Promise((ok) => setTimeout(ok, 5)); await set('is_banned = 1'); await set('is_banned = 0');
     assert.ok(await since() > t2, 'a ban takes somebody off the staff list too');
+    // The owner pin moves away and back: a reported role taken away and given back through the pin starts
+    // again too, for the old owner and for the other admin, while an admin the transfer does not touch keeps theirs.
+    await db.prepare("INSERT INTO users (id, username, password_hash, role, subject_id) VALUES (4, 'beth', 'x', 'admin', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPT'), (5, 'carol', 'x', 'admin', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPV')").run();
+    const sinceOf = async (name) => (await call('GET', '/api/v1/staff/moderators')).body.staff.find((s) => s.username === name).role_since;
+    const BETH = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPT';
+    const beth0 = await sinceOf('beth'), carol0 = await sinceOf('carol');
+    assert.ok(beth0 && carol0, 'first sighting starts the reported tenure');
+    assert.strictEqual(await sinceOf('beth'), beth0, 'nothing changed, nothing moves');
+    await new Promise((ok) => setTimeout(ok, 20));
+    process.env.OWNER_SUBJECT = BETH;
+    const alexAway = await sinceOf('alex');
+    assert.ok(alexAway && alexAway >= carol0, 'the old owner is an admin again, with a fresh date');
+    assert.strictEqual(await sinceOf('beth'), null, 'the new owner has no date: that is a setting, not a role');
+    assert.strictEqual(await sinceOf('carol'), carol0, 'an admin the transfer does not touch keeps their date');
+    await new Promise((ok) => setTimeout(ok, 20));
+    process.env.OWNER_SUBJECT = OWNER;
+    const bethBack = await sinceOf('beth');
+    assert.ok(bethBack > beth0, 'the reported date starts again instead of showing the old one');
+    assert.strictEqual(await sinceOf('alex'), null, 'ownership back, no date again');
+    assert.strictEqual(await sinceOf('carol'), carol0, 'still untouched throughout');
     as = 3;
     assert.deepStrictEqual((await call('GET', '/api/v1/staff/capabilities')).body.capabilities, []);
     assert.strictEqual((await call('GET', '/api/v1/staff/moderators')).status, 403, 'not staff');

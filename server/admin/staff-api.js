@@ -21,16 +21,37 @@ const MODERATES = { chat: 'staff.moderation.chat', live: 'staff.moderation.chann
 
 async function staffList(db, { service = null } = {}) {
     const need = service ? (MODERATES[service] || 'staff.content.moderate') : null;
-    return (await db.prepare("SELECT id, username, display_name, role, role_since, subject_id FROM users WHERE role IN ('global_mod', 'admin') AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_anon, 0) = 0 AND merged_into IS NULL AND deleted_at IS NULL ORDER BY role DESC, username")
-        .all())
-        .map((u) => {
-            const owner = u.role === 'admin' && isOwner(u);
-            return { subject: u.subject_id || null, username: u.username, display_name: u.display_name || u.username, role: owner ? 'owner' : u.role, is_owner: owner, capabilities: staff.capabilitiesOf({ role: u.role, is_owner: owner }),
-                // Since when they hold it (0172): a role taken away and given back is another time. Who the owner is comes from this
-                // service's own setting, not from a role, so there is no such time for the owner.
-                role_since: !owner && u.role_since ? new Date(u.role_since).toISOString() : null };
-        })
-        .filter((s) => !need || s.capabilities.includes(need));
+    const people = await db.prepare("SELECT id, username, display_name, role, role_since, subject_id FROM users WHERE role IN ('global_mod', 'admin') AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_anon, 0) = 0 AND merged_into IS NULL AND deleted_at IS NULL ORDER BY role DESC, username").all();
+    // Since when each person holds their *reported* role (0173): the owner pin lives in this service's own setting,
+    // where no trigger can see it, so a reported role taken away and given back through a pin transfer starts again
+    // here. A first sighting, or one different from what is stored, starts now; anything else keeps the stored time.
+    // A ban, a deletion or a merge takes the person off this list and bumps role_since (0172), so the later of the two wins.
+    const subjects = [...new Set(people.map((u) => u.subject_id).filter(Boolean))];
+    const tenure = new Map();
+    if (subjects.length) {
+        const marks = await db.prepare(`SELECT subject_id, reported_role, since FROM staff_reported_tenure WHERE subject_id IN (${subjects.map(() => '?').join(', ')})`).all(...subjects);
+        for (const m of marks) tenure.set(m.subject_id, m);
+    }
+    const out = [];
+    for (const u of people) {
+        const owner = u.role === 'admin' && isOwner(u);
+        const reported = owner ? 'owner' : u.role;
+        let start = u.role_since;
+        if (u.subject_id) {
+            const prev = tenure.get(u.subject_id);
+            if (!prev || prev.reported_role !== reported) {
+                const written = await db.prepare('INSERT INTO staff_reported_tenure (subject_id, reported_role, since) VALUES (?, ?, clock_timestamp()) '
+                    + 'ON CONFLICT (subject_id) DO UPDATE SET reported_role = EXCLUDED.reported_role, since = clock_timestamp() RETURNING since').get(u.subject_id, reported);
+                start = written.since;
+            } else if (prev.since && (!start || new Date(prev.since) > new Date(start))) {
+                start = prev.since;
+            }
+        }
+        out.push({ subject: u.subject_id || null, username: u.username, display_name: u.display_name || u.username, role: reported, is_owner: owner, capabilities: staff.capabilitiesOf({ role: u.role, is_owner: owner }),
+            // Who the owner is comes from this service's own setting, not from a role, so there is no such time for the owner.
+            role_since: !owner && start ? new Date(start).toISOString() : null });
+    }
+    return out.filter((s) => !need || s.capabilities.includes(need));
 }
 
 function createStaffApi({ db, requireAuth, guard }) {
