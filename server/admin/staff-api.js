@@ -26,8 +26,9 @@ async function staffList(db, { service = null } = {}) {
         .map((u) => {
             const owner = u.role === 'admin' && isOwner(u);
             return { subject: u.subject_id || null, username: u.username, display_name: u.display_name || u.username, role: owner ? 'owner' : u.role, is_owner: owner, capabilities: staff.capabilitiesOf({ role: u.role, is_owner: owner }),
-                // Since when they hold it (0172): a role taken away and given back is another time.
-                role_since: u.role_since ? new Date(u.role_since).toISOString() : null };
+                // Since when they hold it (0172): a role taken away and given back is another time. Who the owner is comes from this
+                // service's own setting, not from a role, so there is no such time for the owner.
+                role_since: !owner && u.role_since ? new Date(u.role_since).toISOString() : null };
         })
         .filter((s) => !need || s.capabilities.includes(need));
 }

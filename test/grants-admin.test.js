@@ -114,6 +114,7 @@ assert.deepStrictEqual([ev.payload.change, ev.payload.actor_subject, ev.actor.ty
     assert.strictEqual(r.body.role, 'global_mod'); assert.ok(r.body.capabilities.includes('staff.moderation.logs'));
     r = await call('GET', '/api/v1/staff/moderators?service=chat');
     assert.deepStrictEqual(r.body.staff.map((s) => [s.username, s.role]).sort(), [['alex', 'owner'], ['mod', 'global_mod']]);
+    assert.strictEqual(r.body.staff.find((s) => s.username === 'alex').role_since, null, 'none for the owner: that is a setting, not a role');
     // Since when (role_since): the same while nothing changes, another time after the role was taken away and given back, whichever way.
     const since = async () => (await call('GET', '/api/v1/staff/moderators')).body.staff.find((s) => s.username === 'mod').role_since;
     const set = (sql) => db.prepare(`UPDATE users SET ${sql} WHERE username = 'mod'`).run();
