@@ -1186,7 +1186,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.514.0
-- openvibe-sdk: v0.260.0
+- openvibe-contracts: v0.515.0
+- openvibe-sdk: v0.261.0
 - openvibe-shared: v4.556.0
 <!-- versions:end -->
