@@ -653,6 +653,7 @@ const notifyAccountData = async (userId, n) => await notificationService.create(
     const guard = require('./identity/principals').guard;
     const dataRouters = accountData.routers({
         requireAuth, staffClaims: require('./auth/staff-claims').staffClaims, dir: ACCOUNT_EXPORT_DIR, notify: notifyAccountData,
+        emailService, baseUrl: config.baseUrl,
         contributeGuard: guard('network.account.export.contribute'), confirmGuard: guard('network.account.deletion.confirm'),
     });
     // The deletion banner on every Network page reads GET /deletion once per page; it is a read-only, signed-in
@@ -910,6 +911,8 @@ app.use(require('./search-facade').searchFacade({ config, log: console }));
 // A person whose AI training switch is off gets noai, noimageai and ai-train=no on /@name, any Markdown copy of it and its
 // JSON reads; before the agent layer, which sets its own Content-Signal on a copy.
 app.use(require('./identity/ai-training').profileSignals(db));
+// One daily snapshot for /ai, its automatic Markdown twin and the feed highlight.
+const aiDay = require('./ai-activity-page').createDay({ aiUrl: config.services.ai.internalUrl });
 require('openvibe-shared/agent-layer').mount(app, {
     descriptor: require('./agent-descriptor'),
     render: require('./agent-pages').createAgentPages({ openStats, release }).renderPublicPage,
@@ -1234,6 +1237,7 @@ const avatarService = require('./profile/avatar').createAvatarService({ db, conf
 app.use('/api/profile/avatar', rateLimit({ windowMs: 60_000, max: 20 }), avatarService.api);
 app.use('/avatar', rateLimit({ windowMs: 60_000, max: 600 }), avatarService.pub);
 app.locals.avatarService = avatarService;
+app.use('/api/v1/profile-pictures', rateLimit({ windowMs: 60_000, max: 600 }), require('./profile/pictures').createPictureRoutes({ db, requireAuth }));
 // Public profiles (plan T21 step 3): openvibe.network/@<username> and GET /api/v1/profiles/:username (CORS-open,
 // server/public-cors.js), with the items from OpenVibe.Inventory (server/profile/public.js).
 const userCards = require('./profile/card').createUserCards({ db, profiles: publicProfiles, selfToken, questUrl: process.env.OV_QUEST_INTERNAL_URL || 'http://127.0.0.1:4980', liveUrl: config.services.live.internalUrl, identify: identifyCardViewer });
@@ -1267,7 +1271,7 @@ app.get('/u/:subject_id', rateLimit({ windowMs: 60_000, max: 120 }), publicProfi
 // The OpenVibe Frame: analytics-ranked navigation + footer copy for every site (server/frame).
 // /api/chrome is the old name, kept for copies of openvibe-shared older than 1.11.0.
 // The menu's day counts (Report's daily activity): the strip's "today" counts reuse the same cached read.
-const frameToday = require('./frame/today').createToday({ reportUrl: config.services.report.internalUrl });
+const frameToday = require('./frame/today').createToday({ db, presence: require('./frame/seen'), reportUrl: config.services.report.internalUrl });
 const frameService = await require('./frame/service').createFrameService(db, config, analytics, { privateKey, issuer: config.jwt.issuer, selfToken, requireAuth, today: () => frameToday.get(), feed: feedApi });
 app.use('/api/v1/frame/today', rateLimit({ windowMs: 60_000, max: 240 }), frameToday.router);
 const frameLimit = rateLimit({ windowMs: 60_000, max: 240 });
@@ -1360,13 +1364,14 @@ require('./home/activity').configure({
         return known.length && known.length * 2 >= live.length ? { up: known.filter((r) => r.status === 'up').length, live: known.length } : null;
     },
 });
+const homePaymentsOpen = require('./home/payments').createPaymentsStatus({ billingUrl: config.services.billing.internalUrl });
 app.get(['/', '/index.html'], (req, res) => {
     if (req.path === '/index.html') return redirectWithoutHtml(req, res, '/');
-    return require('./home/render').sendHome(req, res, { releaseId: release.release });
+    return require('./home/render').sendHome(req, res, { releaseId: release.release, paymentsOpen: homePaymentsOpen });
 });
 // The hub of the whole network (SEO-9): every open site, from the same registry the home reads, so the two cannot
 // disagree. Built at boot from the site list, so a deploy is the only thing that changes it.
-require('./ai-activity-page').mount(app);
+require('./ai-activity-page').mount(app, { day: aiDay, releaseId: release.release });
 app.get('/sites', (_req, res) => {
     res.set('Content-Type', 'text/html; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }));
     res.send(require('./sites/page').render({ releaseId: release.release }));

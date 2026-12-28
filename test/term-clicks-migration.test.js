@@ -1,10 +1,10 @@
 'use strict';
-// The term click counts (migrations/0162_term_clicks.sql) on a real database (review of b7e1ebdf, points 1 and 4).
+// The term click counts (migrations/0171_term_clicks.sql) on a real database (review of b7e1ebdf, points 1 and 4).
 //   1. The file was numbered 0112, below 0119-0129 that production already applied, and the openvibe-sdk/db runner
 //      refuses a pending file numbered below an applied one ("0112 is older than applied migration 0129"), so the
 //      boot after deploy would fail and roll back; main later took 0138 to 0161 (its 0141 is coin_keys_per_app, which
 //      collided with this file's old 0141, and its 0156 is ai_activity_rollups, which collided with this file's old
-//      0156), so the file is 0162. This migrates a database with every file numbered below this one, then adds the
+//      0156), so the file is 0171. This migrates a database with every file numbered below this one, then adds the
 //      click migration: it must apply on top, once. Files numbered above it are left out of both steps, so one
 //      landing after this does not break the test.
 //   2. The fake database in test/terms.test.js matches SQL by pattern, so the real statements never ran. Here

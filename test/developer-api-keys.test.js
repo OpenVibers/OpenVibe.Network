@@ -258,6 +258,7 @@ const secretsSeen = [];
         r = await api('owner', 'POST', `/${P}/api-keys`, { name: 'Live key', app_id: LIVE_APP, scopes: ['ai.inference'], environment: 'live' });
         assert.strictEqual(r.status, 201, r.text);
         const LIVE_KEY = r.body.api_key;
+        const LIVE_KEY_ID = r.body.id;
         secretsSeen.push(LIVE_KEY);
         x = await exchange(LIVE_KEY, 'openvibe.ai', aiToken);
         assert.strictEqual(x.status, 200, x.text);
@@ -265,6 +266,36 @@ const secretsSeen = [];
         const liveClaims = serviceAuth.verifyServiceToken(x.body.access_token, { publicKey: keys.publicKey, issuer: ISSUER, audience: 'openvibe.ai' });
         assert.ok(liveClaims.ok, 'a production token needs no sandbox opt-in');
         assert.strictEqual(liveClaims.claims.env, 'production');
+
+        // ── Revoke needs the role the key's app needs: developer+ for a sandbox app, admin+ for a live one ──
+        // A viewer lists the keys but revokes none of them, and the live key keeps working.
+        r = await api('viewer', 'GET', `/${P}/api-keys`);
+        assert.strictEqual(r.status, 200, 'a viewer lists the keys');
+        r = await api('viewer', 'POST', `/${P}/api-keys/${LIVE_KEY_ID}/revoke`, {});
+        assert.strictEqual(r.status, 403, 'a viewer does not revoke a live key');
+        assert.strictEqual(r.body.code, 'project.forbidden');
+        r = await api('dev', 'POST', `/${P}/api-keys/${LIVE_KEY_ID}/revoke`, {});
+        assert.strictEqual(r.status, 403, 'a developer does not revoke a live key');
+        assert.strictEqual((await db.prepare('SELECT status FROM dev_api_keys WHERE id = ?').get(LIVE_KEY_ID)).status, 'active');
+        x = await exchange(LIVE_KEY, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 200, 'the live key still works');
+        r = await api('owner', 'POST', `/${P}/api-keys`, { name: 'Dev revokes', app_id: TEST_APP, scopes: ['ai.inference'], environment: 'test' });
+        assert.strictEqual(r.status, 201, r.text);
+        const SANDBOX_KEY_ID = r.body.id;
+        secretsSeen.push(r.body.api_key);
+        r = await api('viewer', 'POST', `/${P}/api-keys/${SANDBOX_KEY_ID}/revoke`, {});
+        assert.strictEqual(r.status, 403, 'a viewer does not revoke a test key');
+        r = await api('dev', 'POST', `/${P}/api-keys/${SANDBOX_KEY_ID}/revoke`, {});
+        assert.strictEqual(r.status, 200, 'a developer revokes a test key');
+        assert.strictEqual(r.body.status, 'revoked');
+        // Staff who are not members revoke any key.
+        r = await api('owner', 'POST', `/${P}/api-keys`, { name: 'Staff revokes', app_id: LIVE_APP, scopes: ['ai.inference'], environment: 'live' });
+        assert.strictEqual(r.status, 201, r.text);
+        const STAFF_KEY_ID = r.body.id;
+        secretsSeen.push(r.body.api_key);
+        r = await api('staff', 'POST', `/${P}/api-keys/${STAFF_KEY_ID}/revoke`, {});
+        assert.strictEqual(r.status, 200, 'staff revoke a live key');
+        assert.strictEqual(r.body.status, 'revoked');
         // A test key belongs to a sandbox app and a live key to a production one.
         r = await api('owner', 'POST', `/${P}/api-keys`, { name: 'Mismatch', app_id: LIVE_APP, scopes: ['ai.inference'], environment: 'test' });
         assert.strictEqual(r.status, 422, r.text);

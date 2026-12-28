@@ -82,10 +82,15 @@ function createSelfTokenSource({ privateKey, issuer }) {
     };
 }
 
+// NOT EXISTS, so PostgreSQL runs it as an anti-join on the outbox's UNIQUE event_id index: the outbox is
+// never pruned and holds every other Network event too, and a NOT IN list stops fitting in memory.
+const BACKFILL_SQL = `SELECT id, event FROM dev_audit WHERE event IS NOT NULL
+        AND (event::jsonb ->> 'event_id') IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM ${TABLE} o WHERE o.event_id = (dev_audit.event::jsonb ->> 'event_id')) ORDER BY id`;
+
 /** Copy dev_audit events that are not in the outbox yet, oldest first. Returns how many were added. */
 async function backfill(db) {
-    const rows = await db.prepare(`SELECT id, event FROM dev_audit WHERE event IS NOT NULL
-        AND (event::jsonb ->> 'event_id') NOT IN (SELECT event_id FROM ${TABLE}) ORDER BY id`).all();
+    const rows = await db.prepare(BACKFILL_SQL).all();
     const insert = db.prepare(`INSERT INTO ${TABLE} (event_id, envelope, traceparent, created_at, next_attempt_at) VALUES (?, ?, NULL, ?, 0) ON CONFLICT DO NOTHING`);
     let added = 0;
     await db.tx(async () => {
