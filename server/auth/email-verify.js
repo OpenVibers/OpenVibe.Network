@@ -120,16 +120,20 @@ async function consumeToken(db, raw) {
     }
     // Claim the token and verify the account in one transaction: the conditional UPDATE means of two
     // concurrent uses of one link exactly one succeeds (decision 1, plan T2).
-    // The address is read again under the row lock: one changed between the check above and this write is not verified.
-    const claimed = await db.tx(async (t) => {
+    let claimed;
+    try { claimed = await db.tx(async (t) => {
+        // The address is read again under the row lock: one changed between the check above and this write is not verified.
         const now = await t.prepare('SELECT email FROM users WHERE id = ? FOR UPDATE').get(user.id);
         if (!now?.email || now.email.toLowerCase() !== String(row.email).toLowerCase()) return 'changed';
         const n = (await t.prepare("UPDATE email_verification_tokens SET used_at = ov_now() WHERE token_hash = ? AND used_at IS NULL").run(row.token_hash)).changes;
         if (!n) return false;
         await t.prepare("UPDATE users SET email_verified = 1, email_verified_at = ov_now(), email_bounced_at = NULL, email_bounce_reason = NULL WHERE id = ?").run(user.id);
-        await t.prepare("UPDATE account_emails SET verified = 1, verified_at = ov_now() WHERE user_id = ? AND is_primary = 1 AND LOWER(email) = LOWER(?)").run(user.id, user.email);
+        await t.prepare("UPDATE account_emails SET verified = 1, verified_at = ov_now() WHERE user_id = ? AND is_primary = 1 AND LOWER(email) = LOWER(?)").run(user.id, now.email);
         return true;
-    });
+    }); } catch (err) {
+        if (err.code !== '23505' || !/account_email_exclusive|account_emails_verified_email_unique/.test(String(err.constraint || err.message || ''))) throw err;
+        return failed('invalidated', 'This address is already on another account. Sign in with that account or use a different address.');
+    }
     if (claimed === 'changed') return failed('invalidated', 'Your email address changed since this link was sent — request a new one.');
     if (!claimed) return usedAnswer(db, row);
     return { ok: true, state: 'verified', user };

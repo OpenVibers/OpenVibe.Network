@@ -42,3 +42,20 @@ and Community builds every card from Pulse. A card is:
   badge; `duration_s` is what the card formats ("1:26:43"). `media.length` is still there for clips.
 - **`url`** is the thing the card opens: a Rundown episode's page (`/rundown/e/<streamId>`) or a recording's watch
   page (OpenVibe.Video), never the channel page.
+
+### Last 24 hours numbers
+The same response adds `title: "OpenVibe in the last 24 hours"` and ordered `stats` entries:
+`{id, label, value, series, href}`. `now` is current non-test online presence; `streams` counts
+public broadcast starts, `posts` public Blog posts and Community post cards, and `videos` new
+Video uploads. Recordings, clips and watched-stream recaps do not duplicate these events.
+Event values cover `(now − 24 hours, now]`. Their 14 series slots are whole UTC days, oldest
+first, excluding today. A missing day for an instantaneous snapshot is null, not zero.
+The feed query exposes counts only. On a failed read it can reuse the last response's measured
+stats for at most an hour. Legacy fields and their calendar-day semantics are unchanged.
+
+`people` (rolling distinct), `peak`, `messages` and `views` are omitted when no eligible
+measurement exists. Daily distinct aggregates cannot be added across a midnight: the same
+person could be in both. The anonymous key rotates at midnight by design; this route changes
+no retention. Daily unfiltered peaks cannot prove a non-test rolling peak, and Report's
+multi-day page views, UTC day totals, request counts and all-time chat lines are not rolling
+24-hour measures. Missing figures are not zero.

@@ -229,6 +229,17 @@ router.post('/login', async (req, res) => {
 });
 
 // ── Forgot Password ─────────────────────────────────────────
+async function uniqueResetHolder(db, email) {
+    const holders = await db.prepare(`SELECT u.id, u.username, u.display_name,
+        CASE WHEN LOWER(u.email) = LOWER(?) THEN u.email ELSE
+            (SELECT ae.email FROM account_emails ae WHERE ae.user_id = u.id AND LOWER(ae.email) = LOWER(?)
+                AND ae.verified = 1 ORDER BY ae.id LIMIT 1) END AS matched_email
+        FROM users u WHERE u.deleted_at IS NULL AND (LOWER(u.email) = LOWER(?) OR EXISTS (
+            SELECT 1 FROM account_emails ae WHERE ae.user_id = u.id AND LOWER(ae.email) = LOWER(?) AND ae.verified = 1))
+        ORDER BY u.id LIMIT 2`).all(email, email, email, email);
+    return holders.length === 1 ? holders[0] : null;
+}
+
 router.post('/forgot-password', async (req, res) => {
     const db = await getDb(req);
     const emailService = req.app.locals.emailService;
@@ -242,16 +253,17 @@ router.post('/forgot-password', async (req, res) => {
         return res.status(400).json({ error: 'Email required' });
     }
 
-    const user = await db.prepare('SELECT id, username, display_name, email FROM users WHERE LOWER(email) = LOWER(?)').get(email);
+    // A historically shared verified address must not choose an arbitrary account for a reset.
+    const user = await uniqueResetHolder(db, email);
 
-    if (!user || !user.email || !emailService?.isEnabled) {
+    if (!user || !user.matched_email || !emailService?.isEnabled) {
         return res.json(genericResponse);
     }
 
     // Shared with the owner-initiated admin flow so both mint tokens identically.
     const { resetUrl, expiresMinutes } = await issueResetToken(db, req, user.id);
     await emailService.sendPasswordResetEmail({
-        to: user.email,
+        to: user.matched_email,
         username: user.display_name || user.username,
         resetUrl,
         expiresMinutes,
@@ -1156,3 +1168,4 @@ module.exports.viewerOf = viewerOf;
 // Exported so the admin proxy can re-mint a fresh upstream token that reflects
 // the user's CURRENT role (client tokens can be stale after a role change).
 module.exports.signToken = signToken;
+module.exports.uniqueResetHolder = uniqueResetHolder;
