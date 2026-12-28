@@ -3,7 +3,8 @@
 // even when nothing waits (hidden then), so an ask that arrives while the page is open shows within one look; when
 // the count drops to 0 the rows go and the section hides again. A failed look and an older look answered late change
 // nothing. GET /api/v1/connect/approvals?state=pending offers only asks that can still be decided, as the page does.
-// The look goes without cookies: a renewal it answers with after a sign-out writes no session cookie back.
+// The look goes without cookies: a renewal it answers with after a sign-out writes no session cookie back. A look
+// answered after a sign-out or a switch paints nothing, and a page with no session (or one refused) shows no rows.
 // The page is rendered with a stand-in database and run on linkedom; no network.
 //   node test/connect-needs-you-live.test.js
 const assert = require('assert');
@@ -29,8 +30,8 @@ async function openPage(rowsAtRender) {
     let tick = null;
     let answer = null;
     // The browser's cookie jar: a renewal's Set-Cookie (ov_token and the httpOnly ov_sso) is stored unless the request
-    // went with credentials: 'omit'.
-    let jar = '';
+    // went with credentials: 'omit'. The page was drawn for a signed-in person: their page cookie is there.
+    let jar = 'ov_token=tok_me';
     const sent = [];
     const ctx = {
         window, document, console, JSON, String, Array, Object, Date, Error,
@@ -111,6 +112,54 @@ async function openPage(rowsAtRender) {
         r.setCookie('');                        // POST /api/auth/logout while the look is out
         await late({ approvals: [] });
         assert.strictEqual(r.cookie(), '', 'the sign-out stands: the late renewal wrote no cookie back');
+    }
+
+    // Review point 4: opened with nothing waiting, signed in as A; A's look is out when the browser signs out (the page
+    // cookie cleared), and its answer lands after. Before, A's private ask was painted on the signed-out page and the
+    // 401s of the looks after it left it there. Now a look answered for a session the page no longer has paints nothing.
+    {
+        const r = await openPage([]);
+        const late = r.lookHeld();
+        r.setCookie('');                        // signed out while A's look is out
+        await late({ approvals: [ask('apr_a', 'A’s private ask')] });
+        assert.deepStrictEqual(r.rows(), [], 'A’s ask is not shown after the sign-out');
+        assert.strictEqual(r.section().hidden, true);
+        // The looks after a sign-out: no session, so nothing is asked and nothing is shown.
+        const before = r.sent.length;
+        await r.look({ approvals: [ask('apr_a', 'A’s private ask')] });
+        assert.strictEqual(r.sent.length, before, 'no look goes without a session');
+        assert.deepStrictEqual(r.rows(), []);
+    }
+    // A's asks on screen, then the browser signs out: the next look takes them away.
+    {
+        const r = await openPage([ask('apr_a', 'A’s private ask')]);
+        assert.deepStrictEqual(r.rows(), ['A’s private ask']);
+        r.setCookie('');
+        await r.look({ error: 'Unauthorized' }, 401);
+        assert.deepStrictEqual(r.rows(), [], 'signed out: A’s rows go');
+        assert.strictEqual(r.section().hidden, true);
+        assert.strictEqual(r.section().querySelector('.ovk-count').textContent, '0');
+    }
+    // A's asks on screen and the server refuses the session (revoked elsewhere): 401 takes them away; 403 too.
+    for (const status of [401, 403]) {
+        const r = await openPage([]);
+        await r.look({ approvals: [ask('apr_a', 'A’s private ask')] });
+        assert.deepStrictEqual(r.rows(), ['A’s private ask']);
+        await r.look({ error: 'Token revoked' }, status);
+        assert.deepStrictEqual(r.rows(), [], `${status}: the refused session's rows go`);
+        assert.strictEqual(r.section().hidden, true);
+    }
+    // A switch to B while A's look is out: A's answer is not painted for B, and A's rows go.
+    {
+        const r = await openPage([]);
+        await r.look({ approvals: [ask('apr_a', 'A’s private ask')] });
+        const late = r.lookHeld();
+        r.setCookie('ov_token=tok_b');
+        await late({ approvals: [ask('apr_a', 'A’s private ask'), ask('apr_a2', 'A’s other ask')] });
+        assert.deepStrictEqual(r.rows(), [], 'nothing of A’s on B’s screen');
+        await r.look({ approvals: [ask('apr_b', 'B’s ask')] });
+        assert.deepStrictEqual(r.rows(), ['B’s ask'], 'the next look shows B’s own');
+        assert.strictEqual(r.sent[r.sent.length - 1].opts.headers.Authorization, 'Bearer tok_b');
     }
 
     // Opened with something waiting: shown at once, with its row.

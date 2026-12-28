@@ -191,6 +191,23 @@ function setAuthCookie(token) {
     document.cookie = `ov_token=${token};path=/;max-age=${60*60*24*90};SameSite=Lax${secure}`;
 }
 
+// The ov_sso_unsettled mark (server/auth/session.js SSO_UNSETTLED_COOKIE): set while the httpOnly ov_sso cookie may name
+// an account the page cookie is not. While it stands the server takes ov_sso for no one (a hidden frame's silent sign-in,
+// /sso/check, FedCM), so an ov_sso a late answer left behind signs no one in, wherever the page that could correct it went.
+// SameSite=None (on https) so a frame from another site carries it beside ov_sso.
+function ssoMarkSameSite() {
+    return location.protocol === 'https:' ? ';SameSite=None;Secure' : ';SameSite=Lax';
+}
+function setSsoMarkCookie() {
+    document.cookie = `ov_sso_unsettled=1;path=/;max-age=${60*60*24*90}${ssoMarkSameSite()}`;
+}
+function clearSsoMarkCookie() {
+    document.cookie = `ov_sso_unsettled=;path=/;max-age=0${ssoMarkSameSite()}`;
+}
+function ssoMarkCookie() {
+    try { return /(?:^|; )ov_sso_unsettled=1(?:;|$)/.test(String(document.cookie || '')); } catch { return false; }
+}
+
 function clearLocalAuthState() {
     forgetRegistered();
     clearAuthCookie();
@@ -943,37 +960,56 @@ async function guardScheduledDeletion(token, next) {
 async function mirrorSsoCookie() {
     const sent = pageCookieToken();
     if (sent === null) return null;
+    // Marked before the request leaves (the ov_sso_unsettled cookie): its answer may name an account this page has left
+    // by the time it lands, and the page that would correct that may be gone by then. The mark goes once an answer
+    // arrived with the page cookie still the one it carried (ov_sso follows it then); a request that got no answer wrote
+    // nothing (a Set-Cookie comes only with an answer), so the mark is as it was before.
+    const had = ssoMarkCookie();
+    setSsoMarkCookie();
+    const asBefore = () => { if (!had) clearSsoMarkCookie(); };
+    let res;
     try {
-        const res = await fetch(API_BASE + '/sso/sync', {
+        res = await fetch(API_BASE + '/sso/sync', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', credentials: 'same-origin',
         });
-        if (!res || !res.ok) return null;
-        let body = null;
-        try { body = await res.json(); } catch { body = null; }
-        return { cookie: sent, signedIn: !!(body && body.signed_in === true) };
-    } catch { return null; }
+    } catch { asBefore(); return null; }
+    if (!res || !res.ok) { asBefore(); return null; }
+    let body = null;
+    try { body = await res.json(); } catch { body = null; }
+    if (pageCookieToken() === sent) {
+        clearSsoMarkCookie();
+        try { localStorage.removeItem(SSO_UNSETTLED); } catch { /* private mode */ }
+    }
+    return { cookie: sent, signedIn: !!(body && body.signed_in === true) };
 }
 
 // Set while ov_sso may name an account this page is not (a late answer wrote it and the correction got no answer).
 const SSO_UNSETTLED = 'ov_sso_unsettled';
 
 /**
- * Ask once more that ov_sso follow the page cookie, when it may not (SSO_UNSETTLED). Settled once an answer came and the
- * page cookie is still the one it carried; otherwise the mark stays and the next try (back online, or this page opened
- * again) asks again. Until then the browser is told it is signed out here (FedCM login status, which needs no server),
- * and a silent sign-in from another site refuses an ov_sso that comes without the page cookie (server/auth/session.js
- * silentSignInToken).
+ * Ask that ov_sso follow the page cookie, when it may not (SSO_UNSETTLED, or the ov_sso_unsettled cookie mark). Settled
+ * once an answer came and the page cookie is still the one it carried. A switch or a sign-out that lands while the
+ * request is out moves the page cookie, and the late answer has made ov_sso the one before: it is asked again, as the
+ * page cookie is now (a bounded number of times). Without an answer the marks stay and the next try (back online, or
+ * this page opened again) asks again. Until then the browser is told it is signed out here (FedCM login status, which
+ * needs no server), and the server takes ov_sso for no one while the cookie mark stands (server/auth/session.js
+ * requestToken, silentSignInToken).
  */
 async function settleSsoCookie() {
     let marked = null;
     try { marked = localStorage.getItem(SSO_UNSETTLED); } catch { /* private mode */ }
-    if (!marked) return true;
-    const answer = await mirrorSsoCookie();
-    if (!answer || pageCookieToken() !== answer.cookie) return false;
-    try { localStorage.removeItem(SSO_UNSETTLED); } catch { /* private mode */ }
-    return true;
+    if (!marked && !ssoMarkCookie()) return true;
+    setSsoMarkCookie();
+    for (let i = 0; i < 4; i++) {
+        const answer = await mirrorSsoCookie();
+        if (!answer) return false;
+        if (pageCookieToken() === answer.cookie) return true;
+    }
+    markSsoUnsettled();
+    return false;
 }
 function markSsoUnsettled() {
+    setSsoMarkCookie();
     try { localStorage.setItem(SSO_UNSETTLED, '1'); } catch { /* private mode */ }
     try { if (navigator.login && typeof navigator.login.setStatus === 'function') navigator.login.setStatus('logged-out'); } catch { /* not offered */ }
 }

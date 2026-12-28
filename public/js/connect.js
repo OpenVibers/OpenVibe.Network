@@ -271,12 +271,38 @@
     /**
      * New approvals can arrive while the page is open: look now and then. The section is always on the page (hidden
      * while nothing waits): it shows when something waits, and empties and hides again at 0.
+     *
+     * The rows are the signed-in person's own asks. A look answered after this browser signed out or switched account
+     * is not painted (the session it went as is no longer the page's) and the rows shown go; so do they once the page
+     * has no session, or the server refuses the one it has (401/403): nothing of theirs stays on screen.
      */
     function watchApprovals() {
         var section = document.getElementById('ovk-needs-you');
         if (!section) return;
         var asked = 0, painted = 0;
+        function paint(pending) {
+            var count = section.querySelector('.ovk-count');
+            if (count) count.textContent = String(pending.length);
+            var list = section.querySelector('.ovk-list');
+            if (!list) { list = el('ul', { class: 'ovk-list' }); section.append(list); }
+            // 11-18: el() takes its children as a list; these rows passed them one by one and threw, so an
+            // approval that arrived while the page was open never showed until a reload.
+            list.replaceChildren.apply(list, pending.map(function (a) {
+                return el('li', { class: 'ovk-row ovk-row--static' }, [
+                    el('span', { class: 'ovk-row-main' }, [
+                        el('span', { class: 'ovk-row-top' }, [el('strong', { text: a.summary || a.action })]),
+                        el('span', { class: 'ovk-row-sub' }, [el('span', { text: a.action })])]),
+                    el('span', { class: 'ovk-row-trail' }, [
+                        el('button', { class: 'ovk-btn ovk-btn--primary ovk-btn--small', type: 'button', text: 'Allow', onclick: function (ev) { decide(a.id, 'approve', ev.currentTarget); } }),
+                        el('button', { class: 'ovk-btn ovk-btn--quiet ovk-btn--small', type: 'button', text: 'Deny', onclick: function (ev) { decide(a.id, 'deny', ev.currentTarget); } })])]);
+            }));
+            section.hidden = !pending.length;
+        }
+        // Signed out (or the session refused): every look still out is older than this, so none of them paints.
+        function forget() { painted = asked; paint([]); }
         setInterval(function () {
+            var as = token();
+            if (!as) { forget(); return; }
             var mine = ++asked;
             // The look goes with the Bearer alone, never the cookies: a look that renews the session answers with both
             // session cookies, and one that lands after a sign-out would write them back (signed in again, here and on
@@ -284,25 +310,15 @@
             api('/approvals?state=pending', { credentials: 'omit' }).then(function (out) {
                 // A read that left before the one already shown says nothing newer; a reply without a list is no answer.
                 if (mine <= painted || !out || !Array.isArray(out.approvals)) return;
+                // Answered for a session this page no longer has (signed out or switched while it was out): not painted,
+                // and what the earlier session showed goes too (the next look shows the new session's own).
+                if (token() !== as) { forget(); return; }
                 painted = mine;
-                var pending = out.approvals.filter(function (a) { return a && a.state === 'pending'; });
-                var count = section.querySelector('.ovk-count');
-                if (count) count.textContent = String(pending.length);
-                var list = section.querySelector('.ovk-list');
-                if (!list) { list = el('ul', { class: 'ovk-list' }); section.append(list); }
-                // 11-18: el() takes its children as a list; these rows passed them one by one and threw, so an
-                // approval that arrived while the page was open never showed until a reload.
-                list.replaceChildren.apply(list, pending.map(function (a) {
-                    return el('li', { class: 'ovk-row ovk-row--static' }, [
-                        el('span', { class: 'ovk-row-main' }, [
-                            el('span', { class: 'ovk-row-top' }, [el('strong', { text: a.summary || a.action })]),
-                            el('span', { class: 'ovk-row-sub' }, [el('span', { text: a.action })])]),
-                        el('span', { class: 'ovk-row-trail' }, [
-                            el('button', { class: 'ovk-btn ovk-btn--primary ovk-btn--small', type: 'button', text: 'Allow', onclick: function (ev) { decide(a.id, 'approve', ev.currentTarget); } }),
-                            el('button', { class: 'ovk-btn ovk-btn--quiet ovk-btn--small', type: 'button', text: 'Deny', onclick: function (ev) { decide(a.id, 'deny', ev.currentTarget); } })])]);
-                }));
-                section.hidden = !pending.length;
-            }).catch(function () { /* offline: the page keeps what it has */ });
+                paint(out.approvals.filter(function (a) { return a && a.state === 'pending'; }));
+            }).catch(function (e) {
+                // The session is refused: what it showed is not the page's to show. Offline: the page keeps what it has.
+                if (e && (e.status === 401 || e.status === 403) && mine > painted) forget();
+            });
         }, 5000);
     }
 

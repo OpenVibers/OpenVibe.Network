@@ -54,6 +54,8 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
     const loginStatus = [];
     const prefilled = [];
     let sso = '';
+    // The ov_sso_unsettled cookie mark the page sets while ov_sso may not follow the page cookie (sent with each request).
+    let mark = false;
     const toasts = [];
     const store = new Map();
     const els = new Map();
@@ -81,7 +83,7 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
             const body = opts.body ? JSON.parse(opts.body) : null;
             const bearer = ((opts.headers && opts.headers.Authorization) || '').replace(/^Bearer /, '') || null;
             const carried = opts.credentials === 'omit' ? '' : (String(ctx.document.cookie).match(/ov_token=([^;]*)/) || [])[1] || '';
-            calls.push({ method, path: p, bearer, body, credentials: opts.credentials, cookie: carried });
+            calls.push({ method, path: p, bearer, body, credentials: opts.credentials, cookie: carried, mark });
             if (net.offline) throw new TypeError('Failed to fetch');
             before(p, method);
             if (p === '/sso/sync') {
@@ -117,6 +119,7 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
         localStorage: { setItem: (k, v) => store.set(k, String(v)), getItem: (k) => (store.has(k) ? store.get(k) : null), removeItem: (k) => store.delete(k) },
         setAuthCookie: (t) => { ctx.document.cookie = `ov_token=${t}`; },
         clearAuthCookie: () => { ctx.document.cookie = ''; },
+        setSsoMarkCookie: () => { mark = true; }, clearSsoMarkCookie: () => { mark = false; }, ssoMarkCookie: () => mark,
         saveAccount: (user, token) => {
             const list = JSON.parse(store.get('openvibe_accounts') || '[]').filter((a) => a.id !== user.id);
             const entry = { id: user.id, username: user.username, token };
@@ -148,7 +151,7 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
     // The browser is back online: the page's 'online' listeners run.
     const online = async () => { net.offline = false; for (const fn of listeners.online || []) fn(); await settle(); };
     return { ctx, calls, toasts, store, el, saved, switchTo, logout, cookie, sso: () => sso, confirmTokens, left: () => left, wentBack: () => wentBack, pick: () => ctx.selectAccount(saved),
-        net, online, loginStatus, prefilled };
+        net, online, loginStatus, prefilled, mark: () => mark };
 }
 
 (async () => {
@@ -605,6 +608,81 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
         await h.ctx.OpenVibeDeletion.refreshBanner().catch(() => null);
         assert.strictEqual(h.sso(), '', 'the SSO cookie stays cleared');
         assert.strictEqual(h.cookie(), '', 'the page cookie stays cleared');
+    }
+
+    // The ov_sso_unsettled cookie mark (review point 3): set before each /sso/sync leaves and kept while ov_sso may name an
+    // account this page is not, so the server takes ov_sso for no one, even in a hidden frame or a browser without
+    // Sec-Fetch-Dest, after the page that could correct it is gone. Before, only localStorage remembered it, which no
+    // server request carries.
+    {
+        // A plain switch: marked while the request is out, settled once its answer matches the page cookie.
+        const h = harness({ isOAuth: false, renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_r1' : null) });
+        h.switchTo(3, 'tok_A');
+        await h.pick();
+        assert.ok(h.wentBack(), h.toasts.join(' | '));
+        assert.deepStrictEqual(h.calls.filter((c) => c.path === '/sso/sync').map((c) => c.mark), [true], 'the request went out marked');
+        assert.strictEqual(h.mark(), false, 'and the mark is gone once ov_sso follows the page cookie');
+    }
+    for (const sync of ['down', 'offline']) {
+        // No answer wrote nothing: the mark is as it was before.
+        const h = harness({ isOAuth: false, sync, renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_r1' : null) });
+        h.switchTo(3, 'tok_A');
+        await h.pick();
+        assert.strictEqual(h.mark(), false, `${sync}: no answer, no mark left behind`);
+    }
+    {
+        // B's late answer after a sign-out, then the connection drops and the tab may close: the mark stays.
+        let h = null;
+        let first = true;
+        h = harness({
+            isOAuth: false,
+            before: (p) => { if (p === '/sso/sync' && first) h.logout(); },
+            after: (p) => { if (p === '/sso/sync' && first) { first = false; h.net.offline = true; } },
+        });
+        h.switchTo(3, 'tok_A');
+        await h.pick();
+        assert.strictEqual(h.sso(), 'tok_old', 'ov_sso still names B');
+        assert.strictEqual(h.calls.find((c) => c.path === '/sso/sync').mark, true, 'the late request was marked before it left');
+        assert.strictEqual(h.mark(), true, 'the cookie mark stands beside B\'s ov_sso: no request takes it for a session');
+        await h.online();
+        assert.strictEqual(h.sso(), '');
+        assert.strictEqual(h.mark(), false, 'settled: the mark goes');
+    }
+
+    // Review point 5: B is refused (revoked), the page is put back as A and ov_sso is asked to follow A; a switch to C
+    // lands while that request is out, and its late answer makes ov_sso A again. Before, the recovery returned with
+    // ov_sso naming A and this page C. Now it asks again as the page cookie is: both are C.
+    {
+        let h = null;
+        let n = 0;
+        h = harness({
+            isOAuth: false, revoked: ['tok_r1'],
+            renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_r1' : null),
+            before: (p) => { if (p === '/sso/sync' && ++n === 2) h.switchTo(9, 'tok_C'); },
+        });
+        h.switchTo(3, 'tok_A');
+        await h.pick();
+        assert.deepStrictEqual(h.calls.filter((c) => c.path === '/sso/sync').map((c) => c.cookie), ['tok_r1', 'tok_A', 'tok_C'], 'asked again as C');
+        assert.strictEqual(h.sso(), 'tok_C', 'other sites see C, as this page does');
+        assert.strictEqual(h.cookie(), 'tok_C');
+        assert.strictEqual(h.store.get('ov_sso_unsettled'), undefined, 'settled');
+        assert.strictEqual(h.mark(), false);
+        assert.ok(!h.toasts.some((t) => t.startsWith('success')), h.toasts.join(' | '));
+    }
+    {
+        // The page cookie never stops moving under the recovery: the marks stay (no ov_sso is taken for anyone).
+        let h = null;
+        let n = 0;
+        h = harness({
+            isOAuth: false, revoked: ['tok_r1'],
+            renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_r1' : null),
+            before: (p) => { if (p === '/sso/sync' && ++n >= 2) h.ctx.document.cookie = `ov_token=tok_X${n}`; },
+        });
+        h.switchTo(3, 'tok_A');
+        await h.pick();
+        assert.ok(h.calls.filter((c) => c.path === '/sso/sync').length <= 6, 'a bounded number of requests');
+        assert.strictEqual(h.mark(), true, 'the cookie mark stands');
+        assert.strictEqual(h.store.get('ov_sso_unsettled'), '1');
     }
 
     console.log('login-chooser-renewal: a renewed saved-account session finishes the app sign-in; a switch or sign-out, early or late, still stops it');
