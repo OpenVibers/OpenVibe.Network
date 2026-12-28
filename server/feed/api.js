@@ -19,7 +19,8 @@
 const express = require('express');
 const store = require('./store');
 const { isAchievementRef } = require('./achievement-contract');
-const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
+const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
+const { searchExamples, viewerLanguages } = require('./examples');
 const { createPictures } = require('./pictures');
 const { createQuestBadges } = require('./quest-badges');
 const { createFeedSources } = require('./sources');
@@ -455,13 +456,18 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     const handleExamples = async (req, res, next) => {
         try {
             headers(req, res);
-            const read = await store.listItems(db, { limit: 100, since: new Date(now() - 7 * 86400000).toISOString() });
+            // People's things of the last week (runsApart: no hourly runs of deals or news), cut to their subjects by
+            // ./examples.js; the viewer's first two languages first, so a shared cache keeps one answer per language.
+            res.vary('Accept-Language');
+            const read = await store.listItems(db, { limit: 200, runsApart: true, since: new Date(now() - 7 * 86400000).toISOString() });
             const checked = new Map();
             read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch, checked);
             avatarAnswer(req, res, read.rows);
             const actors = await actorsFor(db, read.rows);
-            const current = await currentAvatars(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null)), read.rows, checked);
-            res.json({ examples: searchExamples(current) });
+            const pairs = read.rows.map((row) => ({ card: cardOf(row, actors.get(row.actor_subject) || null), row }));
+            const current = new Set((await currentAvatars(pairs.map((p) => p.card), read.rows, checked)).map((c) => c.id));
+            const items = pairs.filter((p) => current.has(p.card.id));
+            res.json({ examples: searchExamples(items, { now: now(), languages: viewerLanguages(req.get('accept-language')) }) });
         } catch (err) { next(err); }
     };
     /**
