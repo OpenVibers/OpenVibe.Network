@@ -550,8 +550,25 @@ async function postConfirm(token, consent, emailAddressId) {
         }),
     });
     let data = {};
-    try { data = await res.json(); } catch { /* an empty answer is an error below */ }
+    try { data = await res.json(); } catch {
+        // An error status without a JSON body is reported from its status below. A 200 whose body never arrived (the
+        // connection dropped after the headers) is not an answer either: said as such, not taken for an empty success.
+        if (res.ok) throw new Error('The connection dropped before the answer arrived. Please try again.');
+    }
     return { res, data };
+}
+
+/**
+ * Whether `token` is still this browser's session: the stored token and the page cookie both hold it. A switch to
+ * another account (here or in another tab) replaces them; a sign-out clears the cookie (POST /api/auth/logout leaves
+ * the token itself valid, so asking the server would not tell). Read again before every /oauth/confirm: that confirm
+ * issues the app a code for the token's account and sets its session cookies again.
+ */
+function sessionStillIs(token) {
+    let stored = null, cookie = null;
+    try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
+    try { cookie = decodeURIComponent((String(document.cookie || '').match(/(?:^|; )ov_token=([^;]*)/) || [])[1] || ''); } catch { cookie = null; }
+    return !!token && stored === token && cookie === token;
 }
 
 /** Confirm the sign-in; when the app asks for permission (consent:<purpose>), the person answers first. */
@@ -560,8 +577,15 @@ async function confirmWithPurposes(token) {
     const before = (document.querySelector('.form-panel.active') || {}).id || 'panel-chooser';
     const restore = () => setActivePanel(before, { showTabs: before === 'panel-login' || before === 'panel-register', showExtras: true });
     for (let step = 0; step < 3; step++) {
-        // A dropped connection (fetch rejects) after the person answered: back to the form they came from, where the
-        // caller shows the error and the person can press again, not on a permissions panel whose Continue is spent.
+        // The permissions or email panel (or the keep-my-account one before it) may have stayed open while this browser
+        // signed out or switched account: that answer is not sent as the account that is no longer signed in here.
+        if (!sessionStillIs(token)) {
+            restore();
+            throw new Error('You signed out or switched account while this was open, so nothing was sent to the app. Sign in again to continue.');
+        }
+        // A dropped connection (fetch rejects, or a 200 whose body never came) after the person answered: back to the
+        // form they came from, where the caller shows the error and the person can press again, not on a permissions
+        // panel whose Continue is spent.
         try { out = await postConfirm(token, consent, emailAddressId); } catch (err) { restore(); throw err; }
         if (!out.res.ok || !out.data) break;
         if (out.data.email_choice) {
@@ -579,7 +603,8 @@ async function confirmWithPurposes(token) {
         }
         break;
     }
-    if (!out?.res.ok) restore();
+    // Anything but the app's redirect is an error the caller shows on the form the person came from.
+    if (!out?.res.ok || !out.data || !out.data.redirect || isLoginLikeRedirect(out.data.redirect)) restore();
     return out;
 }
 
@@ -1037,11 +1062,9 @@ function forgetRegistered() { registeredHere = null; }
 function registeredRetry(username, email, password) {
     const kept = registeredHere;
     if (!kept || !kept.data || !kept.data.token || !kept.data.user) return null;
-    let stored = null, active = null, cookie = null;
-    try { stored = localStorage.getItem('ov_token'); active = localStorage.getItem('openvibe_active_account'); } catch { /* private mode */ }
-    try { cookie = decodeURIComponent((String(document.cookie || '').match(/(?:^|; )ov_token=([^;]*)/) || [])[1] || ''); } catch { cookie = null; }
-    const token = kept.data.token;
-    if (stored !== token || cookie !== token || String(active) !== String(kept.data.user.id)) { forgetRegistered(); return null; }
+    let active = null;
+    try { active = localStorage.getItem('openvibe_active_account'); } catch { /* private mode */ }
+    if (!sessionStillIs(kept.data.token) || String(active) !== String(kept.data.user.id)) { forgetRegistered(); return null; }
     if (String(kept.username).toLowerCase() !== String(username || '').toLowerCase()) return null;
     if (kept.email !== String(email || '') || kept.password !== String(password || '')) {
         throw new Error(`@${kept.data.user.username || kept.username} was made a moment ago with the email and password you typed first. Type those again to continue, or change them on your account page once you are in.`);
