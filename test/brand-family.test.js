@@ -1,7 +1,8 @@
 'use strict';
 // Plan 149: Network's favicon, touch icon, manifest and share card are the brand family's files (openvibe-shared at
 // Network's pin, each at its revision), not the old copies Network kept in public/ (last refreshed from Shared
-// 4.66.0). The old addresses still answer, with Shared's bytes, and a family.json from OpenVibe.Design can be checked.
+// 4.66.0). The old addresses still answer, with Shared's bytes, FedCM names the versioned icon, and a family.json from
+// OpenVibe.Design can be checked.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
@@ -12,6 +13,7 @@ const appIcons = require('openvibe-shared/app-icons');
 const serve = require('openvibe-shared/serve');
 const social = require('openvibe-shared/social');
 const brand = require('../server/brand-family');
+const fedcm = require('../server/auth/fedcm');
 const { bootServer } = require('./helpers/boot-server');
 
 const favicon = appIcon.faviconUrl('network');
@@ -33,7 +35,7 @@ const rev = (url) => new URL(url, 'http://x').searchParams.get('v');
 
     const srv = await bootServer();
     try {
-        const get = (p) => fetch(srv.base + p, { signal: AbortSignal.timeout(10000) }).then(async (r) => ({ status: r.status, type: r.headers.get('content-type'), cache: r.headers.get('cache-control'), cors: r.headers.get('access-control-allow-origin'), buf: Buffer.from(await r.arrayBuffer()) }));
+        const get = (p) => fetch(srv.base + p, { signal: AbortSignal.timeout(10000) }).then(async (r) => ({ status: r.status, type: r.headers.get('content-type'), cache: r.headers.get('cache-control'), cors: r.headers.get('access-control-allow-origin'), corp: r.headers.get('cross-origin-resource-policy'), buf: Buffer.from(await r.arrayBuffer()) }));
 
         for (const page of ['/', '/login', '/my', '/wallet', '/saved', '/admin', '/verify-email', '/sso/fanout']) {
             const res = await get(page);
@@ -69,6 +71,37 @@ const rev = (url) => new URL(url, 'http://x').searchParams.get('v');
             assert.strictEqual(res.cors, '*', `${old}: other sites may still show it`);
         }
         assert.deepStrictEqual(JSON.parse((await get('/manifest.webmanifest')).buf.toString()), json, 'the old manifest address is the same manifest');
+
+        // The last two local files (logo.svg, logo-72.png) are gone; their addresses answer the family's mark and icon,
+        // readable from the placeholders and sites that show them from openvibe.network.
+        for (const f of ['logo.svg', 'logo-72.png']) assert.ok(!fs.existsSync(path.join(__dirname, '..', 'public', 'assets', f)), `public/assets/${f} is gone`);
+        const svg = await get('/assets/logo.svg');
+        assert.strictEqual(svg.status, 200);
+        assert.match(svg.type, /image\/svg\+xml/);
+        assert.strictEqual(svg.buf.toString(), appIcon.favicon({ site: 'network' }), '/assets/logo.svg is the family mark on its tile');
+        const png = await get('/assets/logo-72.png');
+        assert.strictEqual(png.status, 200);
+        assert.match(png.type, /image\/png/);
+        assert.ok(png.buf.equals(iconBytes(touch)), "/assets/logo-72.png is Shared's app icon");
+        for (const r of [svg, png]) {
+            assert.ok(!/immutable/.test(r.cache), 'an unversioned address is never kept for good');
+            assert.strictEqual(r.cors, '*');
+            assert.strictEqual(r.corp, 'cross-origin', 'other sites may draw it');
+        }
+
+        // FedCM: the browser's sign-in dialog shows the family's app icon at its revision, the maskable tile (the
+        // browser may draw it in a circle), and an account without a picture gets the same icon.
+        const cfg = JSON.parse((await get('/fedcm/config.json')).buf.toString());
+        const masked = (size) => appIcons.url('network', size, { maskable: true });
+        assert.deepStrictEqual(cfg.branding.icons.map((i) => [new URL(i.url).pathname + new URL(i.url).search, i.size]), [[masked(192), 192], [masked(512), 512]]);
+        for (const i of cfg.branding.icons) {
+            assert.ok(rev(i.url) && !i.url.includes('/assets/'), `${i.url}: versioned, not a local copy`);
+            const res = await get(new URL(i.url).pathname + new URL(i.url).search);
+            assert.strictEqual(res.status, 200, i.url);
+            assert.ok(res.buf.equals(iconBytes(masked(i.size))), `${i.url}: Shared's bytes`);
+            assert.match(res.cache, /immutable/);
+        }
+        assert.strictEqual(fedcm.accountOf({ id: 3, username: 'nopic' }, 'https://openvibe.network').picture, `https://openvibe.network${masked(192)}`);
     } finally { await srv.stop(); }
 
     // The family check: a family.json (OpenVibe.Design /brand/family.json) that lists the same revisions passes; an

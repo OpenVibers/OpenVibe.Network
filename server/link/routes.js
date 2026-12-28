@@ -79,13 +79,9 @@ function safeReturnTo(value) {
     } catch { return null; }
 }
 
-/** Link's llms.txt: what the page is, how to install it, and where the docs are. */
+/** Link's own llms.txt, followed by the shared public site directory. Keep the existing text and code block verbatim. */
 function llmsTxt() {
-    return [
-        '# OpenVibe Link',
-        '',
-        '> OpenVibe Link is one program (openvibe-link) that runs on your computer, server, phone or robot. It connects out to OpenVibe, needs no open ports, keeps a local Stop, and does nothing you did not turn on.',
-        '',
+    const details = [
         '## The page',
         '',
         `- [OpenVibe Link: your machines, connected](${SITE}/): what it is, what it does today (run your agents and code, offer your models or GPU and earn credits, drive robots, stream an agent's desk, keep your memory read-only), how to install it on each OS, and what it never does`,
@@ -111,6 +107,13 @@ function llmsTxt() {
         '- [The source on GitHub](https://github.com/OpenVibers/OpenVibe.Link)',
         '',
     ].join('\n');
+    return require('openvibe-shared/seo').llmsTxt({
+        name: 'OpenVibe Link',
+        summary: 'OpenVibe Link is one program (openvibe-link) that runs on your computer, server, phone or robot. It connects out to OpenVibe, needs no open ports, keeps a local Stop, and does nothing you did not turn on.',
+        details,
+        base: SITE,
+        agents: { id: 'link', name: 'OpenVibe Link', home: SITE },
+    });
 }
 
 /** This request's cookies as an object (no cookie-parser needed). */

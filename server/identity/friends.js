@@ -174,7 +174,7 @@ async function listFor(db, subject) {
  * The whole picture for one person (11-14, friends across every site: the menu's Chat, profiles, cards, Link): mutual
  * friends (both added), the requests waiting on them (they added, I did not), and the ones I asked (I added, they did
  * not), each with a name, a picture and whether they are on an OpenVibe site now (the Frame's 30-minute window), unless
- * they chose Invisible or turned "Show my status" off.
+ * they chose Invisible or turned "Show my status" off, or there is a block between the two.
  */
 async function circleOf(db, me) {
     const rows = await db.prepare(`SELECT o.friend_subject AS subject, 'out' AS dir, o.updated_at FROM user_friends o WHERE o.user_subject = ? AND o.active = 1
@@ -194,6 +194,12 @@ async function circleOf(db, me) {
     if (onNow.length) {
         for (const r of await db.prepare(`SELECT subject_id FROM person_presence WHERE subject_id IN (${onNow.map(() => '?').join(',')})
             AND (state = 'invisible' OR show_status = 0)`).all(...onNow)) hidden.add(r.subject_id);
+        // A block between the two, whoever made it, hides each from the other too, even beside a friend row left from
+        // before blocks ended friendships (GET /api/v1/presence and /internal/friends keep the same rule).
+        const marks = onNow.map(() => '?').join(',');
+        for (const r of await db.prepare(`SELECT blocked_subject AS s FROM user_blocks WHERE active = 1 AND blocker_subject = ? AND blocked_subject IN (${marks})
+            UNION SELECT blocker_subject AS s FROM user_blocks WHERE active = 1 AND blocked_subject = ? AND blocker_subject IN (${marks})`)
+            .all(String(me), ...onNow, String(me), ...onNow)) hidden.add(r.s);
     }
     const person = (e) => {
         const u = by.get(e.subject) || {}; const on = hidden.has(e.subject) ? null : seen.get(e.subject);

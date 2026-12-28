@@ -290,6 +290,10 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     // A streamer and a follower with a block between them, either way: no schedule notice, and no edit of one.
     const blockedEitherWay = db.prepare(`SELECT 1 AS blocked FROM user_blocks WHERE active = 1
         AND ((blocker_subject = ? AND blocked_subject = ?) OR (blocker_subject = ? AND blocked_subject = ?)) LIMIT 1`);
+    // The same for a person named by Network user id (the every-go-live subscribers); one without a subject has no block.
+    const blockedByIdEitherWay = db.prepare(`SELECT 1 AS blocked FROM users u JOIN user_blocks b ON b.active = 1
+        AND ((b.blocker_subject = u.subject_id AND b.blocked_subject = ?) OR (b.blocker_subject = ? AND b.blocked_subject = u.subject_id))
+        WHERE u.id = ? LIMIT 1`);
 
     // The latest version of each Today stream (migrations/0132): Events may deliver a stream's schedule after its edit or
     // its cancellation, and a failed delivery comes back later. The row keeps the highest seq and a cancellation for
@@ -511,11 +515,17 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         const followers = await followersOf.all(v.subject);
         const targets = new Set();
         let unresolved = 0;
+        // A block either way keeps the go-live away (bell, push and email), as for a schedule: a follow that outlived
+        // a block, or a person who asked for every go-live.
         for (const f of followers) {
             const u = await userBySubject.get(f.follower_subject);
-            if (u) targets.add(u.id); else unresolved++;
+            if (!u) { unresolved++; continue; }
+            if (!await blockedEitherWay.get(f.follower_subject, v.subject, v.subject, f.follower_subject)) targets.add(u.id);
         }
-        for (const uid of await streamLive.allLiveSubscribers(db)) targets.add(uid);
+        for (const uid of await streamLive.allLiveSubscribers(db)) {
+            if (targets.has(uid)) continue;
+            if (!await blockedByIdEitherWay.get(v.subject, v.subject, uid)) targets.add(uid);
+        }
         targets.delete(streamer.id);   // never tell streamers about themselves
         const notification = streamLive.streamLiveNotification({
             username: v.username, displayName: v.displayName, avatarUrl: streamer.avatar_url, senderId: streamer.id,
