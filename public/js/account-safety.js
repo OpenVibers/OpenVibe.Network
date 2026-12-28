@@ -74,19 +74,28 @@
         return `Your account will be deleted on ${formatWhen(deleteAfter)}.`;
     }
 
-    async function deletionStatus(token) {
+    // A verified request may renew the session (X-OV-Token, and the cookie set to it): `onRenew(fresh)` hears of it.
+    function tellRenewal(res, options) {
+        if (!options || typeof options.onRenew !== 'function') return;
+        let fresh = null;
+        try { fresh = res.headers && typeof res.headers.get === 'function' ? res.headers.get('X-OV-Token') : null; } catch { fresh = null; }
+        if (fresh) options.onRenew(fresh);
+    }
+
+    async function deletionStatus(token, options) {
         const t = token || sessionToken();
         if (!t) return null;
         const res = await fetch(base() + '/api/v1/account/deletion', {
             headers: { Authorization: 'Bearer ' + t },
             credentials: credentials(),
         });
+        tellRenewal(res, options);
         if (!res.ok) return null;
         const body = await res.json().catch(() => ({}));
         return body && body.deletion ? body.deletion : null;
     }
 
-    async function cancelDeletion(token) {
+    async function cancelDeletion(token, options) {
         const t = token || sessionToken();
         if (!t) return { ok: false, status: 401, body: {} };
         const res = await fetch(base() + '/api/v1/account/deletion', {
@@ -94,6 +103,7 @@
             headers: { Authorization: 'Bearer ' + t },
             credentials: credentials(),
         });
+        tellRenewal(res, options);
         let body = {};
         try { body = await res.json(); } catch { /* no body */ }
         return { ok: res.ok, status: res.status, body };

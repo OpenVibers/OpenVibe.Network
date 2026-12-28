@@ -558,17 +558,60 @@ async function postConfirm(token, consent, emailAddressId) {
     return { res, data };
 }
 
+// The server renews a session that is past half its lifetime on any request it verifies (server/auth/session.js
+// makeRequireAuth): its answer carries the fresh token in X-OV-Token and sets the page cookie to it. The chooser's
+// account check and the deletion-status read can be such a request, so the browser's session moves on from the token
+// this page holds while it is still the same person. Such a renewal is kept here (sent token → fresh token), and only
+// when the token sent was this browser's session at that moment: a renewal answered after a sign-out or a switch is not
+// taken for the session. Nothing else moves a token on: another account or a sign-out still does not match.
+const sessionRenewals = new Map();
+
+/** The token `token` was renewed to on this page (following each renewal), or `token` itself. */
+function renewedToken(token) {
+    let t = token;
+    for (let i = 0; i < 16 && sessionRenewals.has(t); i++) t = sessionRenewals.get(t);
+    return t;
+}
+
 /**
- * Whether `token` is still this browser's session: the stored token and the page cookie both hold it. A switch to
- * another account (here or in another tab) replaces them; a sign-out clears the cookie (POST /api/auth/logout leaves
- * the token itself valid, so asking the server would not tell). Read again before every /oauth/confirm: that confirm
- * issues the app a code for the token's account and sets its session cookies again.
+ * Take the server's renewal of `sent` (the X-OV-Token of an answer to a request made with it) as this browser's session,
+ * when `sent` is still it: the stored token, the page cookie and the saved account move to the fresh one.
+ */
+function adoptRenewal(sent, fresh) {
+    if (!sent || !fresh || typeof fresh !== 'string' || fresh === sent) return;
+    let stored = null;
+    try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
+    if (stored !== sent) return;
+    sessionRenewals.set(sent, fresh);
+    try { localStorage.setItem('ov_token', fresh); } catch { /* private mode */ }
+    setAuthCookie(fresh);
+    try {
+        const accounts = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
+        if (Array.isArray(accounts) && accounts.some((a) => a && a.token === sent)) {
+            localStorage.setItem('openvibe_accounts', JSON.stringify(accounts.map((a) => (a && a.token === sent ? { ...a, token: fresh } : a))));
+        }
+    } catch { /* the saved list is a convenience */ }
+}
+
+/** The fresh token in an answer to a request made with a session token, or null. */
+function renewalIn(res) {
+    try { return (res && res.headers && typeof res.headers.get === 'function' && res.headers.get('X-OV-Token')) || null; } catch { return null; }
+}
+
+/**
+ * The token to confirm with when `token` (or the renewal of it this page took) is still this browser's session: the
+ * stored token and the page cookie both hold it. Null otherwise. A switch to another account (here or in another tab)
+ * replaces them; a sign-out clears the cookie (POST /api/auth/logout leaves the token itself valid, so asking the server
+ * would not tell). Read again before every /oauth/confirm: that confirm issues the app a code for the token's account
+ * and sets its session cookies again.
  */
 function sessionStillIs(token) {
+    if (!token) return null;
+    const current = renewedToken(token);
     let stored = null, cookie = null;
     try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
     try { cookie = decodeURIComponent((String(document.cookie || '').match(/(?:^|; )ov_token=([^;]*)/) || [])[1] || ''); } catch { cookie = null; }
-    return !!token && stored === token && cookie === token;
+    return stored === current && cookie === current ? current : null;
 }
 
 /** Confirm the sign-in; when the app asks for permission (consent:<purpose>), the person answers first. */
@@ -579,10 +622,12 @@ async function confirmWithPurposes(token) {
     for (let step = 0; step < 3; step++) {
         // The permissions or email panel (or the keep-my-account one before it) may have stayed open while this browser
         // signed out or switched account: that answer is not sent as the account that is no longer signed in here.
-        if (!sessionStillIs(token)) {
+        const current = sessionStillIs(token);
+        if (!current) {
             restore();
             throw new Error('You signed out or switched account while this was open, so nothing was sent to the app. Sign in again to continue.');
         }
+        token = current;
         // A dropped connection (fetch rejects, or a 200 whose body never came) after the person answered: back to the
         // form they came from, where the caller shows the error and the person can press again, not on a permissions
         // panel whose Continue is spent.
@@ -723,6 +768,9 @@ async function selectAccount(account) {
         if (checkRes.ok) {
             const { user } = await checkRes.json();
             if (!user || String(user.id) !== String(account.id)) return showAuthForm('login');
+            // The check renewed the saved token (past half its lifetime): this account's session is the fresh one now.
+            const fresh = renewalIn(checkRes);
+            if (fresh) validToken = fresh;
             account = saveAccount(user, validToken);
         } else {
             // Token expired or invalid — try refresh
@@ -770,9 +818,11 @@ function offerKeep(token, deletion, next) {
     if (start) start.onclick = async () => {
         start.disabled = true;
         try {
+            const sent = renewedToken(token);
             const response = await fetch(API_BASE + '/api/v1/account/deletion/start-new', {
-                method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}',
+                method: 'POST', headers: { Authorization: `Bearer ${sent}`, 'Content-Type': 'application/json' }, body: '{}',
             });
+            adoptRenewal(sent, renewalIn(response));
             const body = await response.json();
             if (!response.ok) throw new Error(body.detail || 'Please sign in again and try once more.');
             if (note) note.textContent = 'Check your address for a private confirmation link. Your old account remains scheduled for deletion.';
@@ -787,7 +837,8 @@ function offerKeep(token, deletion, next) {
             keep.textContent = 'Keeping…';
             let result = { ok: false, body: {} };
             try {
-                result = window.OpenVibeDeletion ? await window.OpenVibeDeletion.cancelDeletion(token) : result;
+                const sent = renewedToken(token);
+                result = window.OpenVibeDeletion ? await window.OpenVibeDeletion.cancelDeletion(sent, { onRenew: (fresh) => adoptRenewal(sent, fresh) }) : result;
             } catch { /* offline */ }
             if (!result.ok && result.status !== 404) {
                 keep.disabled = false;
@@ -813,7 +864,9 @@ function offerKeep(token, deletion, next) {
 async function guardScheduledDeletion(token, next) {
     if (!token || !window.OpenVibeDeletion || typeof window.OpenVibeDeletion.deletionStatus !== 'function') return next();
     let deletion = null;
-    try { deletion = await window.OpenVibeDeletion.deletionStatus(token); } catch { /* offline: the sign-in still goes on */ }
+    // The read may renew the session (the cookie is set to the fresh token): that renewal is carried to the confirm.
+    const sent = renewedToken(token);
+    try { deletion = await window.OpenVibeDeletion.deletionStatus(sent, { onRenew: (fresh) => adoptRenewal(sent, fresh) }); } catch { /* offline: the sign-in still goes on */ }
     if (!deletion) return next();
     offerKeep(token, deletion, next);
 }

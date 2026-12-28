@@ -1,0 +1,204 @@
+'use strict';
+// A saved account picked on an app's sign-in (public/js/login.js selectAccount) whose token is still valid but past half
+// its lifetime: the server renews it on each request it verifies (server/auth/session.js makeRequireAuth), answering
+// with the fresh token in X-OV-Token and setting the page cookie to it. The account check, the deletion-status read and
+// "Keep my account" are such requests. The renewal is the same person's session, so it is carried to /oauth/confirm and
+// the app gets its code. A renewal answered after another account became the session, or a sign-out while the
+// keep-my-account panel is open, still sends nothing to the app.
+// Runs the page's own functions (and the real public/js/account-safety.js) with stand-ins for the network and the page.
+//   node test/login-chooser-renewal.test.js
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'login.js'), 'utf8');
+const safety = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'account-safety.js'), 'utf8');
+function block(from, fnName) {
+    const start = js.indexOf(from);
+    const fnStart = js.indexOf(`function ${fnName}(`, start);
+    assert.ok(start >= 0 && fnStart > start, `${fnName} exists`);
+    let depth = 0;
+    for (let i = js.indexOf('{', fnStart); i < js.length; i++) {
+        if (js[i] === '{') depth++;
+        else if (js[i] === '}' && --depth === 0) return js.slice(start, i + 1);
+    }
+    throw new Error(`unbalanced ${fnName}`);
+}
+const confirmSrc = block('// ── /oauth/confirm, and the purposes step', 'confirmWithPurposes');
+const chooserSrc = block('// ── Account Selection', 'continueAsAccount');
+
+// The page's Keep / Continue buttons start the sign-in without returning its promise: let it finish.
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+const SCHEDULED = { delete_after: '2027-02-01T00:00:00Z' };
+
+/**
+ * `renews(token, path)` → the fresh token the server signs for a request made with `token`, or null. A renewal sets the
+ * page cookie (Set-Cookie) and answers X-OV-Token. `before(path)` runs as the request reaches the server.
+ */
+function harness({ renews = () => null, deletion = null, before = () => {} } = {}) {
+    const calls = [];
+    const toasts = [];
+    const store = new Map();
+    const els = new Map();
+    let left = null;
+    const el = (id) => {
+        if (!els.has(id)) els.set(id, { id, disabled: false, textContent: '', onclick: null, focus() {} });
+        return els.get(id);
+    };
+    const answer = (status, body, headers = {}) => ({
+        ok: status >= 200 && status < 300, status,
+        headers: { get: (k) => (Object.prototype.hasOwnProperty.call(headers, k) ? headers[k] : null) },
+        json: async () => body,
+    });
+    const ctx = {
+        console, JSON, String, Promise, URLSearchParams, Object, Error, Array, Map, TypeError, Date,
+        API_BASE: 'https://openvibe.network',
+        location: { origin: 'https://openvibe.network', hostname: 'openvibe.network', protocol: 'https:' },
+        params: new URLSearchParams('client_id=app_1&redirect_uri=https%3A%2F%2Fapp.example%2Fcb&scope=profile&state=s1'),
+        isOAuth: true,
+        oauthConfirmInFlight: false,
+        fetch: async (url, opts = {}) => {
+            const p = String(url).replace('https://openvibe.network', '');
+            const method = opts.method || 'GET';
+            const body = opts.body ? JSON.parse(opts.body) : null;
+            const bearer = ((opts.headers && opts.headers.Authorization) || '').replace(/^Bearer /, '') || null;
+            calls.push({ method, path: p, bearer, body });
+            before(p, method);
+            if (p === '/oauth/confirm') return answer(200, { redirect: `https://app.example/cb?code=for_${body.token}&state=s1` });
+            const fresh = bearer ? renews(bearer, p, method) : null;
+            const headers = {};
+            if (fresh) { headers['X-OV-Token'] = fresh; ctx.document.cookie = `ov_token=${fresh}`; }
+            if (p === '/api/auth/me') return answer(200, { user: { id: 7, username: 'ana' } }, headers);
+            if (p === '/api/v1/account/deletion' && method === 'GET') return answer(200, { deletion }, headers);
+            if (p === '/api/v1/account/deletion' && method === 'DELETE') return answer(200, { ok: true }, headers);
+            return answer(404, {}, headers);
+        },
+        document: {
+            cookie: '', readyState: 'loading', addEventListener() {},
+            querySelector: (sel) => (sel === '.form-panel.active' ? { id: 'panel-chooser' } : null),
+            getElementById: el,
+        },
+        localStorage: { setItem: (k, v) => store.set(k, String(v)), getItem: (k) => (store.has(k) ? store.get(k) : null), removeItem: (k) => store.delete(k) },
+        setAuthCookie: (t) => { ctx.document.cookie = `ov_token=${t}`; },
+        saveAccount: (user, token) => {
+            const list = JSON.parse(store.get('openvibe_accounts') || '[]').filter((a) => a.id !== user.id);
+            const entry = { id: user.id, username: user.username, token };
+            store.set('openvibe_accounts', JSON.stringify([...list, entry]));
+            store.set('openvibe_active_account', String(user.id));
+            return entry;
+        },
+        forgetRegistered() {}, showAuthForm() {}, prefillAccount() {}, clearLocalAuthState() {}, removeAccount() {},
+        rememberChoice() {}, goBack() {}, setActivePanel() {},
+        askPurposes: async () => null, askEmailAddress: async () => null,
+        escapeHtml: (s) => s, toast: (m, kind) => toasts.push(`${kind}: ${m}`),
+        isLoginLikeRedirect: (u) => /\/login/.test(u),
+        viaFanout: (u) => u, oauthClientId: () => 'app_1',
+        setTimeout: (fn) => { fn(); left = ctx.location.href || left; },
+    };
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(safety, ctx);
+    vm.runInContext(`${confirmSrc}\n${chooserSrc}\nthis.selectAccount = selectAccount;`, ctx);
+    const saved = { id: 7, username: 'ana', token: 'tok_old' };
+    store.set('openvibe_accounts', JSON.stringify([saved]));
+    const switchTo = (id, token) => { store.set('ov_token', token); store.set('openvibe_active_account', String(id)); ctx.document.cookie = `ov_token=${token}`; };
+    const cookie = () => (String(ctx.document.cookie).match(/ov_token=([^;]*)/) || [])[1] || '';
+    const confirmTokens = () => calls.filter((c) => c.path === '/oauth/confirm').map((c) => c.body.token);
+    return { ctx, calls, toasts, store, el, saved, switchTo, cookie, confirmTokens, left: () => left, pick: () => ctx.selectAccount(saved) };
+}
+
+(async () => {
+    // The server renews the saved token on every request it verifies with it: the account check renews it, and from then
+    // on the page holds the fresh one, so the confirm goes as it and the app gets its code.
+    {
+        let n = 0;
+        const h = harness({ renews: (t) => (t === 'tok_old' ? `tok_r${++n}` : null) });
+        await h.pick();
+        assert.deepStrictEqual(h.toasts.filter((t) => t.startsWith('error')), [], `no error: ${h.toasts.join(' | ')}`);
+        assert.deepStrictEqual(h.confirmTokens(), ['tok_r1'], 'confirmed with the renewed token');
+        assert.strictEqual(h.left(), 'https://app.example/cb?code=for_tok_r1&state=s1', 'the app gets its code');
+        assert.strictEqual(h.store.get('ov_token'), 'tok_r1');
+        assert.strictEqual(h.cookie(), 'tok_r1');
+        assert.strictEqual(JSON.parse(h.store.get('openvibe_accounts'))[0].token, 'tok_r1', 'the saved account keeps the fresh token');
+    }
+
+    // The account check did not renew (the token crossed half its lifetime just after), the deletion-status read does:
+    // its Set-Cookie moves the session to the fresh token, which is carried to the confirm.
+    {
+        const h = harness({ renews: (t, p) => (t === 'tok_old' && p === '/api/v1/account/deletion' ? 'tok_fresh' : null) });
+        await h.pick();
+        const read = h.calls.find((c) => c.path === '/api/v1/account/deletion');
+        assert.strictEqual(read.bearer, 'tok_old', 'the status is read with the saved token');
+        assert.deepStrictEqual(h.toasts.filter((t) => t.startsWith('error')), [], `no error: ${h.toasts.join(' | ')}`);
+        assert.deepStrictEqual(h.confirmTokens(), ['tok_fresh'], 'the confirm carries the renewal the read made');
+        assert.strictEqual(h.left(), 'https://app.example/cb?code=for_tok_fresh&state=s1');
+        assert.strictEqual(h.store.get('ov_token'), 'tok_fresh');
+        assert.strictEqual(h.cookie(), 'tok_fresh');
+    }
+
+    // A deletion is scheduled: "Keep my account" cancels it with the current token, that call renews the session again,
+    // and the confirm goes as the newest renewal.
+    {
+        const h = harness({
+            deletion: SCHEDULED,
+            renews: (t, p, m) => (t === 'tok_old' && m === 'GET' && p === '/api/v1/account/deletion' ? 'tok_f1'
+                : t === 'tok_f1' && m === 'DELETE' ? 'tok_f2' : null),
+        });
+        await h.pick();
+        assert.deepStrictEqual(h.confirmTokens(), [], 'nothing is confirmed while the keep-my-account choice is open');
+        await h.el('keep-account-btn').onclick();
+        await settle();
+        const cancel = h.calls.find((c) => c.method === 'DELETE');
+        assert.strictEqual(cancel.bearer, 'tok_f1', 'the deletion is cancelled with the renewed token');
+        assert.deepStrictEqual(h.confirmTokens(), ['tok_f2'], 'and the confirm goes as the newest renewal');
+        assert.strictEqual(h.left(), 'https://app.example/cb?code=for_tok_f2&state=s1');
+    }
+
+    // The renewal arrives after another account became this browser's session (a switch in another tab while the
+    // status was read): it is not taken for the session, and nothing is confirmed as either account.
+    {
+        let h = null;
+        h = harness({
+            renews: (t, p) => (t === 'tok_old' && p === '/api/v1/account/deletion' ? 'tok_fresh' : null),
+            before: (p) => { if (p === '/api/v1/account/deletion') h.switchTo(10, 'tok_B'); },
+        });
+        await h.pick();
+        assert.deepStrictEqual(h.confirmTokens(), [], 'no code for the account that is no longer signed in');
+        assert.strictEqual(h.left(), null);
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+        assert.strictEqual(h.store.get('ov_token'), 'tok_B', 'the other account stays the stored session');
+    }
+
+    // A switch while the keep-my-account panel is open, after a renewal: Continue sends nothing.
+    {
+        const h = harness({ deletion: SCHEDULED, renews: (t, p) => (t === 'tok_old' && p === '/api/v1/account/deletion' ? 'tok_fresh' : null) });
+        await h.pick();
+        h.switchTo(10, 'tok_B');
+        await h.el('keep-continue').onclick({ preventDefault() {} });
+        await settle();
+        assert.deepStrictEqual(h.confirmTokens(), [], 'not confirmed once another account is the session');
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)));
+    }
+
+    // A sign-out while the keep-my-account panel is open (the cookie cleared), after a renewal: Continue sends nothing.
+    {
+        const h = harness({ deletion: SCHEDULED, renews: (t, p) => (t === 'tok_old' && p === '/api/v1/account/deletion' ? 'tok_fresh' : null) });
+        await h.pick();
+        h.ctx.document.cookie = '';
+        await h.el('keep-continue').onclick({ preventDefault() {} });
+        await settle();
+        assert.deepStrictEqual(h.confirmTokens(), [], 'a signed-out account is not signed back in');
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)));
+    }
+
+    // No renewal at all: the saved token goes to the confirm as before.
+    {
+        const h = harness();
+        await h.pick();
+        assert.deepStrictEqual(h.confirmTokens(), ['tok_old']);
+        assert.strictEqual(h.left(), 'https://app.example/cb?code=for_tok_old&state=s1');
+    }
+
+    console.log('login-chooser-renewal: a renewed saved-account session finishes the app sign-in; a switch or sign-out still stops it');
+})().catch((e) => { console.error(e); process.exit(1); });
