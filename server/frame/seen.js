@@ -61,21 +61,19 @@ function guestKey(ip, ua, now = Date.now()) {
     return crypto.createHmac('sha256', dayKey).update(`${String(ip || '')}\n${String(ua || '')}`).digest('base64url');
 }
 
-/** Drop everything older than the window, then the oldest entries while over a cap. */
+/** Drop everything older than the window, then the oldest entries while over a cap. Both maps are kept in the order
+ *  of the last sighting (each sighting deletes and re-sets its key), so the first key is always the oldest: trimming
+ *  is one delete per newcomer, never a copy and sort of the whole map. */
 function prune(now = Date.now()) {
     const cut = now - WINDOW_MS;
     for (const [k, e] of members) if (e.at < cut) members.delete(k);
     for (const [k, e] of guests) if (e.at < cut) guests.delete(k);
-    if (members.size > MAX_MEMBERS) {
-        const keep = [...members.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, MAX_MEMBERS);
-        members.clear();
-        for (const [k, e] of keep) members.set(k, e);
-    }
-    if (guests.size > MAX_GUESTS) {
-        const keep = [...guests.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, MAX_GUESTS);
-        guests.clear();
-        for (const [k, e] of keep) guests.set(k, e);
-    }
+    trim();
+}
+
+function trim() {
+    while (members.size > MAX_MEMBERS) members.delete(members.keys().next().value);
+    while (guests.size > MAX_GUESTS) guests.delete(guests.keys().next().value);
 }
 
 /** A signed-in person was seen on `site` (a Frame site id, or null when the Origin is not one of ours). */
@@ -83,9 +81,10 @@ function seenMember(subject, site = null, now = Date.now()) {
     const id = String(subject || '');
     if (!id || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) return false;
     rotate(now);
+    members.delete(id);   // re-set at the end: the map stays in the order of the last sighting
     members.set(id, { at: now, site: site ? String(site) : null });
     if (!dayMembers.has(id)) { if (dayMembers.size < MAX_DAY) dayMembers.add(id); else dayOver.members++; }
-    if (members.size > MAX_MEMBERS) prune(now);
+    trim();
     return true;
 }
 
@@ -98,13 +97,16 @@ function seenGuest(ip, ua, now = Date.now(), site = null, readAnon = null) {
     if (!entry || entry.mayLabel !== mayLabel) {
         // An opt-out or sign-in must invalidate any in-flight decoration, even if the same browser returns.
         entry = { mayLabel, anon: null, pending: false, nextLookupAt: -Infinity };
-        guests.set(k, entry);
     }
+    // The same entry object moves to the end, so the map stays in the order of the last sighting and a lookup in
+    // flight still finds its own entry.
+    guests.delete(k);
+    guests.set(k, entry);
     entry.at = now;
     entry.order = ++guestOrder;
     entry.site = site && /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(site)) ? String(site) : null;
     if (!dayGuests.has(k)) { if (dayGuests.size < MAX_DAY) dayGuests.add(k); else dayOver.guests++; }
-    if (guests.size > MAX_GUESTS) prune(now);
+    trim();
 
     if (mayLabel && !entry.pending && now >= entry.nextLookupAt) {
         entry.pending = true;
