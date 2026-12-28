@@ -65,5 +65,70 @@ vm.runInContext(read('public/js/admin/moderation.js'), ctx);
     answer = async () => { const e = new Error('Moderator access required'); e.status = 403; throw e; };
     await ctx.loadFlaggedSpeech('open');
     assert.ok(els['flagged-speech-content'].innerHTML.includes('Moderators and admins only.'));
-    console.log('admin-flagged-speech: the queue reads, links each moment, and marks flags');
+
+    // A refused summary (Live plan new 174): its own reason, no moment, kept off public pages, still decided here.
+    answer = { open: 3, flags: [
+        { id: 9, kind: 'vod', item_id: '802', reason: 'summary', start_sec: null, rule: 'floor', current: true, status: 'open', created_at: '2026-12-22 10:00:00', channel: { id: 72, username: 'sam' }, url: '/vod/802' },
+        { id: 8, kind: 'clip', item_id: '10', reason: 'summary', start_sec: null, rule: 'mass_harm', current: false, status: 'open', created_at: '2026-12-22 09:00:00', channel: null, url: '/clip/10' },
+        { id: 4, kind: 'vod', item_id: '801', start_sec: 30, rule: 'minors', status: 'open', created_at: '2026-11-15 11:00:00', channel: null, url: '/vod/801?t=30' },
+    ] };
+    await ctx.loadFlaggedSpeech('open');
+    const sum = els['flagged-speech-content'].innerHTML;
+    assert.ok(sum.includes('>Summary refused</span>') && sum.includes('Summary refused · Mass harm'), 'the summary reason in plain words, with its line when known');
+    assert.ok(!sum.includes('>floor<'), 'the generic floor rule is not shown as a word');
+    assert.ok(sum.includes('href="https://openvibe.live/vod/802"') && sum.includes('Open the recording') && sum.includes('Open the clip'), 'the recording, with no moment');
+    assert.ok(!/Recording at 0:00|Clip at 0:00/.test(sum), 'a summary row has no second');
+    assert.ok(sum.includes('Its summary is kept off public pages.'), 'says the summary is held back');
+    assert.strictEqual((sum.match(/replaced since/g) || []).length, 1, 'only the replaced recording says so');
+    assert.ok(sum.includes("markFlaggedSpeech(9,'handled')") && sum.includes("markFlaggedSpeech(8,'cleared')"), 'a summary is decided like a flag');
+    assert.ok(sum.includes('Recording at 0:30') && sum.includes('Minor, sexual'), 'a row with no reason is still speech');
+
+    // Live's queue cannot be reached: an honest unavailable state, never an empty queue or a stale count.
+    for (const [status, name, words] of [[502, 'Error', "queue could not be reached"], [503, 'Error', 'could not be reached'], [404, 'Error', 'does not have this queue yet'], [undefined, 'TypeError', 'could not be reached'], [undefined, 'SyntaxError', 'could not be reached']]) {
+        els['flagged-speech-filter'].innerHTML = 'Open (3)';
+        answer = async () => { const e = new Error('Could not reach OpenVibe.Live'); e.name = name; if (status) e.status = status; throw e; };
+        await ctx.loadFlaggedSpeech('open');
+        const out = els['flagged-speech-content'].innerHTML;
+        assert.ok(out.includes('Not available right now.') && out.includes(words), `unavailable on ${status || name}`);
+        assert.ok(out.includes('This is not an empty queue.') && !out.includes('Nothing is waiting') && !out.includes('None here'), 'never claims an empty queue');
+        assert.ok(out.includes('onclick="loadFlaggedSpeech()"') && out.includes('role="status"'), 'a way to try again');
+        assert.strictEqual(els['flagged-speech-filter'].innerHTML, '', 'no stale open count');
+    }
+    // Live answers, but with no queue in it (an empty JSON body becomes {} at the proxy): never "Nothing is waiting".
+    for (const body of [{}, { open: 0 }, { error: 'x' }, null]) {
+        els['flagged-speech-filter'].innerHTML = 'Open (3)';
+        answer = body;
+        await ctx.loadFlaggedSpeech('open');
+        const out = els['flagged-speech-content'].innerHTML;
+        assert.ok(out.includes('Not available right now.') && !out.includes('Nothing is waiting'), `no queue in ${JSON.stringify(body)} is not an empty queue`);
+        assert.strictEqual(els['flagged-speech-filter'].innerHTML, '', `no open count from ${JSON.stringify(body)}`);
+    }
+
+    // Two loads at once: only the newest writes the tab, whichever answers last.
+    const handledRow = { id: 3, kind: 'vod', item_id: '1', start_sec: 5, rule: 'minors', status: 'handled', created_at: '2026-12-01 00:00:00', channel: null, url: '/vod/1?t=5' };
+    let release;
+    let held = new Promise((r) => { release = r; });
+    answer = async (p) => (p.includes('status=open') ? (await held, { open: 0, flags: [] }) : { open: 1, flags: [handledRow] });
+    let first = ctx.loadFlaggedSpeech('open');
+    await ctx.loadFlaggedSpeech('handled');
+    release();
+    await first;
+    assert.ok(els['flagged-speech-content'].innerHTML.includes("markFlaggedSpeech(3,'open')") && !els['flagged-speech-content'].innerHTML.includes('None here.'), 'a late answer for Open does not empty the Handled tab');
+    assert.ok(els['flagged-speech-filter'].innerHTML.includes('aria-selected="true" class="active" onclick="loadFlaggedSpeech(\'handled\')"'), 'the Handled filter stays selected');
+
+    held = new Promise((r) => { release = r; });
+    let n = 0;
+    answer = async () => { if (n++ === 0) { await held; const e = new Error('Could not reach OpenVibe.Live'); e.status = 502; throw e; } return { open: 1, flags: [{ ...handledRow, status: 'open' }] }; };
+    first = ctx.loadFlaggedSpeech('open');
+    await ctx.loadFlaggedSpeech();
+    release();
+    await first;
+    assert.ok(els['flagged-speech-content'].innerHTML.includes("markFlaggedSpeech(3,'handled')") && !els['flagged-speech-content'].innerHTML.includes('Not available'), 'a late failure does not hide the queue a retry loaded');
+    assert.ok(els['flagged-speech-filter'].innerHTML.includes('Open (1)'), 'nor its open count');
+
+    answer = async () => { const e = new Error('boom'); e.status = 500; throw e; };
+    await ctx.loadFlaggedSpeech('open');
+    assert.ok(els['flagged-speech-content'].innerHTML.includes('Live did not answer: boom'), 'another error keeps its words');
+    assert.ok(read('public/css/admin.css').includes('.flag-unavailable .btn{min-height:44px}'), 'the retry is a 44 px target');
+    console.log('admin-flagged-speech: the queue reads, links each moment, shows refused summaries, marks flags, and says when Live is not available');
 })().catch((e) => { console.error(e); process.exit(1); });

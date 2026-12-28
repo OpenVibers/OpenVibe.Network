@@ -36,6 +36,7 @@
  */
 
 const roads = require('openvibe-sdk/agents/roads');
+const { plansOf } = require('../usage/credit');
 
 const PROVIDER = /^[a-z][a-z0-9_-]{0,40}$/;
 // A key's state that lets it answer (Shared's chip reads the same: none, or ok/ready/active/valid).
@@ -144,7 +145,8 @@ function codeFleetOf(machines) {
         for (const e of m.fleet.slice(0, 20)) {
             const agent = String((e && e.agent) || '');
             if (!/^[a-z][a-z0-9-]{1,40}$/.test(agent)) continue;
-            const pcts = (Array.isArray(e.windows) ? e.windows : []).slice(0, 10).map(pctOf).filter((p) => p != null);
+            // A credit among the windows (a Link from before Codes #802) is no plan window: it never makes a plan full.
+            const pcts = plansOf((Array.isArray(e.windows) ? e.windows : []).slice(0, 10)).map(pctOf).filter((p) => p != null);
             const most = pcts.length ? Math.max(...pcts) : 0;
             out.push({
                 machine: m.id == null ? null : clip(m.id, 80), machine_name: clip(m.name || m.id, 60) || null, harness: agent,
@@ -168,7 +170,8 @@ function harnessesOf(machines) {
             const where = clip(m.name || m.id, 60);
             if (where && !h.machines.includes(where)) h.machines.push(where);
             if (e.signed_in === true) h.signed_in = true;
-            for (const w of (Array.isArray(e.windows) ? e.windows : []).slice(0, 10)) {
+            // A credit among the windows is never shown as a plan window, nor its expiry as a reset (server/usage/credit.js).
+            for (const w of plansOf((Array.isArray(e.windows) ? e.windows : []).slice(0, 10))) {
                 if (!w || typeof w !== 'object') continue;
                 const name = clip(w.name || w.label || 'window', 40);
                 const used = Number(w.used ?? w.used_percent), limit = Number(w.limit ?? w.total);

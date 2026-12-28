@@ -77,10 +77,7 @@ function createLabelPrefs({ db }) {
 
     /** Replace the person's choices; every other key in site_prefs (pinned and recent sites) stays. */
     async function save(userId, prefs) {
-        const current = await read(userId);
-        const next = { ...current, [KEY]: { ...prefs } };
-        await db.prepare(`INSERT INTO user_preferences (user_id, site_prefs, updated_at) VALUES (?, ?, ov_now())
-            ON CONFLICT(user_id) DO UPDATE SET site_prefs = excluded.site_prefs, updated_at = ov_now()`).run(userId, JSON.stringify(next));
+        await require('../preferences/site-prefs').setKeys(db, userId, { [KEY]: { ...prefs } });
         return { prefs: { ...prefs } };
     }
 

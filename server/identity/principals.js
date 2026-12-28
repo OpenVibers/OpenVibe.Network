@@ -73,6 +73,10 @@ const DEFAULT_GRANTS = [
     ['quest', 'design.glyph.draft', 'openvibe.design', []],
     // They subscribe to network.account.export_requested and network.account.deleted at boot (ADR-033).
     ...['actor', 'food', 'help', 'work', 'rent', 'media-hub', 'today'].map((svc) => [svc, 'events.subscription.manage', 'openvibe.events', []]),
+    // Help sends ticket alerts and reads the staff directory for the queue and its reminder worker.
+    ['help', 'network.notifications.push', SELF_AUDIENCE, ['help']],
+    ['help', 'network.staff.read', SELF_AUDIENCE, []],
+    ['help', 'ai.run.create', 'openvibe.ai', ['ai.complete']],
     // Their pages go into OpenVibe.Search: <svc>.index_document.* through each one's outbox (openvibe-publishing/search-feed,
     // contracts 0.128.0). Inventory publishes already (below).
     ...['work', 'rent', 'help', 'quest'].map((svc) => [svc, 'events.event.publish', 'openvibe.events', []]),
@@ -126,7 +130,8 @@ const DEFAULT_GRANTS = [
     ['chat', 'network.modules.read', SELF_AUDIENCE, CHAT_NAMESPACES],
     ['chat', 'network.modules.write', SELF_AUDIENCE, CHAT_NAMESPACES],
     // Presence (plan 2026-10-22 track X item 9): Chat draws the dot in its DMs and member lists. The API enforces
-    // the follows-or-DM rule for the person it is asked about; Chat never sees a stranger's row.
+    // the rule for the person it is asked about (only people the seen person follows or is friends with);
+    // Chat never sees a stranger's row.
     ['chat', 'network.presence.read', SELF_AUDIENCE, []],
     // Chat's chat-app bots (plan A4) resolve a Telegram/Discord/Slack account to its linked OpenVibe
     // subject, and register/confirm/unlink the one-time links. Only svc:chat may reach those routes;
@@ -501,6 +506,8 @@ const DEFAULT_GRANTS = [
     // (server/domain/notify.js, approvals.js, notices.js, spare.js): it resolves the usr_ subject, then pushes as app
     // 'codes'. Never granted until 11-28, so every one was refused (invalid_scope, Codes' journal 11-21).
     ['codes', 'identity.subject.resolve', SELF_AUDIENCE, []],
+    // The Workbench's notes (staff only, 12-26): Codes asks who is staff now, because the Companion's token carries no role.
+    ['codes', 'network.staff.read', SELF_AUDIENCE, []],
     ['codes', 'network.notifications.push', SELF_AUDIENCE, ['codes']],
     ['actor', 'identity.subject.resolve', SELF_AUDIENCE, []],
     ['actor', 'network.notifications.push', SELF_AUDIENCE, ['actor']],
@@ -576,6 +583,8 @@ const DEFAULT_GRANTS = [
     // OpenVibe.Zone (contracts 0.173.0, ADR-031 amendment): Services lists its zones and deletes one for a project admin.
     ['services', 'zone.resource.read', 'openvibe.zone', []],
     ['services', 'zone.resource.control', 'openvibe.zone', []],
+    // OpenVibe.AI (contracts 0.499.0, plan item 212): Services lists the batches AI keeps (ai.batch, metadata only).
+    ['services', 'ai.resource.read', 'openvibe.ai', []],
     // Person-owned resources (contracts 0.176.0, ADR-048 amendment 2026-10-15): Services acts on a person's own robot,
     // room, restream definition or paste for them; each authority checks the owner it holds.
     ['services', 'bot.resource.control', 'openvibe.bot', []],
@@ -854,6 +863,15 @@ const DEFAULT_GRANTS = [
     // both also follow network.block.changed through their own Events subscriptions.
     ['chat', 'network.blocks.read', SELF_AUDIENCE, []],
     ['community', 'network.blocks.read', SELF_AUDIENCE, []],
+    // "Use my public posts for AI training" (Contracts 0.494.0, POST /internal/ai-training/check): the sites that show
+    // people's public pages ask what the switch says and send the no-training signals. Read only, and it only narrows:
+    // the answer never opens anything. New rows, no namespaces: no RESTORED_GRANTS or CHANGED_DEFAULT_NAMESPACES entry.
+    ['blog', 'network.ai_training.read', SELF_AUDIENCE, []],
+    ['chat', 'network.ai_training.read', SELF_AUDIENCE, []],
+    ['community', 'network.ai_training.read', SELF_AUDIENCE, []],
+    ['live', 'network.ai_training.read', SELF_AUDIENCE, []],
+    ['media', 'network.ai_training.read', SELF_AUDIENCE, []],
+    ['media-hub', 'network.ai_training.read', SELF_AUDIENCE, []],   // OpenVibe.Pics and OpenVibe.Video
     // Friends across every site (plan §AB.51, Contracts 0.431.0): Chat reads a person's mutual friends from
     // Network's GET /internal/friends (network.friends.read) to offer them in its contacts and to start a DM.
     // The row is new (never granted and never revoked before), so it needs no RESTORED_GRANTS entry, and it

@@ -5,6 +5,9 @@
 const contracts = require('openvibe-contracts');
 const DAY = 86_400_000;
 const NAME_RE = /^[A-Za-z0-9_]{3,24}$/;
+// A signed-in account must not take a display name that looks like a guest label (Guest-7Q4KM), in any case and
+// with the network username's underscore standing in for the dash.
+const GUEST_LABEL_LIKE = /^guest[-_][a-z0-9]{5}$/;
 const LEVELS = new Set(['STANDARD', 'EXTENDED_RESERVATION', 'INDEFINITE_RESERVATION', 'SYSTEM_RESERVED', 'MODERATION_RESTRICTED']);
 const administrative = new Set(['SYSTEM_RESERVED', 'MODERATION_RESTRICTED']);
 const special = [
@@ -89,6 +92,7 @@ function validation(value, p = policy()) {
     const key = canonical(value, p);
     if (!key) return 'Use ' + p.min_length + '–' + p.max_length + ' letters, numbers or underscores.';
     if (key.startsWith('anon')) return 'Usernames cannot start with "anon".';
+    if (GUEST_LABEL_LIKE.test(key)) return 'Usernames cannot look like a guest label.';
     const risk = skeleton(key);
     if (p.system.has(risk) || p.restricted.has(risk) || risk.startsWith('openvibe')) return 'That username is unavailable.';
     return null;

@@ -3,6 +3,7 @@ const express = require('express');
 const { SUBJECT_RE, publicSubject, profileUrl, avatarUrl } = require('./links');
 const levels = require('../levels/store');
 const follows = require('../identity/follows');
+const aiTraining = require('../identity/ai-training');
 const { staff } = require('openvibe-contracts');
 const { SITES } = require('../frame/sites');
 const TTL_MS = 30_000;
@@ -178,7 +179,12 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
             readUser(found.user),
             typeof identify === 'function' ? Promise.resolve().then(() => identify(req)).catch(() => null) : null,
         ]);
-        return res.json({ ...value, actions: await actionsFor(viewer, value) });
+        const actions = await actionsFor(viewer, value);
+        // "Use my public posts for AI training" off: the card says no training, as /@name does. Read per request, after
+        // the build and outside its 30 s cache, so a switch turned off while the card was built still counts; a read that
+        // fails counts as off (server/identity/ai-training.js).
+        if (await aiTraining.offFor(db, found.user.id)) aiTraining.noTrainingHeaders(res);
+        return res.json({ ...value, actions });
     });
     function settings(requireAuth) {
         const router = express.Router();
