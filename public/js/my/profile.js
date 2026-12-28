@@ -278,6 +278,9 @@ function renderProfile(user) {
     const pub = document.getElementById('pf-public');
     pub.checked = user.profile_public === undefined || Number(user.profile_public) !== 0;
     pub.disabled = !!user.is_anon;
+    // The footer's "who is online" list names you only when this is on (off unless you turned it on).
+    const listed = document.getElementById('pf-online-listed');
+    if (listed) { listed.checked = Number(user.online_listed) === 1; listed.disabled = !!user.is_anon; }
     renderUsernameLinks(user);
     const pageBio = document.getElementById('public-page-bio');
     if (pageBio) {
@@ -318,6 +321,30 @@ function renderAccountId(user) {
 (function () {
     const save = document.getElementById('avatar-save'), clear = document.getElementById('avatar-clear'), src = document.getElementById('avatar-source'), msg = document.getElementById('avatar-msg'), prev = document.getElementById('avatar-preview');
     if (!save) return;
+    const share = document.getElementById('avatar-share-pics');
+    if (share) {
+        apiFetch('/api/profile/avatar/sharing').then((data) => { share.checked = data.share; share.disabled = false; })
+            .catch(() => { msg.textContent = 'Picture sharing could not be loaded. Refresh to change it.'; });
+        share.addEventListener('change', async () => {
+            const chosen = share.checked;
+            share.disabled = true;
+            try {
+                await apiFetch('/api/profile/avatar/sharing', { method: 'PUT', body: JSON.stringify({ share: chosen }) });
+                msg.textContent = chosen ? 'New public profile pictures will also appear on OpenVibe.Pics.' : 'Sharing is off. The current shared picture has left both public pages.';
+            } catch {
+                try {
+                    const confirmed = await apiFetch('/api/profile/avatar/sharing');
+                    share.checked = confirmed.share;
+                    msg.textContent = confirmed.share === chosen ? 'Sharing setting saved.' : 'Sharing could not be saved. Try again.';
+                } catch {
+                    share.indeterminate = true;
+                    msg.textContent = 'Could not confirm the sharing setting. Refresh before changing it again.';
+                    return;
+                }
+            }
+            share.disabled = false;
+        });
+    }
     const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) { prev.src = avatarSrc(currentUser, 96); prev.onerror = () => { prev.src = avatarPlaceholder(currentUser, 96); }; } };
     const refreshSavedAccountPhoto = (url) => {
         try {
@@ -473,12 +500,18 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
     e.preventDefault();
     try {
         if (isAnonSession()) return;
+        // The form shows the header's account (myPageAccount, set by loadUser): the save names it, and the server
+        // refuses it if another tab has switched this browser to someone else since.
+        if (!myPageAccount) return alert('Your account is still loading. Try again in a moment.');
         // Bio and privacy edits never write an identity, even when an older tab saves last.
         const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({
+            expect_user_id: myPageAccount.userId,
             bio: document.getElementById('pf-bio').value,
             email: document.getElementById('pf-email').value || undefined,
             profile_color: document.getElementById('pf-color').value,
             profile_public: document.getElementById('pf-public').checked,
+            // undefined (a page from before the switch) leaves the choice as it is.
+            online_listed: document.getElementById('pf-online-listed')?.checked,
         })});
         mergeProfileResponse(data.user);
         renderHeader(currentUser);

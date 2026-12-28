@@ -174,8 +174,7 @@ async function rotate(db, actor, projectId, keyId, { ctx, config }) {
     requireEnabled(config);   // after access: a stranger gets the project's 404, never a hint the feature exists
     const row = await loadKey(db, project.id, keyId);
     if (row.status !== 'active') fail(409, 'api_key.revoked', 'key is revoked');
-    const app = await db.prepare('SELECT * FROM dev_apps WHERE id = ?').get(row.app_id);
-    await store.access(db, actor, projectId, { need: app && app.environment === 'production' ? 'admin' : 'developer', staffOk: false, allowArchived: true });
+    await requireKeyRole(db, actor, projectId, row);
     const secret = newKeySecret();
     await db.tx(async () => {
         await db.prepare('UPDATE dev_api_keys SET key_hash = ?, hint = ?, rotated_at = ? WHERE id = ?').run(secret.hash, secret.hint, nowIso(), row.id);
@@ -185,11 +184,22 @@ async function rotate(db, actor, projectId, keyId, { ctx, config }) {
     return { ...keyView(await db.prepare('SELECT * FROM dev_api_keys WHERE id = ?').get(row.id)), api_key: secret.secret, shown_once: true };
 }
 
-/** Revoke: the key stops authenticating at once. */
+/**
+ * The role a key's app needs to rotate or revoke it: admin+ for a production app, developer+ for a
+ * sandbox app. A live key, or a key whose app cannot be read, needs admin+ too.
+ */
+async function requireKeyRole(db, actor, projectId, row) {
+    const app = await db.prepare('SELECT environment FROM dev_apps WHERE id = ?').get(row.app_id);
+    const live = row.environment === 'live' || !app || app.environment === 'production';
+    await store.access(db, actor, projectId, { need: live ? 'admin' : 'developer', staffOk: false, allowArchived: true });
+}
+
+/** Revoke: the key stops authenticating at once. The key's app's role, or staff. */
 async function revoke(db, actor, projectId, keyId, { ctx, config }) {
     const { project } = await store.access(db, actor, projectId, { need: 'viewer', staffOk: true, allowArchived: true });
     requireEnabled(config);   // after access: a stranger gets the project's 404, never a hint the feature exists
     const row = await loadKey(db, project.id, keyId);
+    if (!actor.staff) await requireKeyRole(db, actor, projectId, row);
     if (row.status !== 'revoked') {
         await db.tx(async () => {
             await db.prepare('UPDATE dev_api_keys SET status = ?, revoked_at = ?, revoked_by = ? WHERE id = ?').run('revoked', nowIso(), actor.label, row.id);

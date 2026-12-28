@@ -11,9 +11,8 @@ const jwt = require('jsonwebtoken');
 const { cleanVariables } = require('./validate');
 const router = express.Router();
 
-// Community themes are reviewed before anyone else sees them (roadmap WS-E task 2): a submission is
-// pending and private to its author until an admin approves it (GET/POST /api/admin/themes, reviewRouter
-// below). Built-in themes and anything that existed before the review columns count as approved.
+// Community themes pass the deterministic variable validator before public listing. Old pending
+// submissions receive the same automatic decision; staff can still moderate a published theme.
 const EXPORT_FORMAT = 'openvibe-theme@1';
 const MAX_PENDING = 5;
 let reviewReady = false;
@@ -65,6 +64,7 @@ async function requireAuth(req, res, next) {
 router.get('/', async (req, res) => {
     const db = await getDb(req);
     ensureReview(db);
+    await checkPendingThemes(db);
     const { mode, search, sort, limit } = req.query;
 
     let sql = "SELECT id, name, slug, description, mode, variables, preview_colors, is_builtin, downloads, rating_sum, rating_count, tags FROM themes WHERE is_public = 1 AND review_status = 'approved'";
@@ -525,13 +525,13 @@ async function submitTheme(db, userId, body) {
     if (!v.ok) return [422, { error: 'Theme rejected', code: 'theme.invalid_variables', errors: v.errors }];
     const cleanTags = Array.isArray(tags) ? tags.filter((t) => typeof t === 'string' && /^[a-z0-9-]{1,24}$/.test(t)).slice(0, 8) : [];
     if (await db.prepare('SELECT id FROM themes WHERE slug = ?').get(slug)) return [409, { error: 'A theme with that slug already exists' }];
-    const pending = (await db.prepare("SELECT COUNT(*) AS n FROM themes WHERE author_id = ? AND review_status = 'pending'").get(userId)).n;
-    if (pending >= MAX_PENDING) return [429, { error: `You have ${pending} themes waiting for review; wait for those first`, code: 'theme.too_many_pending' }];
+    const pending = (await db.prepare("SELECT COUNT(*) AS n FROM themes WHERE author_id = ? AND created_at::timestamptz >= NOW() - interval '1 day'").get(userId)).n;
+    if (pending >= MAX_PENDING) return [429, { error: `You have ${pending} themes submitted today; try tomorrow`, code: 'theme.too_many_pending' }];
     const id = `community-${slug}`;
-    await db.prepare(`INSERT INTO themes (id, name, slug, author_id, description, mode, variables, is_builtin, is_public, tags, review_status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'pending')`)
+    await db.prepare(`INSERT INTO themes (id, name, slug, author_id, description, mode, variables, is_builtin, is_public, tags, review_status, reviewed_at, review_note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, 'approved', ov_now(), 'Checked automatically: allowed theme values')`)
         .run(id, name.trim(), slug, userId, String(description || '').slice(0, 300), mode || 'dark', JSON.stringify(v.variables), JSON.stringify(cleanTags));
-    return [201, { theme: parseTheme(await db.prepare('SELECT * FROM themes WHERE id = ?').get(id)), review: 'pending', note: 'Submitted themes are reviewed before anyone else sees them. You can use yours right away.' }];
+    return [201, { theme: parseTheme(await db.prepare('SELECT * FROM themes WHERE id = ?').get(id)), review: 'approved', note: 'Checked automatically and available in community themes.' }];
 }
 
 router.post('/', requireAuth, async (req, res) => {
@@ -558,8 +558,21 @@ const REVIEW_STATUSES = ['pending', 'approved', 'rejected'];
  * cursor of the next page: { themes, total, next }. `after` is the id of the last theme of the page before; an
  * unknown cursor starts from the oldest. A list longer than a page is never cut silently.
  */
+async function checkPendingThemes(db) {
+    const rows = await db.prepare("SELECT id, variables, mode, name, slug FROM themes WHERE review_status = 'pending' AND is_builtin = 0").all();
+    for (const row of rows) {
+        let values; try { values = JSON.parse(row.variables); } catch { values = null; }
+        const valid = values && cleanVariables(values).ok && ['dark', 'light'].includes(row.mode)
+            && typeof row.name === 'string' && row.name.trim().length >= 2 && row.name.length <= 60 && /^[a-z0-9-]{2,48}$/.test(row.slug);
+        await db.prepare(`UPDATE themes SET review_status = ?, is_public = ?, reviewed_by = NULL,
+            reviewed_at = ov_now(), review_note = ?, updated_at = ov_now() WHERE id = ? AND review_status = 'pending'`)
+            .run(valid ? 'approved' : 'rejected', valid ? 1 : 0, valid ? 'Checked automatically: allowed theme values' : 'Automatic check failed: invalid theme values or metadata. Submit a corrected theme.', row.id);
+    }
+}
+
 async function listForReview(db, status = 'pending', { after = null, limit = REVIEW_PAGE } = {}) {
     ensureReview(db);
+    await checkPendingThemes(db);
     const st = REVIEW_STATUSES.includes(status) ? status : 'pending';
     const size = Math.max(1, Math.min(REVIEW_PAGE, Number(limit) || REVIEW_PAGE));
     const from = after ? await db.prepare('SELECT id, COALESCE(created_at, \'\') AS at FROM themes WHERE id = ? AND is_builtin = 0').get(String(after)) : null;
@@ -622,3 +635,5 @@ module.exports.reviewRouter = reviewRouter;
 module.exports.submitTheme = submitTheme;
 module.exports.listForReview = listForReview;
 module.exports.reviewTheme = reviewTheme;
+
+module.exports.checkPendingThemes = checkPendingThemes;

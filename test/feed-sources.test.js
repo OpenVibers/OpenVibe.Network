@@ -94,8 +94,8 @@ function fakeFetch(routes) {
     src = make({
         '/api/streams': { streams: [{ id: 9, username: 'alex', display_name: 'Alex', creator_subject_id: A, title: 'a stream', started_at: '2026-11-12 08:55:00' }] },
         '/api/content/feed': { sources: { vods: 'ok', clips: 'ok' }, items: [
-            { kind: 'vod', id: 'r1', creator_subject_id: A, href: 'https://openvibe.video/watch?v=r1', title: 'A stream', created_at: '2026-11-12 07:00:00', channel: { username: 'alex', display_name: 'Alex' }, duration_seconds: 3600, preview_url: 'https://openvibe.media/p/vod-r1-preview.mp4' },
-            { kind: 'clip', id: 'c1', href: 'https://openvibe.live/clip/c1', title: 'A clip', created_at: '2026-11-12 08:00:00', channel: { username: 'alex' } },
+            { kind: 'vod', id: 'r1', creator_subject_id: A, href: 'https://openvibe.video/watch?v=r1', title: 'A stream', created_at: '2026-11-12 07:00:00', channel: { username: 'alex', display_name: 'Alex' }, duration_seconds: 3600, preview_url: 'https://openvibe.media/p/vod-r1-preview.mp4', views: 12 },
+            { kind: 'clip', id: 'c1', href: 'https://openvibe.live/clip/c1', title: 'A clip', created_at: '2026-11-12 08:00:00', channel: { username: 'alex' }, views: 3 },
         ], next: null },
         '/api/rundown/streams': { streams: [{ stream_id: 3005, user: { username: 'alex', display_name: 'Alex' }, title: 'An episode', started_at: '2026-11-11 20:00:00', live: false, episode: { title: 'The case for a feed', logline: 'A logline', audience: 'public', aired_at: '2026-11-11 21:00:00' }, thumbnail_url: 'https://openvibe.media/t/e.jpg' }], next: null },
     });
@@ -105,6 +105,8 @@ function fakeFetch(routes) {
     assert.ok((await rows()).some((r) => r.kind === 'clip'));
     assert.strictEqual((await rows()).find(r => r.source_id === 'c1').actor_subject, null, 'a clip name alone does not identify its owner');
     assert.strictEqual((await rows()).find(r => r.source_id === 'r1').actor_subject, A, 'stable creator attribution');
+    assert.strictEqual((await rows()).find(r => r.source_id === 'r1').counts.views, 12, 'recording views from Live reach the feed row');
+    assert.strictEqual((await rows()).find(r => r.source_id === 'c1').counts.views, 3, 'clip views from Live reach the feed row');
     // The preview the feed plays in view (register #691): a recording's from Media; none where Live sent none.
     assert.strictEqual((await rows()).find((r) => r.source_type === 'recording' && r.source_id === 'r1').preview_url, 'https://openvibe.media/p/vod-r1-preview.mp4');
     assert.strictEqual((await rows()).find((r) => r.source_type === 'clip' && r.source_id === 'c1').preview_url, null);
@@ -216,6 +218,16 @@ function fakeFetch(routes) {
     '/api/v1/stats': { totals: { pageviews: 363633, change_pct: 44, sites_open: 56, accounts: 506 }, pageviews_daily: [{ day: DAY, n: 2031 }], accounts: { daily: [{ day: DAY, n: 9 }] }, live: { live_now: 2 } } },
         { snapshot: () => ({ members: new Map([[A, { at: NOW, site: 'live' }]]), guests: 3 }), today: () => ({ day: DAY, members: 40, guests: 1200 }) });
     assert.strictEqual(await src.samplePeak(), 1);
+    // A restart empties the memory; the stored anons and heartbeats still say how many people came today.
+    const NEXT = NOW + 86400000; const nextDay = new Date(NEXT).toISOString().slice(0, 10); const beatAt = new Date(NEXT).toISOString();
+    await db.prepare("INSERT INTO frame_visitors (day, host, v) VALUES (?, '*guests', 'a'), (?, '*guests', 'b'), (?, '*guests', 'c')").run(nextDay, nextDay, nextDay);
+    const TODAY_PERSON = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V8Z';
+    await db.prepare("INSERT INTO users (username, password_hash, subject_id) VALUES ('todayperson', 'x', ?)").run(TODAY_PERSON);
+    await db.prepare('INSERT INTO person_presence (subject_id, last_heartbeat_at, updated_at) VALUES (?, ?, ?)').run(TODAY_PERSON, beatAt, beatAt);
+    await createFeedSources({ db, now: () => NEXT, log: { warn() {} }, presence: { snapshot: () => ({ members: new Map(), guests: 1 }), today: () => ({ day: nextDay, members: 0, guests: 1 }) } }).samplePeak();
+    assert.deepStrictEqual({ ...(await db.prepare('SELECT members_day, guests_day FROM feed_peaks WHERE day = ?').get(nextDay)) }, { members_day: 1, guests_day: 3 });
+    await db.prepare('DELETE FROM feed_peaks WHERE day = ?').run(nextDay);
+    await db.prepare('DELETE FROM users WHERE subject_id = ?').run(TODAY_PERSON);
     assert.ok(await src.reportCard() >= 1);
     const report = (await rows()).find((r) => r.kind === 'report');
     assert.match(report.title, /people online|page views/);
