@@ -555,12 +555,15 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         res.json({ roles: catalogue() });
     }));
 
-    // The person's machines: Bot's list, as the hub shows them.
+    // The person's machines: Bot's list, as the hub shows them. An answer from Bot without a list is a list not read,
+    // never "no machines": a 503, so My machines on /my stays hidden instead of saying "0 paired" and offering to pair.
+    // Only Bot's own `machines: []` is none.
     hub.get('/', read, async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
         const subject = await subjectOf(req);
         const out = await bot.list(subject);
-        const machines = (out && Array.isArray(out.machines) ? out.machines : []).map(machineOf);
+        if (!out || !Array.isArray(out.machines)) throw new MachineError(503, 'registry.bot_unavailable', 'Bot did not send the machine list');
+        const machines = out.machines.map(machineOf);
         res.json({ machines });
     }));
 

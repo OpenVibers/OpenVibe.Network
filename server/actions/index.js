@@ -73,6 +73,10 @@ function confirmationItem(c, agent) {
 
 function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...a) => fetch(...a), now = () => Date.now(), timeoutMs = ACTIONS_TIMEOUT_MS, log = console, confirmationsImpl = confirmations } = {}) {
     const cache = new Map();
+    // Each act drops the person's kept answer. A read that was already asking when something was acted on may hold
+    // the list as it was before: it is answered, never kept (dropped counts acts, so the read can tell).
+    let dropped = 0;
+    const drop = (subject) => { cache.delete(subject); dropped++; };
     let warned = 0;
 
     async function remote(service, subject) {
@@ -108,6 +112,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
     async function forPerson(actor) {
         const hit = cache.get(actor.subject);
         if (hit && now() - hit.at < CACHE_MS) return hit.doc;
+        const asked = dropped;
         const results = await Promise.all([local(actor), ...REMOTE.map((s) => remote(s, actor.subject))]);
         const sources = {};
         let buckets = Object.fromEntries(BUCKETS.map((b) => [b, []]));
@@ -132,7 +137,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
             buckets, counts: Object.fromEntries(BUCKETS.map((b) => [b, buckets[b].length])), sources,
             partial: Object.values(sources).some((s) => s === 'timeout' || s === 'unavailable'), generated_at: new Date(now()).toISOString(),
         };
-        cache.set(actor.subject, { at: now(), doc });
+        if (asked === dropped) cache.set(actor.subject, { at: now(), doc });
         if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
         return doc;
     }
@@ -143,7 +148,11 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         if (action !== 'approve' && action !== 'decline' && action !== 'cancel' && action !== 'retry') throw Object.assign(new Error('this item cannot do that here: open it instead'), { status: 422, code: 'actions.unsupported' });
         if (action === 'cancel') return await cancel(actor, service, id, ctx);
         if (action === 'retry') return await retryOnce(actor, service, id);
-        cache.delete(actor.subject);
+        drop(actor.subject);
+        try { return await decide(actor, service, id, action, ctx); } finally { drop(actor.subject); }
+    }
+
+    async function decide(actor, service, id, action, ctx) {
         if (service === 'network') {
             const out = await confirmationsImpl.decide(db, actor, id, action === 'approve' ? 'approve' : 'deny', {}, { ctx });
             return { ...confirmationItem(out.confirmation, null), bucket: 'done', actions: ['open'], updated_at: new Date(now()).toISOString() };
@@ -172,10 +181,16 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         if (!c) throw Object.assign(new Error('this item cannot do that here: open it instead'), { status: 422, code: 'actions.unsupported' });
         const token = urls[service] ? selfToken('openvibe.' + service, [c.cap]) : null;
         if (!token) throw Object.assign(new Error(c.name + ' is not connected'), { status: 503, code: 'actions.not_connected' });
-        const res = await fetchImpl(String(urls[service]).replace(/\/+$/, '') + c.path(id), {
-            method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json', authorization: 'Bearer ' + token, 'x-ov-subject': actor.subject },
-            body: JSON.stringify({}), signal: AbortSignal.timeout(timeoutMs * 2),
-        });
+        let res;
+        try {
+            res = await fetchImpl(String(urls[service]).replace(/\/+$/, '') + c.path(id), {
+                method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json', authorization: 'Bearer ' + token, 'x-ov-subject': actor.subject },
+                body: JSON.stringify({}), signal: AbortSignal.timeout(timeoutMs * 2),
+            });
+        } finally {
+            // Once asked, the task may have stopped (an answer too late to read included): the kept list is not read again.
+            drop(actor.subject);
+        }
         const body = await res.json().catch(() => ({}));
         if (res.status === 404) throw Object.assign(new Error('no such ' + c.what), { status: 404, code: 'actions.not_found' });
         if (!res.ok && res.status !== 202) throw Object.assign(new Error((body && (body.detail || body.title)) || (c.name + ' answered ' + res.status)), { status: 502, code: 'actions.upstream' });
@@ -193,7 +208,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         await db.prepare(`INSERT INTO action_failure_dismissals (subject, cleared_through) VALUES (?, ?)
             ON CONFLICT (subject) DO UPDATE SET cleared_through = GREATEST(action_failure_dismissals.cleared_through, excluded.cleared_through)`)
             .run(actor.subject, now());
-        cache.delete(actor.subject);
+        drop(actor.subject);
         return await forPerson(actor);
     }
 
@@ -236,7 +251,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw Object.assign(new Error(body.detail || 'This run could not restart.'), { status: res.status, code: body.code || 'actions.retry_failed' });
-        cache.delete(actor.subject);
+        drop(actor.subject);
         return body;
     }
 
@@ -272,7 +287,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         });
         const result = await res.json().catch(() => ({}));
         if (!res.ok) throw Object.assign(new Error(result.detail || 'This skill could not start.'), { status: res.status, code: result.code || 'actions.skill_failed' });
-        cache.delete(actor.subject);
+        drop(actor.subject);
         return result;
     }
 
