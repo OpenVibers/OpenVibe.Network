@@ -8,7 +8,7 @@
   "domain": "openvibe.network (with auth., api., admin., my. and themes.openvibe.network in its manifest)",
   "contracts": "openvibe-contracts v0.517.0",
   "sdk": "openvibe-sdk v0.262.0",
-  "shared": "openvibe-shared v4.561.0",
+  "shared": "openvibe-shared v4.562.0",
   "capabilities": [
     "identity.subject.resolve",
     "mods.grant.manage",
