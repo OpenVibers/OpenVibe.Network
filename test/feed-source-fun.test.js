@@ -7,15 +7,18 @@
 // reader and database read it. Quests and plans are synthetic, written with Fun's own store and sharing; only their
 // publication times are set by hand, so the page edge falls where the test says.
 //
-// Network has no other Fun reader (no Events topic, no hand-written API reader): site-feeds is the only path, and it
-// sends no X-Feed-Ack, so Fun keeps its receipt-on-send path for it.
+// Network has no other Fun reader (no Events topic, no hand-written API reader): site-feeds is the only path. It asks
+// with X-Feed-Ack: 1 (#1633), so Fun holds what it serves Network as pending under the response's ack token, and
+// promotes it to receipts only when Network POSTs /api/v1/feed/public/ack after the response has committed. Fun's own
+// ack handler is mounted too, and every read checks that the receipts Fun keeps are the ones Network acknowledged.
 //
 // Checked: both reader orders (a reader at limit=100 before Network's first read, and after it), the page edge cut
 // through plans of one time, newer rows pushing older ones past the edge, a withdrawal below and inside the page, a
 // plan switched to "Anyone with the link", decided while away and shown again at its original time with its current
 // fields, a status change inside the page, two reads at once, an unchanged 304, an outage (503) that keeps the
-// validator, a change during the outage, a failed write rolled back then retried without the validator (with a row
-// hidden while the retry waited), the last item, the empty list, and another site's rows left alone.
+// validator, a change during the outage, a failed write rolled back (never acknowledged, so Fun keeps no receipt for
+// it) then retried without the validator (with a row hidden while the retry waited), the last item, the empty list,
+// and another site's rows left alone. The pin covers the whole fixture tree, so no unpinned file can sit beside it.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -30,6 +33,21 @@ const { SITES } = require('../server/frame/sites');
 const FUN = path.join(__dirname, 'fixtures', 'fun-feed');
 const PIN = JSON.parse(fs.readFileSync(path.join(FUN, 'PIN.json'), 'utf8'));
 const blobSha = (buf) => crypto.createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
+// Every file under the fixture but PIN.json, as a path relative to it with forward slashes.
+const tree = (root, dir = '') => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) => {
+    const rel = dir ? `${dir}/${e.name}` : e.name;
+    return e.isDirectory() ? tree(root, rel) : [rel];
+}).filter((f) => f !== 'PIN.json').sort();
+// What in a fixture tree does not match the pin: a file the pin does not name, a pinned file missing or changed.
+const unpinned = (root, pin) => {
+    const have = tree(root);
+    const out = have.filter((f) => !Object.hasOwn(pin.files, f)).map((f) => `${f} is not pinned`);
+    for (const [file, sha] of Object.entries(pin.files)) {
+        if (!have.includes(file)) out.push(`${file} is missing`);
+        else if (blobSha(fs.readFileSync(path.join(root, file))) !== sha) out.push(`${file} is not Fun's file at ${pin.commit.slice(0, 8)}`);
+    }
+    return out.sort();
+};
 const funDb = require(path.join(FUN, 'server', 'db.js'));
 const funStores = require(path.join(FUN, 'server', 'store.js'));
 const { createSharing } = require(path.join(FUN, 'server', 'sharing.js'));
@@ -48,13 +66,21 @@ const isQuest = (n) => n % 4 === 3;
 const atOf = (n) => new Date(BASE + (n >= 8 && n <= 10 ? 10 : n) * 60_000).toISOString();
 
 (async () => {
-    // The fixture is Fun's code at the pinned commit, unchanged: every file's git blob sha is the one Fun's tree has.
+    // The fixture is Fun's code at the pinned commit, unchanged: every file's git blob sha is the one Fun's tree has,
+    // and the fixture holds no file the pin does not name (in server/ as much as in migrations/), so nothing unpinned
+    // can be required beside Fun's own files.
     assert.match(PIN.commit, /^[0-9a-f]{40}$/);
     assert.strictEqual(PIN.repo, 'OpenVibers/OpenVibe.Fun');
-    for (const [file, sha] of Object.entries(PIN.files)) {
-        assert.strictEqual(blobSha(fs.readFileSync(path.join(FUN, file))), sha, `${file} is Fun's file at ${PIN.commit.slice(0, 8)}`);
-    }
-    assert.deepStrictEqual(fs.readdirSync(path.join(FUN, 'migrations')).sort(), Object.keys(PIN.files).filter((f) => f.startsWith('migrations/')).map((f) => f.slice(11)).sort());
+    assert.deepStrictEqual(unpinned(FUN, PIN), [], 'the fixture is exactly the pinned files');
+    // The check itself: a copy of the fixture with one extra file in server/ (where the old check never looked) and one
+    // pinned file changed is refused for both.
+    const copy = fs.mkdtempSync(path.join(require('os').tmpdir(), 'fun-feed-pin-'));
+    try {
+        fs.cpSync(FUN, copy, { recursive: true });
+        fs.writeFileSync(path.join(copy, 'server', 'extra.js'), "'use strict';\n");
+        fs.appendFileSync(path.join(copy, 'server', 'sharing.js'), '\n');
+        assert.deepStrictEqual(unpinned(copy, PIN), ['server/extra.js is not pinned', `server/sharing.js is not Fun's file at ${PIN.commit.slice(0, 8)}`]);
+    } finally { fs.rmSync(copy, { recursive: true, force: true }); }
 
     const db = getDb();
     const fun = SITES.find((s) => s.id === 'fun');
@@ -77,21 +103,42 @@ const atOf = (n) => new Date(BASE + (n >= 8 && n <= 10 ? 10 : n) * 60_000).toISO
     const store = funStores.createStore(s, { sharing });
     const app = express();
     app.get(funFeed.FEED_PATH, funFeed.createFunFeedHandler({ db: flaky, origin: funFeed.ORIGIN, log: null, now: () => funNow }));
+    app.post(funFeed.FEED_ACK_PATH, funFeed.createFunFeedAckHandler({ db: flaky, log: null }));
     const server = await new Promise((resolve) => { const srv = app.listen(0, '127.0.0.1', () => resolve(srv)); });
     const local = `http://127.0.0.1:${server.address().port}`;
     assert.strictEqual(funFeed.FEED_PATH, '/api/v1/feed/public');
+    assert.strictEqual(funFeed.FEED_ACK_PATH, '/api/v1/feed/public/ack');
 
+    // `asked` is the validator of each feed read; `acks` is each acknowledgement Network sent and what Fun answered.
+    // An acknowledgement is not a read: it neither counts in `asked` nor moves `lastTag`.
     const asked = [];
+    const acks = [];
     let lastTag = null;
+    let lastAck = null;
     const fetchImpl = async (url, opts = {}) => {
         const u = new URL(url);
-        assert.strictEqual(`${u.origin}${u.pathname}`, `${funFeed.ORIGIN}/api/v1/feed/public`, 'Network asks Fun\'s own address');
-        assert.strictEqual(opts.headers && opts.headers['X-Feed-Ack'], undefined, 'Network reads without acknowledgement');
+        const method = opts.method || 'GET';
+        if (method === 'POST') {
+            assert.strictEqual(`${u.origin}${u.pathname}`, `${funFeed.ORIGIN}${funFeed.FEED_ACK_PATH}`, 'Network acknowledges at Fun\'s own address');
+            assert.strictEqual(u.searchParams.get('ack'), lastAck, 'Network acknowledges the token of the response it just applied');
+            const res = await fetch(`${local}${u.pathname}${u.search}`, opts);
+            acks.push(res.status);
+            return res;
+        }
+        assert.strictEqual(method, 'GET');
+        assert.strictEqual(`${u.origin}${u.pathname}`, `${funFeed.ORIGIN}${funFeed.FEED_PATH}`, 'Network asks Fun\'s own address');
+        assert.strictEqual(opts.headers && opts.headers['X-Feed-Ack'], '1', 'Network asks for acknowledgement');
         asked.push((opts.headers && opts.headers['If-None-Match']) || null);
         const res = await fetch(`${local}${u.pathname}${u.search}`, opts);
-        if (res.status === 200) lastTag = res.headers.get('etag');
+        if (res.status === 200) {
+            lastTag = res.headers.get('etag');
+            lastAck = (await res.clone().json()).ack || null;
+        }
         return res;
     };
+    // What Fun counts as delivered (receipts) and what it holds unacknowledged.
+    const receipts = async () => (await funTest.db.many('SELECT kind, source_id FROM fun_feed_publications')).map((x) => `${x.kind}:${x.source_id}`).sort();
+    const pendingFun = async () => (await funTest.db.many('SELECT kind, source_id FROM fun_feed_pending_publications p JOIN fun_feed_deliveries d USING (token) WHERE d.acknowledged_at IS NULL')).map((x) => `${x.kind}:${x.source_id}`).sort();
     // Another reader of the same list (Fun's own pages, an agent at limit=100): a plain GET, no validator.
     const reader = async (limit) => { const res = await fetch(`${local}${funFeed.FEED_PATH}?limit=${limit}`); assert.strictEqual(res.status, 200); return await res.json(); };
 
@@ -137,7 +184,7 @@ const atOf = (n) => new Date(BASE + (n >= 8 && n <= 10 ? 10 : n) * 60_000).toISO
         made.clear();
         for (let n = 0; n < 60; n++) await add(n);
     };
-    const poll = async () => { t += 5 * 60_000; asked.length = 0; return await feeds.run(); };
+    const poll = async () => { t += 5 * 60_000; asked.length = 0; acks.length = 0; return await feeds.run(); };
     const rows = async () => await db.prepare("SELECT source_type, source_id, kind, title, text, url, occurred_at FROM feed_items WHERE source_service = 'fun' ORDER BY source_type, source_id").all();
     const ids = async () => (await rows()).map((r) => `${r.source_type}:${r.source_id}`).sort();
     const row = async (n) => (await rows()).find((r) => `${r.source_type}:${r.source_id}` === key(n));
@@ -154,12 +201,15 @@ const atOf = (n) => new Date(BASE + (n >= 8 && n <= 10 ? 10 : n) * 60_000).toISO
     let r = await poll();
     assert.deepStrictEqual([r.changed, r.created, asked], [1, 50, [null]], 'the first read has no validator and takes fifty');
     assert.deepStrictEqual(await ids(), keys(10, 59));
+    // The plain reader already took receipts for all sixty, so Network's read holds nothing new and sends no ack.
+    assert.deepStrictEqual([acks, await receipts(), await pendingFun()], [[], keys(0, 59), []], 'nothing new to acknowledge');
 
     // Reader order 2, from a fresh start: Network reads first. The same fifty, the same edge.
     await fresh();
     r = await poll();
     assert.deepStrictEqual([r.changed, r.created, asked], [1, 50, [null]]);
     assert.deepStrictEqual(await ids(), keys(10, 59), 'newest 59 down to the page edge, 10');
+    assert.deepStrictEqual([acks, await receipts(), await pendingFun()], [[200], keys(10, 59), []], 'Network acknowledged the fifty it applied');
     const plan = await row(58);
     assert.deepStrictEqual([plan.source_type, plan.kind, plan.title, plan.url], ['plan', 'event', 'Plan 58', `${funFeed.ORIGIN}/plans/${made.get(58).slug}`]);
     assert.strictEqual(plan.text, `Dinner by the river, number 58. · Lisbon · voting · Starts ${STARTS}`, 'Fun\'s own card line');
@@ -173,7 +223,7 @@ const atOf = (n) => new Date(BASE + (n >= 8 && n <= 10 ? 10 : n) * 60_000).toISO
     // read changes nothing Network sees either.
     const tag1 = lastTag;
     r = await poll();
-    assert.deepStrictEqual([r.changed, asked], [0, [tag1]], 'unchanged answers 304');
+    assert.deepStrictEqual([r.changed, asked, acks], [0, [tag1], []], 'unchanged answers 304, with nothing to acknowledge');
     assert.strictEqual((await reader(100)).items.length, 60);
     r = await poll();
     assert.deepStrictEqual([r.changed, asked], [0, [tag1]], 'the wider reader does not change Network\'s answer');
@@ -262,9 +312,10 @@ const atOf = (n) => new Date(BASE + (n >= 8 && n <= 10 ? 10 : n) * 60_000).toISO
     assert.deepStrictEqual([r.changed, asked], [1, [tag2]]);
     assert.strictEqual(await row(41), undefined);
 
-    // A write fails partway through Fun's answer (a withdrawal and two new plans): the whole answer rolls back. Fun has
-    // already counted the two as served; one of them is removed before the retry. The retry asks without a validator,
-    // applies the withdrawal and the plan still public, and never shows the removed one.
+    // A write fails partway through Fun's answer (a withdrawal and two new plans): the whole answer rolls back, so
+    // Network never acknowledges it and Fun keeps the two only as pending under that unacknowledged token, never as
+    // receipts. One of them is removed before the retry. The retry asks without a validator, applies the withdrawal and
+    // the plan still public, acknowledges that, and never shows the removed one, which Fun never withdraws either.
     const before = await ids();
     await hide(42);
     await add(65);
@@ -275,9 +326,14 @@ const atOf = (n) => new Date(BASE + (n >= 8 && n <= 10 ? 10 : n) * 60_000).toISO
     try { r = await poll(); } finally { feedStore.upsertItem = upsert; }
     assert.strictEqual(r.changed, 0);
     assert.deepStrictEqual(await ids(), before, 'rolled back: the withdrawal did not half apply');
+    assert.deepStrictEqual(acks, [], 'a rolled-back answer is not acknowledged');
+    assert.deepStrictEqual(await pendingFun(), [key(65), key(66)].sort(), 'Fun holds the two as pending, not served');
+    assert.ok(!(await receipts()).includes(key(65)) && !(await receipts()).includes(key(66)), 'and keeps no receipt for them');
     await hide(66);
     r = await poll();
-    assert.deepStrictEqual([r.changed, asked], [1, [null]], 'the retry has no validator');
+    assert.deepStrictEqual([r.changed, asked, acks], [1, [null], [200]], 'the retry has no validator and is acknowledged');
+    assert.ok((await receipts()).includes(key(65)) && !(await receipts()).includes(key(66)), 'Fun\'s receipts: the plan Network applied, not the removed one');
+    assert.ok(!(await reader(50)).withdrawn.some((w) => w.id === made.get(66).id), 'a plan Network never had is never withdrawn');
     assert.ok(await row(65), 'the plan still public arrives');
     assert.deepStrictEqual([await row(42), await row(66)], [undefined, undefined], 'the withdrawal applied; the removed plan never shown');
     assert.strictEqual(await atRow(65), atOf(65));
