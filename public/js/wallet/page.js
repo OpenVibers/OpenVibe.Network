@@ -26,7 +26,10 @@
     let dataWho;
     const NOBODY = Symbol('nobody');
     let filter = 'all';
-    let transfer = { project: null, key: null, fixed: false };
+    let transfer = { project: null, fixed: false };
+    // Move money's key for each account and project, kept until a move under it is known to be made: closing and opening
+    // the dialog again, or another amount, sends the same key, so a retry after an answer that never came moves once.
+    const transferKeys = new Map();
 
     function randomKey() {
         try { if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID(); } catch { /* older browser */ }
@@ -275,7 +278,7 @@
 
     function openTransfer(projectId) {
         const dialog = $('w-transfer-dialog');
-        transfer = { project: projectId || '', key: randomKey(), fixed: !!projectId };
+        transfer = { project: projectId || '', fixed: !!projectId };
         const select = $('w-transfer-project');
         select.replaceChildren();
         for (const p of projects()) {
@@ -318,19 +321,36 @@
         const state = $('w-transfer-state');
         go.disabled = true;
         state.textContent = 'Moving…';
+        const who = W.account();
+        const slot = `${who}\n${projectId}`;
+        if (!transferKeys.has(slot)) transferKeys.set(slot, randomKey());
+        const key = transferKeys.get(slot);
+        const made = () => { if (transferKeys.get(slot) === key) transferKeys.delete(slot); };
+        const name = () => (projects().find((p) => p.id === projectId) || {}).name || 'the project';
         try {
-            const who = W.account();
-            await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: transfer.key } });
+            await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: key } });
+            made();
             $('w-transfer-dialog').close();
-            const name = (projects().find((p) => p.id === projectId) || {}).name || 'the project';
+            const to = name();
             await load();
             // The move and its project are the account's that made it: not said on another account's page.
-            if (W.account() === who) banner(`Moved ${M.money(nano)} to ${name}.`);
+            if (W.account() === who) banner(`Moved ${M.money(nano)} to ${to}.`);
         } catch (e) {
+            // A move under this key was made already (its answer was lost), so this one was not: nothing moved twice.
+            if (e.status === 409 && ((e.body && e.body.code) || e.code) === 'billing.idempotency_key_reused') {
+                made();
+                $('w-transfer-dialog').close();
+                const to = name();
+                await load();
+                if (W.account() === who) banner(`Your last move to ${to} went through.`);
+                return;
+            }
+            const known = e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
             state.textContent = e.status === 402 ? "There isn't enough Balance for that."
                 : e.status === 403 ? "You're not an admin of that project."
                     : e.status === 422 ? 'That amount is not valid.'
-                        : 'The money could not be moved. Try again in a moment.';
+                        : known ? 'The money could not be moved. Try again in a moment.'
+                            : "We couldn't confirm that move. Try again: it won't move twice.";
             go.disabled = false;
         }
     }
