@@ -125,6 +125,15 @@ const MIN = 60_000;
         assert.match(c.where.title, /^Online now: 5 people on 2 sites$/);
         assert.deepStrictEqual(c.where.stat.facts, [{ label: 'on Live', n: 4 }, { label: 'on Video', n: 1 }], 'where they are, from the same reading');
 
+        // Fewer people a minute later: "most at once today" keeps what was seen, also between two samples, and the next sample stores it.
+        const crowd = { n: 0 }, some = { snapshot: () => ({ members: new Map(), guests: crowd.n, guestSites: new Map() }) };
+        let tick = Date.parse('2026-12-26T10:00:00Z');
+        const day26 = counts.createPeopleCounts({ db, seen: some, now: () => tick }), most = [];
+        for (const n of [5, 3, 6, 2]) { crowd.n = n; tick += MIN; const r = await day26.read(); most.push(r.today.peak); if (n === 3) assert.strictEqual(r.today.peak_at, '2026-12-26T10:01:00.000Z'); }
+        assert.deepStrictEqual(most, [5, 5, 6, 6], 'the most at once never goes down within a day');
+        crowd.n = 1; tick = Date.parse('2026-12-27T00:00:30Z');
+        assert.ok((await counts.createPeopleCounts({ db: { prepare: (q) => (/feed_peaks/.test(q) ? { get: async () => undefined } : db.prepare(q)) }, seen: some, now: () => tick }).read()).today.peak === 1, 'a new day starts again');
+
         // Two calls at once: one reading.
         let reads = 0;
         const counting = { prepare(sql) { if (/subject_id = ANY/.test(sql)) reads++; return db.prepare(sql); } };

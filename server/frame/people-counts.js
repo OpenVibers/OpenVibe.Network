@@ -33,6 +33,7 @@ function secondsLeft(at) {
 
 function createPeopleCounts({ db, seen = require('./seen'), now = Date.now } = {}) {
     let memo = null;   // { minute, promise }
+    let top = { day: '', n: 0, at: null };   // the most at once any reading of the day saw: feed_peaks is written every 2 minutes only
 
     async function hereNow(at) {
         const snap = seen.snapshot(at);
@@ -68,8 +69,11 @@ function createPeopleCounts({ db, seen = require('./seen'), now = Date.now } = {
         const guests = Math.max(whole(inMemory.guests), await guestsOn(db, day), whole(stored && stored.guests_day));
         const storedPeak = whole(stored && stored.peak);
         const nowPeak = here ? here.n : 0;
-        const peak = Math.max(storedPeak, nowPeak);
-        const peakAt = peak > storedPeak ? new Date(at).toISOString() : (stored && stored.peak_at ? new Date(stored.peak_at).toISOString() : null);
+        if (day > top.day) top = { day, n: 0, at: null };
+        if (day === top.day && nowPeak > top.n) top = { day, n: nowPeak, at: new Date(at).toISOString() };
+        const seenPeak = day === top.day ? top.n : nowPeak;
+        const peak = Math.max(storedPeak, seenPeak);
+        const peakAt = peak > storedPeak ? (day === top.day ? top.at : new Date(at).toISOString()) : (stored && stored.peak_at ? new Date(stored.peak_at).toISOString() : null);
         return { n: signedIn + guests, signed_in: signedIn, guests, peak, peak_at: peak > 0 ? peakAt : null };
     }
 

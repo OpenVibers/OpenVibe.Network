@@ -1078,13 +1078,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         if (!counts) return 0;
         const c = await counts.read(now());
         // A part that could not be read writes nothing: an error is never a smaller day.
-        if (!c.here_now || !c.today || c.here_now.n <= 0) return 0;
-        await db.prepare(`INSERT INTO feed_peaks (day, peak, peak_at, members_day, guests_day) VALUES (?, ?, now(), ?, ?)
+        if (!c.here_now || !c.today || c.today.peak <= 0) return 0;
+        // The day's most so far with its time, also when that was between two samples.
+        await db.prepare(`INSERT INTO feed_peaks (day, peak, peak_at, members_day, guests_day) VALUES (?, ?, ?::timestamptz, ?, ?)
             ON CONFLICT (day) DO UPDATE SET peak = GREATEST(feed_peaks.peak, excluded.peak),
                 peak_at = CASE WHEN excluded.peak > feed_peaks.peak THEN excluded.peak_at ELSE feed_peaks.peak_at END,
                 members_day = GREATEST(feed_peaks.members_day, excluded.members_day),
                 guests_day = GREATEST(feed_peaks.guests_day, excluded.guests_day),
-                updated_at = now()`).run(c.day, c.here_now.n, c.today.signed_in, c.today.guests);
+                updated_at = now()`).run(c.day, c.today.peak, c.today.peak_at, c.today.signed_in, c.today.guests);
         return 1;
     }
 
