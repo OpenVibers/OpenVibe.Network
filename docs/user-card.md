@@ -59,7 +59,10 @@ reuse `PUT/DELETE /api/v1/me/blocks/:target`. New beside them:
 - `POST /api/v1/me/reports { target, reason, detail }` — file about another person (reasons:
   `spam`, `harassment`, `impersonation`, `explicit`, `scam`, `other`; 201 new, 200 while one is
   still open). Staff holding `staff.moderation.logs` read `GET /api/v1/staff/user-reports`
-  (`?status=open&target=usr_…&kind=person|site&limit=`).
+  (`?status=open&target=usr_…&kind=person|site&limit=`), and `GET /api/v1/staff/user-reports/names?subjects=`
+  gives the usernames of people who are in reports (no one else, at most 200). The admin
+  panel's **User reports** tab (`/admin#user-reports[?target=usr_…]`, where the card's staff
+  link goes) shows that queue as cards: who (or which site), why, the words, who reported and when.
 - `POST /api/v1/me/reports { site, reason, detail, page_url, help_ticket }` — a safety report
   about an OpenVibe site instead of a person (plan 110): OpenVibe.Help sends the footer's
   "Report a problem" on with the person's own token. `site` is exactly an OpenVibe host
