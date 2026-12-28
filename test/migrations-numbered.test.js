@@ -17,10 +17,10 @@ const shared = [...byNumber.values()].filter((names) => names.length > 1);
 assert.deepStrictEqual(shared, [], 'no two migrations share a number');
 assert.ok(files.includes('0151_mesh_domains.sql'), 'the mesh domains migration sits after main\'s 0150');
 assert.ok(files.includes('0162_sharing_erased_accounts.sql'), 'the sharing erasure migration sits after main\'s 0161, not on its 0157');
-// A database may have applied main's 0168-0171 already, and the runner refuses a file numbered below an applied one ("is
-// older than applied migration"), so the history AI migrations take the numbers after main's 0171, all three.
-const historyAi = ['0172_history_ai_analysis.sql', '0173_history_sensitive.sql', '0174_history_ai_pending.sql'];
-assert.deepStrictEqual(historyAi.filter((f) => !files.includes(f)), [], 'the history AI migrations sit after main\'s 0171');
+// A database may have applied main's 0168-0173 already, and the runner refuses a file numbered below an applied one ("is
+// older than applied migration"), so the history AI migrations take the numbers after main's 0173, all three.
+const historyAi = ['0174_history_ai_analysis.sql', '0175_history_sensitive.sql', '0176_history_ai_pending.sql'];
+assert.deepStrictEqual(historyAi.filter((f) => !files.includes(f)), [], 'the history AI migrations sit after main\'s 0173');
 assert.deepStrictEqual(files.filter((f) => /_history_(ai_analysis|sensitive|ai_pending)\.sql$/.test(f) && !historyAi.includes(f)), [], 'and nowhere else');
-assert.ok(files.includes('0171_term_clicks.sql'), 'main\'s 0171 is below them');
+assert.ok(files.includes('0173_staff_role_since_owner.sql'), 'main\'s 0173 is below them');
 console.log(`migrations: ${files.length} files, each number used once`);

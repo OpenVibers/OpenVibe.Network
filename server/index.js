@@ -366,6 +366,8 @@ await require('./admin/site-config').init(db);
 await urlRegistry.initializeUrlRegistry(db);
 await urlRegistry.seedBootstrapRegistry(db, process.env, config.bootstrapProfile);
 await ensureAdminUser(db, config);
+// An ownership transfer (OWNER_SUBJECT now names somebody else) is another role for both people: record it before anybody asks.
+await require('./admin/staff-api').recordOwner(db);
 const resolvedRegistry = await urlRegistry.getResolvedRegistry(db, process.env);
 
 // Apply resolved network registry values to runtime config
@@ -1067,6 +1069,8 @@ require('./developer/confirmations').start(db);
 // The Action Center (plan 2026-10-28 §3.10, server/actions): the person's agent work from Actor, Codes and AI and their
 // pending confirmations, in five buckets, for the ✦ beside the bell on every site.
 let feedApi = null;
+// How many people are here now and today: one reading a minute for the footer, the menu's Today and the feed's cards.
+const peopleCounts = require('./frame/people-counts').createPeopleCounts({ db, seen: require('./frame/seen') });
 let termDiscovery = null;
 {
     // The queue's sources (server/actions/sources.js): the four built in, plus any typed in OV_ACTIONS_SOURCES (empty by
@@ -1094,7 +1098,7 @@ let termDiscovery = null;
     // One feed for all of OpenVibe (feed.item@1): Network reads Events and the sites' public APIs into
     // feed_items, and serves the menu's /api/frame/feed and Community's /api/v1/feed from the same rows.
     feedApi = require('./feed/api').createFeedApi({
-        db, config, privateKey, issuer: config.jwt.issuer, publicKey, presence: require('./frame/seen'), log: console,
+        db, config, privateKey, issuer: config.jwt.issuer, publicKey, presence: require('./frame/seen'), people: peopleCounts, log: console,
     });
     app.locals.feedApi = feedApi;
     app.use('/api/v1/feed', feedApi.router);
@@ -1278,8 +1282,8 @@ app.get('/u/:subject_id', rateLimit({ windowMs: 60_000, max: 120 }), publicProfi
 // The OpenVibe Frame: analytics-ranked navigation + footer copy for every site (server/frame).
 // /api/chrome is the old name, kept for copies of openvibe-shared older than 1.11.0.
 // The menu's day counts (Report's daily activity): the strip's "today" counts reuse the same cached read.
-const frameToday = require('./frame/today').createToday({ db, presence: require('./frame/seen'), reportUrl: config.services.report.internalUrl });
-const frameService = await require('./frame/service').createFrameService(db, config, analytics, { privateKey, issuer: config.jwt.issuer, selfToken, requireAuth, today: () => frameToday.get(), feed: feedApi });
+const frameToday = require('./frame/today').createToday({ db, reportUrl: config.services.report.internalUrl, people: peopleCounts });
+const frameService = await require('./frame/service').createFrameService(db, config, analytics, { privateKey, issuer: config.jwt.issuer, selfToken, requireAuth, today: () => frameToday.get(), people: peopleCounts, feed: feedApi });
 app.use('/api/v1/frame/today', rateLimit({ windowMs: 60_000, max: 240 }), frameToday.router);
 const frameLimit = rateLimit({ windowMs: 60_000, max: 240 });
 app.use('/api/frame', frameLimit, frameService.router);

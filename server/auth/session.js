@@ -15,18 +15,19 @@ const { verifyDockSession, hasScope } = require('./dock-tokens');
 
 const GRACE_MS = 60 * 24 * 60 * 60 * 1000;      // renewable for 60 days after the token's exp
 
-// Every session Network signs names Network among its audiences (auth/routes.js signToken, the OAuth session in
-// oauth-routes.js issueTokenPair). The same key also signs a person's tokens for others alone: an app's OIDC id_token
-// (aud = its client id), history's minute-long openvibe.ai token, a shared item's viewer token for its service. Those
-// carry the person's sub and no typ, so without this they passed as a renewable Network session (an app could change
-// the person's settings; a service handed a minute-long token could renew it here into a full session).
+// A session is what Network's own sign-in made, and every one of those names Network among its audiences: the session
+// of auth/routes.js signToken (sign-in, refresh, account switch, QR, MFA) and the OAuth session of oauth-routes.js
+// issueTokenPair (a site's or the phone's), both since the start of this repository. The other person tokens the same
+// key signs name only their reader: an app's OIDC id_token (aud = its client id), history's minute-long openvibe.ai
+// token (history/routes.js) and a shared item's viewer token (aud = that service). Those are for their reader alone,
+// never a Network session.
 const NETWORK_AUDIENCE = 'openvibe.network';
 function namesNetwork(aud) {
-    if (aud === undefined) return true;   // no token Network signs for a person lacks aud; hand-made test tokens do
+    if (aud === undefined) return true;   // nothing Network signs for a person lacks aud; hand-made test tokens do
     return (Array.isArray(aud) ? aud : [aud]).includes(NETWORK_AUDIENCE);
 }
 
-/** Claims of a user session token, as opposed to a FedCM assertion, a service/app token or a token for another audience. */
+/** Claims of a user session token, as opposed to a FedCM assertion, a service/app token or a token for another reader. */
 function isUserSessionClaims(decoded) {
     return !!decoded && typeof decoded === 'object' && decoded.typ === undefined && decoded.actor_type === undefined && namesNetwork(decoded.aud);
 }
