@@ -109,6 +109,21 @@ const ALONE = ['Estimating Size, Price, and Color Without Rushing the First…',
         const card = (title, at, extra = {}) => ({ card: { kind: 'paste', title, text: '', at: ago(at), subject: null, ...extra }, row: { origin: 'user' } });
         assert.deepStrictEqual(searchExamples([...ADVERTS.map((t) => card(t, 30 * 60)), card('test', 30 * 60), card('hello', 30 * 60),
             card('Cozmo Update', 60)], { now }), []);
+        // A name is found as whole words, so a short one does not swallow a subject that only contains its letters; a
+        // subject that starts with a number is a subject, only the feed's own "N people …" counts are not; and the
+        // feed's stand-in for an untitled stream ("Kim went live: a stream", sources.js) is no subject at all.
+        const account = (name, title, extra = {}) => ({ card: { kind: 'post', title, text: '', at: ago(5), subject: newUserSubjectId(), actor: { name }, ...extra }, row: { origin: 'user' } });
+        assert.deepStrictEqual(searchExamples([
+            account('Al', 'Coral gardens'),
+            account('Art', 'Starting watercolor'),
+            account('Sam', '3D printing guide'),
+            account('Kim', 'Kim went live: a stream', { kind: 'live' }),
+            account('Lee', 'Recording: A stream', { kind: 'video' }),
+            account('Mo', '312 people watched a creator live', { kind: 'stream' }),
+            account('Joy', "Joy's Stream", { kind: 'stream' }),
+            account('민아', '민아의 서울 사진'),
+        ], { now }).map((x) => `${x.reason}:${x.text}`), ['title:Coral gardens', 'title:Starting watercolor', 'title:3D printing guide',
+            'person:Kim', 'person:Lee', 'person:Mo', 'person:Joy', 'person:민아']);
         assert.deepStrictEqual(viewerLanguages('pt-BR;q=0.5, es, *;q=0.1'), ['es', 'pt']);
         assert.deepStrictEqual(viewerLanguages(''), []);
         console.log('feed-examples-real-posts: only real subjects and account names; adverts, codes, tests and new signed-out text never');

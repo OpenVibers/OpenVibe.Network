@@ -36,7 +36,8 @@ const ADDRESS = [
     /(?<![\p{L}\p{N}.-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[a-z]{2,24}(?![\p{L}\p{N}-]|\.[\p{L}\p{N}])/iu,
 ];
 const TEST_WORDS = new Set(`test tests testing tested hello hallo hola hi hey yo asdf asdfgh qwerty foo bar baz lorem ipsum sample
- demo untitled blah ok okay ping check qa world a an the my new first post posts paste pastes thread picture video clip deal`.split(/\s+/));
+ demo untitled blah ok okay ping check qa world a an the my new first post posts paste pastes thread picture video clip deal
+ pictures photo photos videos clips stream streams recording recordings`.split(/\s+/));   // the feed's own stand-ins: "a stream", "A recording"
 const LEAD = /^(?:(?:recording|clip|highlight|moment|replay|vod|coming up|live now|now live)\s*:\s*|.{1,80}?\swent live\s*:\s*)/iu;
 
 const isOffer = (line) => OFFER.some((re) => re.test(line.normalize('NFKC').slice(0, 200)));
@@ -46,6 +47,21 @@ const isCode = (w) => (/^[\p{L}\p{N}]{4,}$/u.test(w) && /\p{N}/u.test(w) && /\p{
 const isTest = (words) => words.every((w) => TEST_WORDS.has(w.toLowerCase().replace(/\d+$/, '')) || /^\p{N}+$/u.test(w));
 /** The words two pastes alike share: no codes, no numbers, in order (Community folds such runs, #811). */
 const likeKey = (s) => wordsOf(s).filter((w) => !/\p{N}/u.test(w) && !isCode(w)).map((w) => w.toLowerCase()).join(' ');
+
+// Scripts written without spaces between words (a Korean name takes its particle: "민아의 사진"): there a name is found
+// inside a word; elsewhere only as whole words, so "Al" is not in "Coral gardens".
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
+/** True when `s` names the person: their name's words, in order, as whole words of it. */
+function namesPerson(s, name) {
+    const want = wordsOf(String(name || '')).map((w) => w.toLowerCase());
+    if (!want.length) return false;
+    if (UNSPACED.test(want.join(''))) return s.normalize('NFKC').toLowerCase().includes(want.join(' '));
+    const have = wordsOf(s).map((w) => w.toLowerCase());
+    for (let i = 0; i + want.length <= have.length; i++) if (want.every((w, j) => have[i + j] === w)) return true;
+    return false;
+}
+// The counts the feed writes itself: "312 people watched a creator live" (sources.js), "3 people joined today".
+const COUNT = /^\p{N}[\p{N},.]*\s+(?:person|people)\b/iu;
 
 /** Words a person may be offered as an example, or null: nothing that is a code, an address, an offer or a test. */
 function plain(text) {
@@ -61,8 +77,8 @@ function subjectOf(title, actorName) {
     if (!plain(s)) return null;   // the whole title first: a code after the dash still makes it an advert
     s = s.replace(LEAD, '').split(/\s+[—–|]\s+|\s+-\s+/)[0].replace(/(?:…|\.\.\.|[\s,;:.!?-])+$/u, '').trim();
     // About the person, not a subject ("2 people watched Alex live", "Alex's Stream"): their name is its own example.
-    if (actorName && s.toLowerCase().includes(String(actorName).toLowerCase())) return null;
-    if (/^\p{N}/u.test(s)) return null;   // a count the feed wrote ("3 people joined today")
+    if (actorName && namesPerson(s, actorName)) return null;
+    if (COUNT.test(s)) return null;   // a count the feed wrote, not a subject ("3D printing guide" is one)
     if (s.length > 48) s = s.slice(0, 49).replace(/\s+\S*$/u, '');
     return s.length >= 2 ? plain(s) : null;
 }
