@@ -186,9 +186,10 @@ assert.deepStrictEqual(o.guests_list.map((g) => [g.label, g.site]), [['anon' + a
 NOW += 5_000;
 const asked = async () => { const r = await svc.online('live'); return [r.guests, [...new Set(r.guests_list.map((g) => g.label))]]; };
 assert.deepStrictEqual(await asked(), [2, ['anon' + a.anon_number]], 'nobody opted out yet');
-await beacon('203.0.113.9', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130', '', { DNT: '1' });
 await beacon('203.0.113.9', 'Mozilla/5.0 Other browser', '', { 'Sec-GPC': '1' });
-assert.deepStrictEqual(await asked(), [2, ['A guest']], 'the number is gone in the same minute; the guests are still counted');
+assert.deepStrictEqual(await asked(), [2, ['A guest']], 'the number is gone in the same minute; the guests are still counted, and the other browser on that address does not speak for this one');
+await beacon('203.0.113.9', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130', '', { DNT: '1' });
+assert.deepStrictEqual(await asked(), [2, ['A guest']]);
 
 // Both opt-out headers on repeat traffic strip the known label but leave the generic count intact.
 NOW += 61_000;

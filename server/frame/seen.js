@@ -94,11 +94,13 @@ function seenMember(subject, site = null, now = Date.now()) {
 /** A guest whose anon number was shown and may not be any more (they opted out, or signed in): answers made from an older reading are made again. */
 const labelTaken = (entry) => { if (entry && entry.anon !== null) choicesChanged(); };
 
-/** The anon numbers that may be shown right now: a list made from this minute's reading is held against it as it leaves. */
-function anonsNow() {
-    const out = new Set();
-    for (const e of guests.values()) if (e.anon !== null) out.add(e.anon);
-    return out;
+// A listed guest → the browser's entry it was read from. Beside the list, never in it: nothing that points at a browser leaves here.
+const listedFrom = new WeakMap();
+/** May this listed guest (an item of snapshot().guestList) still be shown by its anon number? Its own browser decides: another
+ *  browser on the same address keeping the number does not speak for the one that opted out. */
+function labelStands(item) {
+    const from = listedFrom.get(item);
+    return !!from && item.anon !== null && guests.get(from.key) === from.entry && from.entry.anon === item.anon;
 }
 
 /** Observe the guest at beacon arrival. A read-only lookup may decorate only that still-current presence entry. */
@@ -171,12 +173,14 @@ function snapshot(now = Date.now()) {
     // site for each named guest; the browser-based totals above are deliberately unchanged.
     const named = new Set();
     const guestList = [];
-    for (const e of [...guests.values()].sort((a, b) => b.at - a.at || b.order - a.order)) {
+    for (const [key, e] of [...guests.entries()].sort(([, a], [, b]) => b.at - a.at || b.order - a.order)) {
         if (e.anon !== null) {
             if (named.has(e.anon)) continue;
             named.add(e.anon);
         }
-        guestList.push({ anon: e.anon, site: e.site, at: e.at });
+        const item = { anon: e.anon, site: e.site, at: e.at };
+        listedFrom.set(item, { key, entry: e });
+        guestList.push(item);
         if (guestList.length === 60) break;
     }
     return { members: out, guests: guests.size, guestSites, guestList, at: now };
@@ -205,4 +209,4 @@ let choices = 0;
 function choicesChanged() { choices++; }
 function choicesVersion() { return choices; }
 
-module.exports = { anonsNow, choicesChanged, choicesVersion, WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, today, state, reset };
+module.exports = { labelStands, choicesChanged, choicesVersion, WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, today, state, reset };

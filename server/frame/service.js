@@ -639,6 +639,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         if (t && Number.isSafeInteger(t.posts_today) && t.posts_today >= 0) out.push({ id: 'posts', label: 'Threads and pastes today', value: t.posts_today, icon: 'clipboard', url: 'https://openvibe.community/' });
         return out;
     }
+    const guestOf = new WeakMap();   // a guest as listed with an anon number → the item of the presence reading it came from
     let onlineBase = null;
     let onlineBaseAt = 0;
     let onlineBaseVersion = -1;
@@ -718,9 +719,11 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const guestsList = (snap.guestList || []).map((g) => {
             const site = g.site && g.site !== 'tools' ? SITES.find((x) => x.id === g.site) : null;
             const tools = g.site === 'tools';
-            return { label: g.anon ? `anon${g.anon}` : 'A guest', site: tools ? 'Tools' : site ? site.name : null, icon: tools ? 'tools' : site ? site.icon || site.id : 'ov',
+            const said = { label: g.anon ? `anon${g.anon}` : 'A guest', site: tools ? 'Tools' : site ? site.name : null, icon: tools ? 'tools' : site ? site.icon || site.id : 'ov',
                 doing: tools ? GUEST_DOING.tools : site ? GUEST_DOING[site.id] || 'looking around' : 'looking around',
                 url: tools ? 'https://openvibe.tools/' : site && site.host ? `https://${site.host}/` : null };
+            if (g.anon) guestOf.set(said, g);
+            return said;
         });
         const views = Object.entries(rank.scores || {}).filter(([k]) => !k.includes(':')).reduce((a, [, n]) => a + (Number(n) || 0), 0);
         return {
@@ -740,7 +743,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         return id ? SITES.find((s) => s.id === id || s.service === id) || null : null;
     };
     /** The guests with their anon numbers, without a number that may not be shown any more: the list is this minute's reading, an opt-out counts at once. */
-    const labelled = (list) => { const may = seen.anonsNow(); return list.map((g) => { const m = /^anon(\d+)$/.exec(g.label); return m && !may.has(Number(m[1])) ? { ...g, label: 'A guest' } : g; }); };
+    const labelled = (list) => list.map((said) => (guestOf.has(said) && !seen.labelStands(guestOf.get(said)) ? { ...said, label: 'A guest' } : said));
     /** The answer as it leaves: checked against people's choices once more, after the caller's own last wait. */
     const named = (r) => (r.version !== null && r.version === seen.choicesVersion() ? r : { ...r, whole: false, body: { ...r.body, people: [], more: 0, guests_list: labelled(r.body.guests_list) } });
     const onlineFor = async (asked, nowMs = now()) => named(await onlineRead(asked, nowMs)).body;
