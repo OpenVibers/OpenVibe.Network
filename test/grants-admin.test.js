@@ -88,7 +88,7 @@ assert.deepStrictEqual([ev.payload.change, ev.payload.actor_subject, ev.actor.ty
 
 // Routes: owner only.
 (async () => {
-    const { createStaffApi } = require('../server/admin/staff-api');
+    const { createStaffApi, recordOwner } = require('../server/admin/staff-api');
     await db.prepare("INSERT INTO users (id, username, password_hash, role, subject_id) VALUES (1, 'alex', 'x', 'admin', ?), (2, 'mod', 'x', 'global_mod', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPR'), (3, 'someone', 'x', 'user', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPS')").run(OWNER);
     let as = 1;
     const requireAuth = async (req, res, next) => { req.user = await db.prepare('SELECT * FROM users WHERE id = ?').get(as); next(); };
@@ -114,7 +114,7 @@ assert.deepStrictEqual([ev.payload.change, ev.payload.actor_subject, ev.actor.ty
     assert.strictEqual(r.body.role, 'global_mod'); assert.ok(r.body.capabilities.includes('staff.moderation.logs'));
     r = await call('GET', '/api/v1/staff/moderators?service=chat');
     assert.deepStrictEqual(r.body.staff.map((s) => [s.username, s.role]).sort(), [['alex', 'owner'], ['mod', 'global_mod']]);
-    assert.strictEqual(r.body.staff.find((s) => s.username === 'alex').role_since, null, 'none for the owner: that is a setting, not a role');
+    assert.match(r.body.staff.find((s) => s.username === 'alex').role_since, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/, 'the owner has a time too, to the microsecond');
     // Since when (role_since): the same while nothing changes, another time after the role was taken away and given back, whichever way.
     const since = async () => (await call('GET', '/api/v1/staff/moderators')).body.staff.find((s) => s.username === 'mod').role_since;
     const set = (sql) => db.prepare(`UPDATE users SET ${sql} WHERE username = 'mod'`).run();
@@ -123,30 +123,42 @@ assert.deepStrictEqual([ev.payload.change, ev.payload.actor_subject, ev.actor.ty
     const t1 = await since(); assert.match(t1, /^\d{4}-\d\d-\d\dT[\d:.]+Z$/);
     await set("display_name = 'Mod'"); await set("role = 'global_mod'");
     assert.strictEqual(await since(), t1, 'a new name, or the same role written again, is no change');
-    await new Promise((ok) => setTimeout(ok, 5)); await set("role = 'user'"); await set("role = 'global_mod'");
+    await set("role = 'user'"); await set("role = 'global_mod'");
     const t2 = await since(); assert.ok(t2 > t1, 'taken away and given back');
-    await new Promise((ok) => setTimeout(ok, 5)); await set('is_banned = 1'); await set('is_banned = 0');
+    await set('is_banned = 1'); await set('is_banned = 0');
     assert.ok(await since() > t2, 'a ban takes somebody off the staff list too');
-    // The owner pin moves away and back: a reported role taken away and given back through the pin starts
-    // again too, for the old owner and for the other admin, while an admin the transfer does not touch keeps theirs.
-    await db.prepare("INSERT INTO users (id, username, password_hash, role, subject_id) VALUES (4, 'beth', 'x', 'admin', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPT'), (5, 'carol', 'x', 'admin', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPV')").run();
-    const sinceOf = async (name) => (await call('GET', '/api/v1/staff/moderators')).body.staff.find((s) => s.username === name).role_since;
-    const BETH = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPT';
-    const beth0 = await sinceOf('beth'), carol0 = await sinceOf('carol');
-    assert.ok(beth0 && carol0, 'first sighting starts the reported tenure');
-    assert.strictEqual(await sinceOf('beth'), beth0, 'nothing changed, nothing moves');
-    await new Promise((ok) => setTimeout(ok, 20));
-    process.env.OWNER_SUBJECT = BETH;
-    const alexAway = await sinceOf('alex');
-    assert.ok(alexAway && alexAway >= carol0, 'the old owner is an admin again, with a fresh date');
-    assert.strictEqual(await sinceOf('beth'), null, 'the new owner has no date: that is a setting, not a role');
-    assert.strictEqual(await sinceOf('carol'), carol0, 'an admin the transfer does not touch keeps their date');
-    await new Promise((ok) => setTimeout(ok, 20));
+    // To the microsecond, as kept (a JavaScript Date would read both as .000Z), and always later than the time before: a
+    // revoke and a regrant within one tick of the clock, or with the clock set back, are still another time.
+    const keep = (at) => db.prepare("UPDATE users SET role_since = ? WHERE username = 'mod'").run(at);
+    await keep('2026-01-01 00:00:00.0001+00'); const a = await since();
+    await keep('2026-01-01 00:00:00.0002+00');
+    assert.deepStrictEqual([a, await since()], ['2026-01-01T00:00:00.000100Z', '2026-01-01T00:00:00.000200Z']);
+    await keep('2999-01-01 00:00:00+00'); await set("role = 'user'"); await set("role = 'global_mod'");
+    assert.strictEqual(await since(), '2999-01-01T00:00:00.000002Z', 'taken away and given back: never the time it had');
+    // Ownership (OWNER_SUBJECT, a setting) moved to another admin and back: both of them hold another role each time, never
+    // the time from before, also when no list was asked for in between (recordOwner runs at boot) and when there is no pin.
+    const BOSS = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPT';
+    await db.prepare("INSERT INTO users (id, username, password_hash, role, subject_id) VALUES (4, 'boss', 'x', 'admin', ?)").run(BOSS);
+    const dates = async () => Object.fromEntries((await call('GET', '/api/v1/staff/moderators')).body.staff.filter((s) => s.username !== 'mod').map((s) => [s.username, [s.role, s.role_since]]));
+    const d0 = await dates();
+    assert.deepStrictEqual([d0.alex[0], d0.boss[0]], ['owner', 'admin']); assert.ok(d0.alex[1] && d0.boss[1]);
+    assert.deepStrictEqual(await dates(), d0, 'no transfer, no change');
+    process.env.OWNER_SUBJECT = BOSS;
+    const d1 = await dates();
+    assert.deepStrictEqual([d1.alex[0], d1.boss[0]], ['admin', 'owner']);
+    assert.ok(d1.alex[1] > d0.alex[1] && d1.boss[1] > d0.boss[1], 'the owner an admin, the admin the owner: both another role');
     process.env.OWNER_SUBJECT = OWNER;
-    const bethBack = await sinceOf('beth');
-    assert.ok(bethBack > beth0, 'the reported date starts again instead of showing the old one');
-    assert.strictEqual(await sinceOf('alex'), null, 'ownership back, no date again');
-    assert.strictEqual(await sinceOf('carol'), carol0, 'still untouched throughout');
+    const d2 = await dates();
+    assert.deepStrictEqual([d2.alex[0], d2.boss[0]], ['owner', 'admin']);
+    assert.ok(d2.alex[1] > d1.alex[1] && d2.boss[1] > d1.boss[1], 'and back: another time again, not the one from before');
+    process.env.OWNER_SUBJECT = BOSS; await recordOwner(db); process.env.OWNER_SUBJECT = OWNER; await recordOwner(db);
+    const d3 = await dates();
+    assert.ok(d3.alex[1] > d2.alex[1] && d3.boss[1] > d2.boss[1], 'a transfer and its way back that no list saw still count');
+    process.env.OWNER_SUBJECT = '';
+    const d4 = await dates();
+    assert.deepStrictEqual([d4.alex[0], d4.alex[1] > d3.alex[1], d4.boss[1]], ['admin', true, d3.boss[1]], 'no pin: no owner, only the one who was it changes');
+    process.env.OWNER_SUBJECT = OWNER;
+    assert.ok((await dates()).alex[1] > d4.alex[1]);
     as = 3;
     assert.deepStrictEqual((await call('GET', '/api/v1/staff/capabilities')).body.capabilities, []);
     assert.strictEqual((await call('GET', '/api/v1/staff/moderators')).status, 403, 'not staff');
