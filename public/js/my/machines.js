@@ -1254,7 +1254,9 @@ async function loadMachines() {
         const t = mcTick();
         const out = await apiFetch('/api/v1/machines');
         mcReadAt = Date.now();
-        const machines = (out && out.machines) || [];
+        // apiFetch hands back {} for a 200 that was not JSON: that is a list not read, never "No machines yet".
+        if (!out || !Array.isArray(out.machines)) throw new Error('the machine list could not be read');
+        const machines = out.machines;
         machines.sort((a, b) => (b.online === true) - (a.online === true));
         if (count) count.textContent = `${machines.length} paired · ${machines.filter((m) => m.online).length} online now`;
         if (!machines.length) {

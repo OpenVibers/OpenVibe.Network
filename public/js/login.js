@@ -736,6 +736,18 @@ function offerKeep(token, deletion, next) {
     const when = window.OpenVibeDeletion ? window.OpenVibeDeletion.bannerText(deletion.delete_after) : `Your account will be deleted on ${new Date(deletion.delete_after).toLocaleString()}.`;
     if (note) note.textContent = `${when} It stays usable until then.`;
     const keep = document.getElementById('keep-account-btn');
+    const start = document.getElementById('start-new-account-btn');
+    if (start) start.onclick = async () => {
+        start.disabled = true;
+        try {
+            const response = await fetch(API_BASE + '/api/v1/account/deletion/start-new', {
+                method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}',
+            });
+            const body = await response.json();
+            if (!response.ok) throw new Error(body.detail || 'Please sign in again and try once more.');
+            if (note) note.textContent = 'Check your address for a private confirmation link. Your old account remains scheduled for deletion.';
+        } catch (error) { toast(error.message, 'error'); start.disabled = false; }
+    };
     const cont = document.getElementById('keep-continue');
     if (keep) {
         keep.disabled = false;
@@ -1226,6 +1238,7 @@ const PROVIDER_ERRORS = {
     state_mismatch: 'That sign-in link was not the one this browser started. Please try again.',
     state_expired: 'That sign-in took too long (more than ten minutes) or was already used. Please try again.',
     email_taken: 'This email has an OpenVibe account: sign in to it, then link',
+    email_shared: 'This address is on two accounts. Sign in with the username of the account you want, then manage its addresses in your account settings.',
     banned: 'This account cannot sign in.',
     account_deleted: 'This account no longer exists.',
     session_gone: 'Your session ended before the link finished. Sign in and try again.',
@@ -1237,7 +1250,7 @@ const providerUnavailable = (name) => `Sign in with ${name} is not working right
 const PROVIDER_NAMES = { google: 'Google', discord: 'Discord', steam: 'Steam', twitch: 'Twitch', github: 'GitHub', apple: 'Apple', microsoft: 'Microsoft', kick: 'Kick', x: 'X', roblox: 'Roblox', facebook: 'Facebook' };
 function showProviderError() {
     const code = params.get('error');
-    if (!code || !/^(state_|email_taken|banned|account_deleted|session_gone|mfa_unavailable|provider_|openid_|id_token_)/.test(code)) return false;
+    if (!code || !/^(state_|email_taken|email_shared|banned|account_deleted|session_gone|mfa_unavailable|provider_|openid_|id_token_)/.test(code)) return false;
     const provider = params.get('provider') || '';
     const name = PROVIDER_NAMES[provider] || 'that app';
     let text;
@@ -1279,6 +1292,20 @@ window.addEventListener('pageshow', refreshProvidersOnShow);
     const accounts = getSavedAccounts();
     hasAccounts = accounts.length > 0;
     const resetToken = params.get('token');
+
+    const restartToken = params.get('restart');
+    if (restartToken) {
+        showAuthForm('register');
+        window.history.replaceState(null, '', '/login?tab=register');
+        fetch(API_BASE + '/api/v1/account/deletion/start-new/confirm', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: restartToken }),
+        }).then(async (response) => {
+            const body = await response.json();
+            if (!response.ok) throw new Error(body.detail || 'This link could not be used.');
+            toast('The address is ready for a new account. Your old account remains scheduled for deletion.', 'success');
+        }).catch((error) => { showAuthForm('login'); toast(error.message, 'error'); });
+        return;
+    }
 
     // Before any panel is chosen (first paint); setPrimaryExtrasVisible keeps it so on every later panel.
     hideGuestOnAccountReturn();
