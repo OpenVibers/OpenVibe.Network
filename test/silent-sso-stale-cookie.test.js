@@ -5,16 +5,24 @@
 // account chooser's late /sso/sync answer names the account before a sign-out and the connection drops before the
 // correction (public/js/login.js carrySessionCookies), ov_sso still names that account with no page cookie beside it.
 // A page load in the browser's own window always carries the Lax page cookie, so such a load with ov_sso alone is that
-// sign-out: no code is issued, and ov_sso is cleared so /sso/check stops showing the account to other sites. A hidden
-// frame from another site (no Lax cookie there) and a browser that sends no Sec-Fetch-Dest keep the ov_sso fallback,
-// except while the sign-in page's ov_sso_unsettled mark stands beside it: then no request takes ov_sso for anyone.
+// sign-out: no code is issued, and that ov_sso is marked (ov_sso_unsettled, bound to it) so /sso/check and every other
+// site's silent sign-in stop taking it. A hidden frame from another site (no Lax cookie there) and a browser that sends
+// no Sec-Fetch-Dest keep the ov_sso fallback, except while a mark for it stands beside it: then no request takes ov_sso
+// for anyone. Answers that land late (review 12-28 point 3) are run in a browser's cookie jar: an /sso/sync answer that
+// lands after a sign-in as another account marks the ov_sso it writes back, and a late refusal never erases or blocks
+// the ov_sso of the sign-in made meanwhile. The sign-in page's own reading of the mark (public/js/login.js) sees the
+// server's mark, and a request that got no answer leaves it standing.
 //   node --import ./test/helpers/pg-preload.mjs test/silent-sso-stale-cookie.test.js
 const assert = require('assert');
 const http = require('http');
 const express = require('express');
 const cookieParser = require('cookie-parser');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
 const jwt = require('jsonwebtoken');
 const { getDb } = require('../server/db/database');
+const { setSessionCookies, ssoMarkFor } = require('../server/auth/session');
 const { newUserSubjectId } = require('../server/identity/subjects');
 
 (async () => {
@@ -28,6 +36,9 @@ const { newUserSubjectId } = require('../server/identity/subjects');
         config: { baseUrl: ISS, loginUrl: ISS, networkUrl: ISS, jwt: { issuer: ISS, accessTokenExpiry: '1h', refreshTokenExpiry: '30d' } } });
     app.use('/oauth', require('../server/auth/oauth-routes'));
     app.get('/sso/check', require('../server/auth/sso-check').createSsoCheckRoute(() => ({ db, publicKey: KEY, config: app.locals.config })));
+    app.post('/sso/sync', require('../server/auth/sso-check').createSsoSyncRoute(() => ({ db, publicKey: KEY, config: app.locals.config })));
+    // A sign-in's answer (password, passkey, QR, MFA, an app's confirm): both session cookies set by setSessionCookies.
+    app.post('/test-sign-in/:who', (req, res) => { setSessionCookies(res, app.locals.tokens[req.params.who]); res.json({ ok: true }); });
     const server = http.createServer(app);
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -58,8 +69,14 @@ const { newUserSubjectId } = require('../server/identity/subjects');
         assert.strictEqual(r.status, 302);
         assert.strictEqual(r.code, null, 'no sign-in code for a session the browser signed out of');
         assert.strictEqual(r.error, 'login_required');
-        assert.ok(r.sso && /^ov_sso=;/.test(r.sso) && /Expires=Thu, 01 Jan 1970/.test(r.sso), `the leftover ov_sso is cleared: ${r.sso}`);
-        assert.strictEqual(r.login, 'logged-out');
+        assert.strictEqual(r.sso, null, 'the leftover ov_sso is not cleared (a late clear would erase a newer sign-in)');
+        assert.ok(r.mark && r.mark.startsWith(`ov_sso_unsettled=${ssoMarkFor(B)};`), `it is marked, the mark bound to it: ${r.mark}`);
+        assert.ok(/SameSite=None/i.test(r.mark) && /Secure/i.test(r.mark) && !/HttpOnly/i.test(r.mark), r.mark);
+        assert.strictEqual(r.login, null, 'no logged-out login status that could land on a newer sign-in');
+        // Marked so: every other site's hidden look and silent sign-in take it for no one.
+        assert.deepStrictEqual(await check(`ov_sso=${B}; ov_sso_unsettled=${ssoMarkFor(B)}`).then((x) => x.signedIn), false);
+        r = await silent(`ov_sso=${B}; ov_sso_unsettled=${ssoMarkFor(B)}`, 'iframe');
+        assert.strictEqual(r.code, null, 'a hidden frame gets no code for the marked ov_sso');
 
         // The page cookie on a page load: signed in as before.
         r = await silent(`ov_token=${B}; ov_sso=${B}`, 'document');
@@ -83,9 +100,10 @@ const { newUserSubjectId } = require('../server/identity/subjects');
             r = await silent(`ov_sso=${B}; ov_sso_unsettled=1`, dest);
             assert.strictEqual(r.code, null, `${dest}: no code for B while ov_sso is unsettled`);
             assert.strictEqual(r.error, 'login_required');
-            assert.ok(r.sso && /^ov_sso=;/.test(r.sso), `${dest}: B's leftover ov_sso is cleared: ${r.sso}`);
+            // Nothing is written: the mark already keeps it from anyone, and this answer may land after a sign-in.
+            assert.strictEqual(r.sso, null, `${dest}: the refusal writes no ov_sso`);
             assert.strictEqual(r.mark, null, `${dest}: the mark stays (only an answer that settles ov_sso removes it)`);
-            assert.strictEqual(r.login, 'logged-out');
+            assert.strictEqual(r.login, null);
         }
         // /sso/check (every other site's hidden look) does not show B either; without the mark it does, as before.
         assert.deepStrictEqual(await check(`ov_sso=${B}; ov_sso_unsettled=1`).then((x) => [x.signedIn, x.username]), [false, null], '/sso/check shows no one');
@@ -97,10 +115,139 @@ const { newUserSubjectId } = require('../server/identity/subjects');
         r = await silent(`ov_token=${B}; ov_sso=${B}`, 'document');
         assert.strictEqual(r.mark, null, 'no mark, nothing to clear');
 
+        // ── Answers that land late, in a browser's cookie jar (review 12-28 point 3). A request is answered by the server
+        // with the cookies it left with; the browser stores its Set-Cookie when it arrives, which may be after others.
+        const c = await db.prepare("INSERT INTO users (username, password_hash, subject_id, email_verified, created_at) VALUES (?, 'x', ?, 1, '2026-01-01 00:00:00') RETURNING *")
+            .get('silentstalec', newUserSubjectId());
+        const C = jwt.sign({ sub: c.id, id: c.id, subject_id: c.subject_id, username: c.username, role: c.role, iat: T - 30, exp: T + 3600 }, KEY, { algorithm: 'HS256', issuer: ISS });
+        app.locals.tokens = { c: C };
+        const jarOf = (init) => {
+            const m = new Map(Object.entries(init));
+            return {
+                // A hidden frame from another site carries only the SameSite=None cookies: ov_sso and the mark.
+                header: (frame) => [...m].filter(([k]) => !frame || k === 'ov_sso' || k === 'ov_sso_unsettled').map(([k, v]) => `${k}=${v}`).join('; '),
+                apply: (set) => {
+                    for (const line of set) {
+                        const nv = line.split(';')[0];
+                        const k = nv.slice(0, nv.indexOf('=')), v = nv.slice(nv.indexOf('=') + 1);
+                        if (!v || /Expires=Thu, 01 Jan 1970/.test(line)) m.delete(k); else m.set(k, v);
+                    }
+                },
+                get: (k) => m.get(k), set: (k, v) => m.set(k, v), delete: (k) => m.delete(k),
+            };
+        };
+        const post = async (p, cookie) => {
+            const res = await fetch(base + p, { method: 'POST', body: '{}', headers: { cookie, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: base } });
+            await res.text();
+            return res.headers.getSetCookie();
+        };
+        const silentSet = async (cookie, dest) => {
+            const res = await fetch(base + authorize, { redirect: 'manual', headers: { cookie, 'sec-fetch-dest': dest } });
+            await res.text();
+            return { code: new URL(res.headers.get('location') || 'x:/').searchParams.get('code'), set: res.headers.getSetCookie() };
+        };
+        const seenAs = async (jar) => (await check(jar.header(true))).username;
+
+        // The review's case: the chooser's /sso/sync for B is out (the page set its mark before it left) when the browser
+        // signs in as C, whose answer sets both cookies to C and takes the mark away. B's answer lands after, writing
+        // ov_sso = B, and the tab closes before the page can correct it. Before, nothing marked that ov_sso: a hidden
+        // frame from another site got B's code on C's browser, and /sso/check showed B. Now B's answer marks the ov_sso
+        // it writes.
+        {
+            const jar = jarOf({ ov_token: B, ov_sso: B, ov_sso_unsettled: '1' });
+            const lateSync = await post('/sso/sync', jar.header());
+            jar.apply(await post('/test-sign-in/c', jar.header()));
+            assert.deepStrictEqual([jar.get('ov_token'), jar.get('ov_sso'), jar.get('ov_sso_unsettled')], [C, C, undefined], 'C signed in: both cookies C, the mark gone');
+            jar.apply(lateSync);
+            assert.strictEqual(jar.get('ov_sso'), B, 'the late answer wrote B back');
+            assert.strictEqual(jar.get('ov_sso_unsettled'), ssoMarkFor(B), 'and marked it');
+            assert.strictEqual((await silentSet(jar.header(true), 'iframe')).code, null, 'no code for B on C’s browser');
+            assert.strictEqual((await silentSet(jar.header(true), '')).code, null, 'nor without fetch metadata');
+            assert.strictEqual(await seenAs(jar), null, '/sso/check shows no one');
+            // The page, had it stayed open, sees its cookie is C and asks again; once that answer shows ov_sso follows
+            // the page cookie it takes the mark away (public/js/login.js mirrorSsoCookie). Then C is seen everywhere.
+            jar.apply(await post('/sso/sync', jar.header()));
+            assert.deepStrictEqual([jar.get('ov_sso'), jar.get('ov_sso_unsettled')], [C, ssoMarkFor(C)]);
+            jar.delete('ov_sso_unsettled');
+            assert.ok((await silentSet(jar.header(true), 'iframe')).code, 'settled: C signs in silently');
+            assert.strictEqual(await seenAs(jar), 'silentstalec');
+        }
+        // A sync answer for the session the page still has, read before anything else lands: the page takes its mark away.
+        {
+            const jar = jarOf({ ov_token: C, ov_sso: B, ov_sso_unsettled: '1' });
+            jar.apply(await post('/sso/sync', jar.header()));
+            jar.delete('ov_sso_unsettled');
+            assert.strictEqual(await seenAs(jar), 'silentstalec', 'a sync on its own still makes ov_sso the page’s session');
+        }
+        // A marked frame's refusal answered late, after a sign-in as C. Before, the refusal cleared ov_sso, which by then
+        // was C's fresh one: C was seen by no other site. Now it writes nothing.
+        {
+            const jar = jarOf({ ov_sso: B, ov_sso_unsettled: '1' });
+            const late = await silentSet(jar.header(true), 'iframe');
+            assert.strictEqual(late.code, null);
+            jar.apply(await post('/test-sign-in/c', jar.header()));
+            jar.apply(late.set);
+            assert.strictEqual(jar.get('ov_sso'), C, 'C’s fresh ov_sso stands');
+            assert.ok((await silentSet(jar.header(true), 'iframe')).code, 'and signs C in silently');
+            assert.strictEqual(await seenAs(jar), 'silentstalec');
+        }
+        // A page load's refusal (ov_sso without the page cookie) answered late, after a sign-in as C. Before, it cleared
+        // C's ov_sso and said logged-out. Now its mark names B's ov_sso alone: C's is untouched and still signs in.
+        {
+            const jar = jarOf({ ov_sso: B });
+            const late = await silentSet(jar.header(), 'document');
+            assert.strictEqual(late.code, null);
+            jar.apply(await post('/test-sign-in/c', jar.header()));
+            jar.apply(late.set);
+            assert.deepStrictEqual([jar.get('ov_sso'), jar.get('ov_sso_unsettled')], [C, ssoMarkFor(B)], 'C’s ov_sso stands beside B’s mark');
+            assert.ok((await silentSet(jar.header(true), 'iframe')).code, 'C signs in silently');
+            assert.strictEqual(await seenAs(jar), 'silentstalec');
+            // The next sign-in's answer takes the old mark away.
+            jar.apply(await post('/test-sign-in/c', jar.header()));
+            assert.strictEqual(jar.get('ov_sso_unsettled'), undefined);
+        }
+        // A mark that is neither the page's nor the SHA-256 of an ov_sso stands for whatever ov_sso is.
+        assert.strictEqual(await check(`ov_sso=${B}; ov_sso_unsettled=x`).then((x) => x.signedIn), false);
+
+        // The sign-in page reads the server's mark as a mark (public/js/login.js ssoMarkCookie), and a /sso/sync that
+        // gets no answer leaves it standing. Before, the page knew only its own '1': it took the server's mark for none,
+        // and a request that failed put the mark back as it thought it was, removing the server's, so B's ov_sso signed in
+        // again.
+        {
+            const login = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'login.js'), 'utf8');
+            const fn = (name) => {
+                const at = login.search(new RegExp(`(?:async )?function ${name}\\(`));
+                assert.ok(at >= 0, name);
+                let depth = 0;
+                for (let i = login.indexOf('{', at); i < login.length; i++) {
+                    if (login[i] === '{') depth++;
+                    else if (login[i] === '}' && --depth === 0) return login.slice(at, i + 1);
+                }
+                throw new Error(name);
+            };
+            const cookies = new Map([['ov_sso_unsettled', ssoMarkFor(B)]]);
+            const ctx = {
+                location: { protocol: 'https:' }, API_BASE: 'https://openvibe.network', String, RegExp,
+                localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+                fetch: async () => { throw new TypeError('Failed to fetch'); },
+                document: {},
+            };
+            Object.defineProperty(ctx.document, 'cookie', {
+                get: () => [...cookies].map(([k, v]) => `${k}=${v}`).join('; '),
+                set: (line) => { const nv = line.split(';')[0]; const k = nv.slice(0, nv.indexOf('=')), v = nv.slice(nv.indexOf('=') + 1); if (!v || /max-age=0(?:;|$)/.test(line)) cookies.delete(k); else cookies.set(k, v); },
+            });
+            vm.createContext(ctx);
+            vm.runInContext(['ssoMarkSameSite', 'setSsoMarkCookie', 'clearSsoMarkCookie', 'ssoMarkCookie', 'pageCookieToken', 'mirrorSsoCookie'].map(fn).join('\n')
+                + "\nconst SSO_UNSETTLED = 'ov_sso_unsettled';\nthis.ssoMarkCookie = ssoMarkCookie; this.mirrorSsoCookie = mirrorSsoCookie;", ctx);
+            assert.strictEqual(ctx.ssoMarkCookie(), true, 'the server’s mark is a mark');
+            assert.strictEqual(await ctx.mirrorSsoCookie(), null, 'offline: no answer');
+            assert.ok(cookies.get('ov_sso_unsettled'), 'the mark still stands after a request that got no answer');
+        }
+
         // No cookie at all: nobody.
         r = await silent('', 'document');
         assert.strictEqual(r.error, 'login_required');
         assert.strictEqual(r.sso, null, 'nothing to clear');
     } finally { server.close(); }
-    console.log('silent-sso-stale-cookie: a page load with ov_sso alone signs no one in and clears it; frames and the page cookie unchanged');
+    console.log('silent-sso-stale-cookie: a page load with ov_sso alone signs no one in and marks it; late answers neither leave B signed in nor erase C');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -204,8 +204,11 @@ function setSsoMarkCookie() {
 function clearSsoMarkCookie() {
     document.cookie = `ov_sso_unsettled=;path=/;max-age=0${ssoMarkSameSite()}`;
 }
+// Any value is a mark: '1' is this page's, and the server sets one bound to the ov_sso it wrote or found stale (the
+// answer of POST /sso/sync, a page load that found ov_sso without the page cookie). The page only ever clears it once
+// an answer showed ov_sso follows the page cookie, so a request that got no answer never takes the server's away.
 function ssoMarkCookie() {
-    try { return /(?:^|; )ov_sso_unsettled=1(?:;|$)/.test(String(document.cookie || '')); } catch { return false; }
+    try { return /(?:^|; )ov_sso_unsettled=[^;]+/.test(String(document.cookie || '')); } catch { return false; }
 }
 
 function clearLocalAuthState() {

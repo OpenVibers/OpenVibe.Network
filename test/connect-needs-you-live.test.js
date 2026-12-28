@@ -5,6 +5,9 @@
 // nothing. GET /api/v1/connect/approvals?state=pending offers only asks that can still be decided, as the page does.
 // The look goes without cookies: a renewal it answers with after a sign-out writes no session cookie back. A look
 // answered after a sign-out or a switch paints nothing, and a page with no session (or one refused) shows no rows.
+// The page's session is its page cookie alone, and only while that is the account the page was drawn for: a token
+// left in localStorage after a sign-out that cleared only the cookies looks for no one, and a switch takes the rows
+// away at once, however the looks after it end.
 // The page is rendered with a stand-in database and run on linkedom; no network.
 //   node test/connect-needs-you-live.test.js
 const assert = require('assert');
@@ -23,19 +26,25 @@ const ask = (id, summary) => ({ id, subject: 'usr_me', caller_id: 'cal_1', app: 
 
 /** A stand-in database: connect_approvals answers `rows`, every other table is empty. */
 const fakeDb = (rows) => ({ prepare: (sql) => ({ all: async () => (/connect_approvals/.test(sql) ? rows() : []), get: async () => null, run: async () => ({ changes: 0 }) }) });
+// A session token as the page sees it: a JWT whose `sub` is the account (the signature is the server's business).
+const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const tok = (sub, n = 1) => `${b64u({ alg: 'RS256' })}.${b64u({ sub, id: sub, n })}.sig${n}`;
+const TOK_ME = tok(7);          // the account the page is drawn for (users.id 7)
+const TOK_B = tok(8);           // another account of this browser
 
-async function openPage(rowsAtRender) {
-    const html = await renderPage({ db: fakeDb(() => rowsAtRender), config: { baseUrl: 'https://openvibe.network' }, gateway: { listLog: async () => [] }, query: {} }, { subject_id: 'usr_me' });
+async function openPage(rowsAtRender, { stored = TOK_ME } = {}) {
+    const html = await renderPage({ db: fakeDb(() => rowsAtRender), config: { baseUrl: 'https://openvibe.network' }, gateway: { listLog: async () => [] }, query: {} }, { id: 7, subject_id: 'usr_me' });
     const { window, document } = parseHTML(html);
     let tick = null;
     let answer = null;
     // The browser's cookie jar: a renewal's Set-Cookie (ov_token and the httpOnly ov_sso) is stored unless the request
-    // went with credentials: 'omit'. The page was drawn for a signed-in person: their page cookie is there.
-    let jar = 'ov_token=tok_me';
+    // went with credentials: 'omit'. The page was drawn for a signed-in person: their page cookie is there, and the
+    // account hub keeps their token in localStorage too (`stored`), which a sign-out of the cookies alone leaves behind.
+    let jar = `ov_token=${TOK_ME}`;
     const sent = [];
     const ctx = {
-        window, document, console, JSON, String, Array, Object, Date, Error,
-        localStorage: { getItem: () => null },
+        window, document, console, JSON, String, Array, Object, Date, Error, atob,
+        localStorage: { getItem: (k) => (k === 'ov_token' ? stored : null) },
         setInterval: (fn) => { tick = fn; return 1; }, setTimeout: () => 0, clearTimeout() {},
         fetch: (url, opts = {}) => { sent.push({ url: String(url), opts }); return answer(String(url), opts); },
     };
@@ -58,6 +67,8 @@ async function openPage(rowsAtRender) {
             tick();
             return async (body) => { release(body); await flush(); };
         },
+        offline: () => { answer = async () => { throw new TypeError('Failed to fetch'); }; },
+        flushTick: async () => { tick(); await flush(); },
         cookie: () => jar,
         setCookie: (v) => { jar = v; },
         sent,
@@ -68,6 +79,7 @@ async function openPage(rowsAtRender) {
     // Opened with nothing waiting: the section is there, hidden, with an empty list.
     const p = await openPage([]);
     assert.ok(p.section(), 'Needs you is on the page with nothing waiting');
+    assert.strictEqual(p.section().getAttribute('data-ovk-for'), '7', 'it names the account the page is drawn for');
     assert.strictEqual(p.section().hidden, true, 'hidden while it is empty');
     assert.strictEqual(p.section().querySelector('.ovk-count').textContent, '0');
     assert.ok(/#ovk-needs-you\[hidden\]\{display:none\}/.test(p.document.toString()), 'hidden stays hidden whatever the section\'s own style');
@@ -103,11 +115,11 @@ async function openPage(rowsAtRender) {
     // and, through ov_sso, on every other site. Now it goes with the Bearer alone and stores no cookie.
     {
         const r = await openPage([]);
-        r.setCookie('ov_token=tok_me');
-        const late = r.lookRenewed('tok_fresh');
+        r.setCookie(`ov_token=${TOK_ME}`);
+        const late = r.lookRenewed(tok(7, 2));
         const look = r.sent[r.sent.length - 1];
         assert.ok(/\/approvals\?state=pending$/.test(look.url), look.url);
-        assert.strictEqual(look.opts.headers.Authorization, 'Bearer tok_me', 'the look still goes as the person');
+        assert.strictEqual(look.opts.headers.Authorization, `Bearer ${TOK_ME}`, 'the look still goes as the person');
         assert.strictEqual(look.opts.credentials, 'omit', 'the look sends no cookie, so its answer stores none');
         r.setCookie('');                        // POST /api/auth/logout while the look is out
         await late({ approvals: [] });
@@ -149,17 +161,49 @@ async function openPage(rowsAtRender) {
         assert.deepStrictEqual(r.rows(), [], `${status}: the refused session's rows go`);
         assert.strictEqual(r.section().hidden, true);
     }
-    // A switch to B while A's look is out: A's answer is not painted for B, and A's rows go.
+    // A switch to B while A's look is out: A's answer is not painted for B, and A's rows go. The page is A's: no look
+    // goes as B, and nothing of B's is painted on it either (a reload draws B's page).
     {
         const r = await openPage([]);
         await r.look({ approvals: [ask('apr_a', 'A’s private ask')] });
         const late = r.lookHeld();
-        r.setCookie('ov_token=tok_b');
+        r.setCookie(`ov_token=${TOK_B}`);
         await late({ approvals: [ask('apr_a', 'A’s private ask'), ask('apr_a2', 'A’s other ask')] });
         assert.deepStrictEqual(r.rows(), [], 'nothing of A’s on B’s screen');
+        const before = r.sent.length;
         await r.look({ approvals: [ask('apr_b', 'B’s ask')] });
-        assert.deepStrictEqual(r.rows(), ['B’s ask'], 'the next look shows B’s own');
-        assert.strictEqual(r.sent[r.sent.length - 1].opts.headers.Authorization, 'Bearer tok_b');
+        assert.strictEqual(r.sent.length, before, 'no look goes as B from A’s page');
+        assert.deepStrictEqual(r.rows(), []);
+    }
+    // Review 12-28 point 2: signed out of the cookies alone (ov_token cleared, A's token still in localStorage), on a page
+    // opened with nothing waiting. Before, token() fell back to localStorage: the looks went on as A, and A's ask that
+    // arrived later was painted on the signed-out page. Now the page cookie is the only session: no look, no row.
+    {
+        const r = await openPage([]);
+        r.setCookie('');
+        const before = r.sent.length;
+        await r.look({ approvals: [ask('apr_a', 'A’s late private ask')] });
+        assert.strictEqual(r.sent.length, before, 'no look goes as the token left in localStorage');
+        assert.deepStrictEqual(r.rows(), [], 'A’s late ask is not painted');
+        assert.strictEqual(r.section().hidden, true);
+    }
+    // Review 12-28 point 2: A's rows on screen, a switch to B between two looks, and the looks after it fail (offline,
+    // 503). Before, the first look went as B, failed, and A's rows stayed on screen. Now they go at the switch.
+    for (const status of [503, 'offline']) {
+        const r = await openPage([ask('apr_a', 'A’s private ask')]);
+        assert.deepStrictEqual(r.rows(), ['A’s private ask']);
+        r.setCookie(`ov_token=${TOK_B}`);
+        if (status === 'offline') { r.offline(); await r.flushTick(); } else await r.look({ error: 'down' }, status);
+        assert.deepStrictEqual(r.rows(), [], `${status}: A’s rows go at the switch`);
+        assert.strictEqual(r.section().hidden, true);
+    }
+    // A renewal of the same session (another token for account 7) is still the page's account: its rows are painted.
+    {
+        const r = await openPage([]);
+        r.setCookie(`ov_token=${tok(7, 3)}`);
+        await r.look({ approvals: [ask('apr_r', 'Still mine')] });
+        assert.deepStrictEqual(r.rows(), ['Still mine']);
+        assert.strictEqual(r.sent[r.sent.length - 1].opts.headers.Authorization, `Bearer ${tok(7, 3)}`);
     }
 
     // Opened with something waiting: shown at once, with its row.

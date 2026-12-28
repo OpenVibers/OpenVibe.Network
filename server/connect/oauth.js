@@ -198,8 +198,11 @@ const cookieOf = (req, name) => {
 function createOAuthRoutes({ db, config, authCtx, env = process.env, fetchImpl = globalThis.fetch, userOf = null } = {}) {
     const router = express.Router();
     const session = require('../auth/session');
+    // The person is the page cookie's session (or a Bearer), as on the Apps page these start from, never ov_sso: both
+    // routes are page loads, which always carry the Lax page cookie, so ov_sso without it is a sign-out whose ov_sso was
+    // left behind, and an app connected for it would be stored in the account signed out of.
     const personOf = userOf || (async (req) => {
-        const token = session.requestToken(req);
+        const token = session.sessionToken(req);
         if (!token) return null;
         const out = await session.verifySession(token, authCtx);
         return out.error ? null : out.user;

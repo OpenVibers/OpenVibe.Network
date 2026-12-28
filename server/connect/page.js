@@ -266,7 +266,9 @@ async function renderPage(ctx, user) {
                 ].join(''),
             }))) : '<ul class="ovk-list"></ul>',
             id: 'ovk-needs-you',
-        }).replace(/^<section /, pending.length ? '<section ' : '<section hidden ');
+        // data-ovk-for: the account the page is drawn for; its poll looks and paints only while the page cookie is that
+        // account's session (public/js/connect.js watchApprovals).
+        }).replace(/^<section /, `<section data-ovk-for="${esc(String(user.id))}" ` + (pending.length ? '' : 'hidden '));
 
         const tabs = kit.tabs({
             base: '/apps',
@@ -315,7 +317,11 @@ async function renderPage(ctx, user) {
 function createAppsPage(ctx) {
     return async function appsPage(req, res) {
         try {
-            const token = require('../auth/session').requestToken(req);
+            // The session the page's own calls go as (requireAuth's: a Bearer, else the page cookie), never ov_sso: a page
+            // load always carries the Lax page cookie, so ov_sso without it is a sign-out whose ov_sso was left behind
+            // (server/auth/session.js silentSignInToken), and the page drawn for it would show that account's apps, log
+            // and asks to a browser signed out of it.
+            const token = require('../auth/session').sessionToken(req);
             let user = null;
             if (token) {
                 const out = await require('../auth/session').verifySession(token, ctx.authCtx);

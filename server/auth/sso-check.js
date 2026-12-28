@@ -81,7 +81,7 @@ function createSsoSyncRoute(getCtx) {
     return async function ssoSync(req, res) {
         res.setHeader('Cache-Control', 'no-store');
         if (!sameOriginWrite(req)) return res.status(403).json({ error: 'Same-origin request required' });
-        const { verifySession, SSO_COOKIE } = require('./session');
+        const { verifySession, SSO_COOKIE, markSsoUnsettled } = require('./session');
         const token = (req.cookies && req.cookies.ov_token) || null;
         let user = null;
         if (token) {
@@ -91,6 +91,11 @@ function createSsoSyncRoute(getCtx) {
         }
         if (user) {
             res.cookie('ov_sso', token, SSO_COOKIE);
+            // Its own mark beside it (server/auth/session.js SSO_UNSETTLED_COOKIE): this answer may land after a sign-in
+            // as another account (whose answer took the page's mark away) or a sign-out, and then writes the account
+            // before back with no page left to correct it. Marked, that ov_sso signs no one in until the page that asked
+            // sees it follows the page cookie and clears the mark (public/js/login.js mirrorSsoCookie).
+            markSsoUnsettled(res, token);
             res.set('Set-Login', 'logged-in');
         } else {
             res.clearCookie('ov_sso', { path: '/', sameSite: 'None', secure: true, httpOnly: true });

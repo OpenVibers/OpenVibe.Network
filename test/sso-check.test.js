@@ -92,6 +92,12 @@ const server = http.createServer(app);
     assert.ok(ssoSet(r.cookies) && ssoSet(r.cookies).startsWith(`ov_sso=${B};`), 'ov_sso is the page cookie\'s session now');
     assert.ok(/HttpOnly/i.test(ssoSet(r.cookies)) && /SameSite=None/i.test(ssoSet(r.cookies)) && /Secure/i.test(ssoSet(r.cookies)), ssoSet(r.cookies));
     assert.ok(!r.cookies.some((c) => c.startsWith('ov_token=')), 'the page cookie is never written: a late answer cannot restore it');
+    // Beside it, the mark bound to the ov_sso it wrote (review 12-28 point 3): landing after a sign-in as another
+    // account, this answer writes B back with no page left to correct it, and the mark keeps that ov_sso from anyone
+    // until the page that asked sees it follows the page cookie and clears the mark.
+    const markSet = (cookies) => cookies.find((c) => c.startsWith('ov_sso_unsettled='));
+    assert.ok(markSet(r.cookies) && markSet(r.cookies).startsWith(`ov_sso_unsettled=${require('../server/auth/session').ssoMarkFor(B)};`), `marked: ${markSet(r.cookies)}`);
+    assert.ok(/SameSite=None/i.test(markSet(r.cookies)) && /Secure/i.test(markSet(r.cookies)) && !/HttpOnly/i.test(markSet(r.cookies)), 'a frame carries it, the page clears it');
     assert.strictEqual(r.headers.get('set-login'), 'logged-in');
     assert.ok(/no-store/.test(r.headers.get('cache-control')));
     // No page cookie (signed out meanwhile): ov_sso is cleared, not left naming the account before.
@@ -100,6 +106,7 @@ const server = http.createServer(app);
     assert.deepStrictEqual(r.body, { ok: true, signed_in: false });
     assert.ok(/^ov_sso=;/.test(ssoSet(r.cookies)) && /Expires=Thu, 01 Jan 1970/.test(ssoSet(r.cookies)), 'cleared');
     assert.ok(!r.cookies.some((c) => c.startsWith('ov_token=')));
+    assert.ok(!r.cookies.some((c) => c.startsWith('ov_sso_unsettled=')), 'nothing to mark once ov_sso is cleared');
     assert.strictEqual(r.headers.get('set-login'), 'logged-out');
     // A page cookie that is no person's session (garbage, a token for something else) is not copied.
     r = await sync('ov_token=not-a-jwt');

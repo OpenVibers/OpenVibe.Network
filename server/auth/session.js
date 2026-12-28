@@ -96,20 +96,43 @@ const COOKIE = { httpOnly: false, maxAge: 90 * 24 * 60 * 60 * 1000, sameSite: 'L
 // not sent (third-party context). Browsers that partition third-party cookies simply answer
 // "not signed in" and the site falls back to its own hint.
 const SSO_COOKIE = { httpOnly: true, maxAge: 90 * 24 * 60 * 60 * 1000, sameSite: 'None', secure: true, path: '/' };
-// Set by the sign-in page (public/js/login.js) while the httpOnly ov_sso cookie may name an account the page cookie is
-// not: from before each POST /sso/sync leaves until an answer shows ov_sso follows the page cookie. A late answer that
-// wrote the account before a sign-out or a switch, with no connection left (or the tab closed) to correct it, leaves
-// ov_sso naming that account; while this mark stands no request takes ov_sso for a session (requestToken,
-// silentSignInToken). Readable by the page (it writes and clears it) and SameSite=None, so a hidden frame from another
-// site carries it beside ov_sso. A response that sets both session cookies to one session settles it here.
+// Set while the httpOnly ov_sso cookie may name an account the page cookie is not; while it stands no request takes that
+// ov_sso for a session (requestToken, silentSignInToken). Readable by the page and SameSite=None, so a hidden frame from
+// another site carries it beside ov_sso. Two kinds:
+// - '1', the sign-in page's (public/js/login.js): from before each POST /sso/sync leaves until an answer shows ov_sso
+//   follows the page cookie. It stands for whatever ov_sso is.
+// - bound to one ov_sso (ssoMarkFor: the SHA-256 of that token), the server's; it stands for that ov_sso alone. The
+//   answer of POST /sso/sync that writes ov_sso sets it beside it, so an answer that lands after a sign-in as another
+//   account (which set both cookies and took the mark away) or after a sign-out, and writes the account before back,
+//   leaves that ov_sso signing no one in until the page that asked sees it follows the page cookie and clears the mark.
+//   A page load that finds ov_sso without the page cookie (silentSignInToken's stale) sets one for that ov_sso instead
+//   of clearing it: landing late, a clear would erase the ov_sso of a sign-in made meanwhile; the mark leaves it be.
+// A response that sets both session cookies to one session takes either mark away.
 const SSO_UNSETTLED_COOKIE = 'ov_sso_unsettled';
-function ssoUnsettled(req) {
+const SSO_MARK_COOKIE = { httpOnly: false, maxAge: 90 * 24 * 60 * 60 * 1000, sameSite: 'None', secure: true, path: '/' };
+const BOUND_MARK = /^[A-Za-z0-9_-]{43}$/;
+function ssoMarkFor(token) {
+    return require('crypto').createHash('sha256').update(String(token)).digest('base64url');
+}
+function hasSsoMark(req) {
     return !!(req && req.cookies && req.cookies[SSO_UNSETTLED_COOKIE]);
+}
+/** Whether the request's ov_sso is unsettled: the page's mark ('1', or any value but a bound one) or one bound to it. */
+function ssoUnsettled(req) {
+    if (!hasSsoMark(req)) return false;
+    const mark = String(req.cookies[SSO_UNSETTLED_COOKIE]);
+    if (!BOUND_MARK.test(mark)) return true;
+    const sso = req.cookies.ov_sso;
+    return !!sso && mark === ssoMarkFor(sso);
+}
+/** The server's mark for this ov_sso token (see SSO_UNSETTLED_COOKIE). */
+function markSsoUnsettled(res, token) {
+    res.cookie(SSO_UNSETTLED_COOKIE, ssoMarkFor(token), SSO_MARK_COOKIE);
 }
 function setSessionCookies(res, token) {
     res.cookie('ov_token', token, COOKIE);
     res.cookie('ov_sso', token, SSO_COOKIE);
-    if (ssoUnsettled(res.req)) res.clearCookie(SSO_UNSETTLED_COOKIE, { path: '/', sameSite: 'None', secure: true });
+    if (hasSsoMark(res.req)) res.clearCookie(SSO_UNSETTLED_COOKIE, { path: '/', sameSite: 'None', secure: true });
     res.set('Set-Login', 'logged-in');          // FedCM login-status: the browser may offer this account to RPs
 }
 function clearSessionCookies(res) {
@@ -119,7 +142,7 @@ function clearSessionCookies(res) {
 }
 /**
  * The session token a request carries: Bearer header, then the page cookie, then the cross-site
- * one (never while the ov_sso_unsettled mark stands). Only for endpoints that change nothing (/sso/check) — see
+ * one (never while a mark for it stands, ssoUnsettled). Only for endpoints that change nothing (/sso/check) — see
  * makeRequireAuth for why.
  * From an extension origin only the Bearer counts: a cookie the browser happens to hold must never
  * act for an extension page.
@@ -139,16 +162,19 @@ function requestToken(req) {
  * site or not. One that carries ov_sso without it is a sign-out (or a switch) whose httpOnly ov_sso could not be cleared:
  * the sign-in page clears the page cookie itself, but only the server moves ov_sso, and a late answer that named the
  * account before, with no connection left to correct it, leaves ov_sso behind. That cookie is stale (`stale: true`):
- * never a session, and the caller clears it. So is ov_sso without the page cookie while the page's ov_sso_unsettled mark
- * stands (SSO_UNSETTLED_COOKIE), whatever the request: a hidden frame from another site and a browser that sends no
- * Sec-Fetch-Dest carry that mark too. Otherwise a frame (or an older browser) keeps the ov_sso fallback.
+ * never a session, and the caller marks it (markSsoUnsettled, bound to that token) rather than clearing it, since the
+ * answer may land after a sign-in as someone else wrote their own ov_sso. ov_sso without the page cookie while a mark
+ * for it stands (ssoUnsettled) is no session either, whatever the request (a hidden frame from another site and a
+ * browser that sends no Sec-Fetch-Dest carry the mark too), and nothing is written: the mark already keeps it from
+ * anyone. Otherwise a frame (or an older browser) keeps the ov_sso fallback.
  */
 function silentSignInToken(req) {
     if (isExtensionOrigin(req.headers?.origin)) return { token: null, stale: false };
     const page = req.cookies?.ov_token || null;
     if (page) return { token: page, stale: false };
     const sso = req.cookies?.ov_sso || null;
-    if (sso && (ssoUnsettled(req) || String(req.headers?.['sec-fetch-dest'] || '').toLowerCase() === 'document')) return { token: null, stale: true };
+    if (sso && ssoUnsettled(req)) return { token: null, stale: false };
+    if (sso && String(req.headers?.['sec-fetch-dest'] || '').toLowerCase() === 'document') return { token: null, stale: true, sso };
     return { token: sso, stale: false };
 }
 
@@ -214,4 +240,4 @@ function makeRequireAuth(getCtx, signToken, { dockScope = null } = {}) {
     };
 }
 
-module.exports = { verifySession, checkSessionUser, readyToRenew, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken, silentSignInToken, ssoUnsettled, SSO_UNSETTLED_COOKIE };
+module.exports = { verifySession, checkSessionUser, readyToRenew, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken, silentSignInToken, ssoUnsettled, markSsoUnsettled, ssoMarkFor, SSO_UNSETTLED_COOKIE };
