@@ -629,13 +629,16 @@ function histAgentsNote(data) {
 function histAiNote(data) {
     const note = document.getElementById('hist-ai-note');
     const last = _histAi.last;
+    // AI may look only while the server offers it and the choice is on: with the server off, a choice still stored as
+    // on is not "AI looks" (GET /api/history sends ai_allowed from the stored choice either way).
+    const on = _histAi.analysis && !!data.ai_allowed;
     let text = '';
-    if (_histAi.analysis && data.ai_allowed) text = data.paused ? 'History is paused, so AI can\'t look at it.' : (last ? '' : 'AI hasn\'t looked at your visits yet.');
+    if (on) text = data.paused ? 'History is paused, so AI can\'t look at it.' : (last ? '' : 'AI hasn\'t looked at your visits yet.');
     if (last) {
         const at = new Date(last.at), items = Number(last.items) || 0;
         const when = Number.isNaN(at.getTime()) ? 'at a time we could not read' : 'on ' + at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         const saw = `${when} and saw ${items} ${items === 1 ? 'title' : 'titles'}.`;
-        text = text ? `${text} It last looked ${saw}` : (data.ai_allowed ? `AI last looked ${saw}` : `AI can't look at your visits now. It last looked ${saw}`);
+        text = text ? `${text} It last looked ${saw}` : (on ? `AI last looked ${saw}` : `AI can't look at your visits now. It last looked ${saw}`);
     }
     note.textContent = text;
     delete note.dataset.state;

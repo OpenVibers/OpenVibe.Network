@@ -103,6 +103,14 @@ const look = (items, at = '2026-12-20T10:00:00Z') => ({ at, items });
         await load();
         s = await answer(2, aiRead({ ai_analysis: false, ai_allowed: false, ai_last_read: look(2) }));
         assert.match(s.ai, /It last looked on .+ and saw 2 titles\.$/, 'and when the server no longer offers AI looks');
+        // The server switched off while the person's choice stays on (GET /api/history sends ai_allowed from the
+        // stored choice either way): AI can't look now, and the note does not say otherwise.
+        await load();
+        s = await answer(3, aiRead({ ai_analysis: false, ai_allowed: true, ai_last_read: look(2) }));
+        assert.match(s.ai, /^AI can't look at your visits now\. It last looked on .+ and saw 2 titles\.$/, 'the server off with the choice on');
+        await load();
+        s = await answer(4, aiRead({ ai_analysis: false, ai_allowed: true, paused: true, keep_history: false, ai_last_read: look(2) }));
+        assert.match(s.ai, /^AI can't look at your visits now\. It last looked/, 'the server off and paused');
 
         // 4. Changed while it waited: a pause acknowledged while a read is out. The settings answer (no AI fields)
         // keeps the person's choice and the last look; the older read does not unpause the note.
