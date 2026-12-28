@@ -879,6 +879,7 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
             const anonCount = (await db.prepare('SELECT COUNT(*) as cnt FROM anon_users').get()).cnt;
             const sessionCount = (await db.prepare('SELECT COUNT(*) as cnt FROM user_sessions WHERE is_active = 1').get()).cnt;
             const emailStatus = await emailService.getStatus();
+            const helpQueue = await db.prepare('SELECT needs_reply, oldest_waiting_at, tickets, updated_at FROM help_queue_status WHERE id = 1').get();
 
             res.json({
                 ok: true,
@@ -888,6 +889,8 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
                     active_sessions: sessionCount,
                     total_notifications: notifCount,
                     unread_notifications: unreadCount,
+                    help_queue: helpQueue ? { needs_reply: helpQueue.needs_reply, oldest_waiting_at: helpQueue.oldest_waiting_at,
+                        tickets: JSON.parse(helpQueue.tickets), updated_at: helpQueue.updated_at } : null,
                     email_enabled: emailStatus.enabled,
                     uptime: process.uptime(),
                     memory: process.memoryUsage(),

@@ -9,8 +9,13 @@
  * network.notification.created events on OpenVibe.Events' /realtime/stream. An EventSource cannot send
  * a header, and openvibe.events's cookies are third-party on every other site, so the badge asks
  * here (Bearer Network JWT, or the ov_token cookie on openvibe.network) for a ticket and opens
- * `${stream_url}?topics=network.notification.*&ticket=…`. A ticket opens one stream: every reconnect
+ * `${stream_url}?topics=<topics joined by ,>&ticket=…`. A ticket opens one stream: every reconnect
  * asks for a new one and resumes with last_event_id.
+ *
+ * `topics` lists every event type Network streams to the person's own browser: network.notification.*
+ * (the badge) and network.feed.seen (PUT /api/v1/me/feed-seen, so a menu can clear its Feed dot on the
+ * person's other tabs and sites). Both are subject-visibility events, so Events sends each person only
+ * their own. A client that does not know a topic's events skips them.
  *
  * A ticket is an RS256 JWT signed with Network's key: iss <issuer>/realtime, sub the person's usr_
  * subject, aud [openvibe.events], typ and purpose realtime, 120 s, jti rtk_<24 hex>. It is never a
@@ -28,7 +33,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 
 const TTL_S = 120;
-const TOPICS = Object.freeze(['network.notification.*']);
+const TOPICS = Object.freeze(['network.notification.*', 'network.feed.seen']);
 const DEFAULT_STREAM_URL = 'https://openvibe.events/realtime/stream';
 
 /** The stream URL browsers use: OV_EVENTS_PUBLIC_URL (an origin, or the stream URL itself) or openvibe.events. */

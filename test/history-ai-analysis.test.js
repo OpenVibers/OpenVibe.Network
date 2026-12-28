@@ -30,6 +30,8 @@ const { createHistoryRoutes } = require('../server/history/routes');
     const sessions = { a: signToken(await userRow(1), keys.privateKey, config), b: signToken(await userRow(2), keys.privateKey, config),
         // An app's token for the person (an OAuth client other than the account site): reads history, never spends AI.
         app: signToken(await userRow(1), keys.privateKey, config, { renew: { client_id: 'some-app', jti: 'app-session' } }) };
+    // An app's OIDC id_token for the person (auth/oidc.js idToken): the app is its audience and it has no client_id.
+    sessions.idt = require('../server/auth/oidc').idToken({ user: await userRow(1), clientId: 'some-app', nonce: 'n', privateKey: keys.privateKey, issuer: ISSUER });
 
     // OpenVibe.AI's person check (server/auth.js personFor; /api/v1/runs opts in to no site session): the signature,
     // issuer and audience openvibe.ai, a person (no principal), acting for no one else, with a canonical usr_ subject.
@@ -156,6 +158,21 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.strictEqual(r.status, 200, 'other history settings are not this guard\'s');
         r = await call('PUT', '/api/v1/history/settings', 'a', { ai_allowed: true });
         assert.strictEqual(r.status, 200); assert.strictEqual(await aiChoice(), 1);
+        // Nor does an app's OIDC id_token, which names the app as its audience and has no client_id to refuse: it is no
+        // Network session at all, so it neither changes the choice nor starts a paid analysis, nor reads the history.
+        r = await call('PUT', '/api/v1/history/settings', 'idt', { ai_allowed: false });
+        assert.strictEqual(r.status, 401, `an id_token turned the AI choice off: ${r.status}`);
+        assert.strictEqual(await aiChoice(), 1);
+        await call('PUT', '/api/v1/history/settings', 'a', { ai_allowed: false });
+        r = await call('PUT', '/api/history/settings', 'idt', { ai_allowed: true, keep_history: true });
+        assert.strictEqual(r.status, 401, `an id_token turned the AI choice on: ${r.status}`);
+        assert.strictEqual(await aiChoice(), 0, 'an app\'s id_token cannot opt the person in');
+        await call('PUT', '/api/v1/history/settings', 'a', { ai_allowed: true });
+        r = await call('POST', '/api/v1/history/analysis', 'idt', { period: 'week' });
+        assert.strictEqual(r.status, 401, `an id_token asked for an analysis: ${r.status}`);
+        assert.strictEqual(calls.length, 0, 'an id_token never starts a paid run');
+        assert.strictEqual((await mark()).history_ai_read_at, null);
+        assert.strictEqual((await call('GET', '/api/v1/history', 'idt')).status, 401, 'nor reads the history');
 
         // Allowed: only kinds and titles go, on a token for the person that OpenVibe.AI takes, with AI's cache off.
         r = await call('POST', '/api/v1/history/analysis', 'a', { period: 'week' });
@@ -175,6 +192,15 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.ok(signed.exp - signed.iat <= 60, 'a minute long');
         assert.ok(!signed.role && !signed.client_id && signed.on_behalf_of === undefined, 'never staff, never an app');
         assert.notStrictEqual(String(sent.init.headers.Authorization).slice(7), sessions.a, 'not the session');
+        // The AI token is for openvibe.ai alone: the service that receives it cannot use it as a session back at Network
+        // (it would be renewed there, past its minute, into a full one), nor to start another paid run.
+        sessions.ai = String(sent.init.headers.Authorization).slice(7);
+        r = await call('GET', '/api/v1/history', 'ai');
+        assert.strictEqual(r.status, 401, `the AI token is a Network session: ${r.status}`);
+        r = await call('POST', '/api/v1/history/analysis', 'ai', { period: 'week' });
+        assert.strictEqual(r.status, 401); assert.strictEqual(calls.length, 1, 'the AI token starts no run');
+        r = await call('PUT', '/api/v1/history/settings', 'ai', { ai_allowed: false });
+        assert.strictEqual(r.status, 401); assert.strictEqual(await aiChoice(), 1);
         assert.strictEqual(sent.body.workflow, 'ai.chat');
         assert.deepStrictEqual(sent.body.options, { cache: false }, 'AI keeps no cached copy');
         assert.match(String(sent.body.idempotency_key), /^history-ai-[0-9a-f]{32}$/, 'a replay key, so a retry cannot start a second run');

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const { once } = require('node:events');
 const { mount, render, dayOf, createDay } = require('../server/ai-activity-page');
+const { parse: parseExamples } = require('../server/ai-work-examples');
 const FROM = Date.parse('2026-12-25T21:00:00Z'), HOUR = 3600000;
 const period = (n) => ({ total: n, work: [{ workflow: 'live.moments.pick', n }], facts: { average_ms: 2000, timed_runs: n, own_runs: n, lent_runs: 0, located_runs: n } });
 const answer = () => ({ from: new Date(FROM).toISOString(), as_of: new Date(FROM + 24 * HOUR).toISOString(), hours: 24, ...period(240),
@@ -66,7 +67,48 @@ async function main() {
         current = day;
         const response = await fetch(base + '/api/v1/ai/work', { headers: { Origin: 'https://openvibe.live' } });
         assert.equal(response.headers.get('access-control-allow-origin'), 'https://openvibe.live');
-        assert.deepEqual(await response.json(), { as_of: new Date(day.to).toISOString(), total: 240, previous_total: 200, last_week_total: 120, latest: { site: 'live', ...examples.live[0] } });
+        assert.deepEqual(await response.json(), { as_of: new Date(day.to).toISOString(), total: 240, kinds: [{ key: 'stream', label: 'Stream work', count: 240 }, { key: 'search', label: 'Pages read', count: 0 }, { key: 'writing', label: 'Writing and ideas', count: 0 }], previous_total: 200, last_week_total: 120, latest: { site: 'live', ...examples.live[0] } });
+        // Compact card's three kinds come from this same released 24h period. No sample, estimate or second source.
+        const work = [
+            ['live.moments.pick', 1000], ['live.rundown.segment', 100], ['ai.embed', 600], ['ai.summarize', 50],
+            ['trade.summarize_market_context', 50], ['blog.draft_post', 100], ['news.summarize_story', 70], ['food.suggest_recipes', 26],
+        ].map(([workflow, n]) => ({ workflow, n }));
+        current = dayOf({ ...answer(), total: 1996, work, by_hour: answer().by_hour.map((h, i) => ({ ...h, n: i === 23 ? 1996 : 0, work: i === 23 ? work : [] })) });
+        const readWork = async () => (await fetch(base + '/api/v1/ai/work')).json();
+        const grouped = await readWork();
+        assert.equal(grouped.total, 1996);
+        assert.deepEqual(grouped.kinds, [
+            { key: 'stream', label: 'Stream work', count: 1100 }, { key: 'search', label: 'Pages read', count: 600 },
+            { key: 'writing', label: 'Writing and ideas', count: 296 },
+        ]);
+        assert.equal(grouped.kinds.reduce((sum, k) => sum + k.count, 0), grouped.total);
+        assert.equal(grouped.as_of, new Date(FROM + 24 * HOUR).toISOString(), 'the completed 24h boundary is unchanged');
+        const complete = current;
+        for (const [previous, expected] of [[null, null], [{ total: 0 }, 0], [{ total: 2500 }, 2500], [{ total: 1500 }, 1500], [{ total: -1 }, null], [{ total: '300' }, null]]) {
+            current = { ...complete, previous };
+            assert.equal((await readWork()).previous_total, expected, 'comparison remains a real total, never a made-up delta');
+        }
+        current = dayOf({ ...answer(), ...period(0), by_hour: answer().by_hour.map(h => ({ ...h, n: 0, work: [] })) });
+        assert.equal((await readWork()).total, 0);
+        assert.deepEqual((await readWork()).kinds.map(k => k.count), [0, 0, 0], 'actual zero is three known zeroes');
+        for (const values of [undefined, { ...complete.values, search: null }, { ...complete.values, search: -1 }, { ...complete.values, search: 601 }]) {
+            current = { ...complete, values };
+            assert.equal((await readWork()).kinds, null, 'unconfirmed or inconsistent breakdown is not zero');
+        }
+        current = { ...complete, total: -1 };
+        const badTotal = await fetch(base + '/api/v1/ai/work');
+        assert.equal(badTotal.status, 503); assert.equal(badTotal.headers.get('cache-control'), 'no-store');
+        current = complete;
+        // The latest link still comes from the anonymous public list parser. Unpublished/non-AI, invalid addresses,
+        // unknown dates and private fields do not become the newest result or a link.
+        const moment = { kind: 'clip', ai: true, title: 'A current public clip', href: 'https://openvibe.video/c/7', created_at: '2026-12-26T20:55:00Z', prompt: 'private-fixture' };
+        results = { live: parseExamples('live', { items: [moment, { ...moment, title: 'Not an AI result', ai: false }, { ...moment, title: 'Foreign private result', href: 'https://fixture.invalid/private' }] }) };
+        const shown = await readWork();
+        assert.deepEqual(shown.latest, { site: 'live', title: 'A current public clip', url: 'https://openvibe.video/c/7', published_at: '2026-12-26T20:55:00.000Z' });
+        assert.doesNotMatch(JSON.stringify(shown), /private-fixture|Foreign private result|Not an AI result/);
+        results = { live: parseExamples('live', { items: [{ ...moment, href: 'https://fixture.invalid/private' }, { ...moment, created_at: 'unknown' }] }) };
+        assert.equal((await readWork()).latest, null);
+        current = day;
         // latest-needs-date: an undated Food dish stays in its card but is never the feed's latest result.
         const dish = { title: 'An undated dish', url: 'https://openvibe.food/recipes/library/dish', published_at: null };
         results = { food: [dish] };

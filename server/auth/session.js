@@ -15,9 +15,20 @@ const { verifyDockSession, hasScope } = require('./dock-tokens');
 
 const GRACE_MS = 60 * 24 * 60 * 60 * 1000;      // renewable for 60 days after the token's exp
 
-/** Claims of a user session token, as opposed to a FedCM assertion or a service/app token. */
+// Every session Network signs names Network among its audiences (auth/routes.js signToken, the OAuth session in
+// oauth-routes.js issueTokenPair). The same key also signs a person's tokens for others alone: an app's OIDC id_token
+// (aud = its client id), history's minute-long openvibe.ai token, a shared item's viewer token for its service. Those
+// carry the person's sub and no typ, so without this they passed as a renewable Network session (an app could change
+// the person's settings; a service handed a minute-long token could renew it here into a full session).
+const NETWORK_AUDIENCE = 'openvibe.network';
+function namesNetwork(aud) {
+    if (aud === undefined) return true;   // no token Network signs for a person lacks aud; hand-made test tokens do
+    return (Array.isArray(aud) ? aud : [aud]).includes(NETWORK_AUDIENCE);
+}
+
+/** Claims of a user session token, as opposed to a FedCM assertion, a service/app token or a token for another audience. */
 function isUserSessionClaims(decoded) {
-    return !!decoded && typeof decoded === 'object' && decoded.typ === undefined && decoded.actor_type === undefined;
+    return !!decoded && typeof decoded === 'object' && decoded.typ === undefined && decoded.actor_type === undefined && namesNetwork(decoded.aud);
 }
 
 async function verifySession(token, { db, publicKey, config }) {

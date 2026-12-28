@@ -653,6 +653,7 @@ const notifyAccountData = async (userId, n) => await notificationService.create(
     const guard = require('./identity/principals').guard;
     const dataRouters = accountData.routers({
         requireAuth, staffClaims: require('./auth/staff-claims').staffClaims, dir: ACCOUNT_EXPORT_DIR, notify: notifyAccountData,
+        emailService, baseUrl: config.baseUrl,
         contributeGuard: guard('network.account.export.contribute'), confirmGuard: guard('network.account.deletion.confirm'),
     });
     // The deletion banner on every Network page reads GET /deletion once per page; it is a read-only, signed-in
@@ -1068,7 +1069,11 @@ require('./developer/confirmations').start(db);
 let feedApi = null;
 let termDiscovery = null;
 {
-    const actions = require('./actions').createActions({ db, selfToken, urls: {
+    // The queue's sources (server/actions/sources.js): the four built in, plus any typed in OV_ACTIONS_SOURCES (empty by
+    // default), each checked against openvibe-contracts; the built-ins keep their own URLs below.
+    const actionSources = require('./actions/sources').sourcesFrom(process.env);
+    const actions = require('./actions').createActions({ db, selfToken, sources: actionSources.sources, refused: actionSources.refused, urls: {
+        ...actionSources.urls,
         actor: process.env.OV_ACTOR_INTERNAL_URL || 'http://127.0.0.1:4950',
         codes: process.env.OV_CODES_INTERNAL_URL || 'http://127.0.0.1:4900',
         ai: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700',
@@ -1273,7 +1278,7 @@ app.get('/u/:subject_id', rateLimit({ windowMs: 60_000, max: 120 }), publicProfi
 // The OpenVibe Frame: analytics-ranked navigation + footer copy for every site (server/frame).
 // /api/chrome is the old name, kept for copies of openvibe-shared older than 1.11.0.
 // The menu's day counts (Report's daily activity): the strip's "today" counts reuse the same cached read.
-const frameToday = require('./frame/today').createToday({ reportUrl: config.services.report.internalUrl });
+const frameToday = require('./frame/today').createToday({ db, presence: require('./frame/seen'), reportUrl: config.services.report.internalUrl });
 const frameService = await require('./frame/service').createFrameService(db, config, analytics, { privateKey, issuer: config.jwt.issuer, selfToken, requireAuth, today: () => frameToday.get(), feed: feedApi });
 app.use('/api/v1/frame/today', rateLimit({ windowMs: 60_000, max: 240 }), frameToday.router);
 const frameLimit = rateLimit({ windowMs: 60_000, max: 240 });

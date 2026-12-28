@@ -8,6 +8,7 @@
  *   GET /api/v1/feed/examples
  *   GET /api/v1/feed/wall?limit=&cursor=          the menu's older wall, the same rows and ids
  *   GET /api/v1/feed/sites                        each site's live line ("79 new today", "3 live now"), kept 5 minutes
+ *   GET /api/v1/feed/badges/quests/:id.svg         a square public Quest emblem, from its configured origin
  *
  * Signed out returns public items only; signed in reads the person's follows (Following) and ranks
  * For you by follows, what they open (Network's cross-site history) and freshness. A private or
@@ -17,8 +18,10 @@
  */
 const express = require('express');
 const store = require('./store');
+const { isAchievementRef } = require('./achievement-contract');
 const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
+const { createQuestBadges } = require('./quest-badges');
 const { createFeedSources } = require('./sources');
 const { createEffects } = require('./effects');
 const { createEventsPull } = require('./events');
@@ -145,6 +148,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     const effects = createEffects({ baseUrl: (config.feed && config.feed.inventoryUrl) || '', fetchImpl, now });
     // A store's picture (Deals) on an address every site's img-src allows: Network's (server/feed/pictures.js).
     const pictures = createPictures({ privateKey, baseUrl: config.baseUrl || issuer || 'https://openvibe.network', now });
+    const questBadges = createQuestBadges({ questUrl: config.feed?.questUrl, fetchImpl });
     let started = false;
     const daysAgo = (n) => new Date(now() - n * 86400000).toISOString();
     // A scoped read (a site's own Feed page, a chip, Following, a search): 60 days of every row, and back a year the rows
@@ -502,6 +506,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     router.get('/sites', handleSites);
     router.get('/search', handleSearch);
     router.get('/picture', (req, res, next) => pictures.handle(req, res).catch(next));
+    router.get('/badges/quests/:id.svg', (req, res, next) => questBadges.handle(req, res).catch(next));
     // GET /api/v1/feed/items/ref?service=&type=&id= (12-11): one public item by its source, as a card, for Community's
     // forum (the Around OpenVibe board shows an item's title, picture and link over its thread). 404 for anything not
     // public. Public, cached a minute.
@@ -512,15 +517,16 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             if (!/^[a-z][a-z0-9-]{0,39}$/.test(service) || !/^[a-z][a-z0-9_-]{0,39}$/.test(type) || !/^[A-Za-z0-9._:~/-]{1,300}$/.test(id)) {
                 return res.status(400).send('{"error":"service, type and id","code":"feed.ref_invalid"}');
             }
-            const row = await db.prepare(`SELECT ${store.COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? AND visibility = 'public' LIMIT 1`)
+            const row = await db.prepare(`SELECT ${store.COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? AND visibility = 'public' AND NOT EXISTS (SELECT 1 FROM users u WHERE u.subject_id = feed_items.actor_subject AND (u.deleted_at IS NOT NULL OR COALESCE(u.is_test, 0) = 1)) LIMIT 1`)
                 .get(service, type, id);
             const avatar = service === 'network' && type === 'avatar';
-            const cache = avatar ? 'no-store' : 'public, max-age=60';
+            const cache = avatar || isAchievementRef(service, type) ? 'no-store' : 'public, max-age=60';
             if (!row || !await require('../profile/pictures').visible(db, row, avatarFetch)) { res.set('Cache-Control', cache); return res.status(404).send('{"error":"No such public item","code":"feed.not_found"}'); }
+            const person = row.actor_subject ? await db.prepare('SELECT display_name, username FROM users WHERE subject_id = ? AND deleted_at IS NULL').get(row.actor_subject) : null;
             const card = cardOf(row, null);
             res.set('Cache-Control', cache);
             return res.json({ item: { id: card.id, title: card.title, url: card.url, site: card.site, site_name: card.site_name, kind: card.kind,
-                picture: card.media && card.media.thumb ? card.media.thumb : null, by: row.actor_name || null, at: card.at } });
+                picture: card.media && card.media.thumb ? card.media.thumb : null, by: person?.display_name || person?.username || row.actor_name || null, subject: card.subject, at: card.at, ...(card.achievements ? { achievements: card.achievements } : {}) } });
         } catch (err) { return next(err); }
     });
     // 11-14: the cards a person saw, as views in Media's one store (feed/views-beacon.js); a beacon, so text/plain is read too.

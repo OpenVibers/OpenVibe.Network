@@ -13,7 +13,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const jwt = require('jsonwebtoken');
-const { checkSessionUser } = require('../auth/session');
+const { checkSessionUser, isUserSessionClaims } = require('../auth/session');
 const { ensureUserSubject } = require('../identity/subjects');
 
 const MAX_PER_USER = 20000;          // oldest rows beyond this are trimmed on write
@@ -126,8 +126,10 @@ function titleIsAddress(title, url) {
 }
 // The person's own sign-in on the account site, not an app's token on their behalf (identity/emails.js ownerOnly, the
 // same rule): only that turns the AI choice on or off and only that is handed an AI token that spends for them.
+// A token for another audience (an app's OIDC id_token, the AI token below) is no session of Network's at all
+// (auth/session.js isUserSessionClaims, which the guard in front of these routes applies too).
 function ownSession(claims) {
-    if (!claims || typeof claims !== 'object' || claims.typ !== undefined || claims.actor_type !== undefined) return { status: 401, error: 'Sign in again to use this' };
+    if (!isUserSessionClaims(claims)) return { status: 401, error: 'Sign in again to use this' };
     if (claims.client_id && claims.client_id !== 'my') return { status: 403, error: 'session_required' };
     return null;
 }
@@ -458,4 +460,4 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
     return router;
 }
 
-module.exports = { createHistoryRoutes, agentsLastRead, aiLastRead, ensureSchema, allowedUrl, serviceFromUrl, titleIsAddress, SERVICE_LABELS, TYPES };
+module.exports = { createHistoryRoutes, agentsLastRead, aiLastRead, aiPersonToken, ensureSchema, allowedUrl, serviceFromUrl, titleIsAddress, SERVICE_LABELS, TYPES };
