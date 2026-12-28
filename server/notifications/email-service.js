@@ -12,6 +12,11 @@ const glyphs = require('openvibe-shared/glyphs');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 
 const { notificationMail, digestMail } = require('./mail-frame');
+const { EMAIL_PAGE } = require('./notification-service');
+// The queue reads at most this many pages of pending rows per pass (see _processQueue).
+const QUEUE_PAGES = 10;
+// A Resend call that has not answered by then has failed: the row stays pending for the next pass.
+const RESEND_TIMEOUT_MS = 30_000;
 
 /**
  * Send an email via the Resend REST API.
@@ -48,6 +53,7 @@ function resendSend(apiKey, { from, to, subject, html, text }) {
                 }
             });
         });
+        req.setTimeout(RESEND_TIMEOUT_MS, () => req.destroy(new Error('Resend API timed out')));
         req.on('error', reject);
         req.write(payload);
         req.end();
@@ -349,49 +355,68 @@ class EmailService {
 
     /**
      * Process the email queue — finds critical notifications not yet emailed.
+     * One pass at a time: the 2-minute timer starts the next pass while a slow send of this one still runs, and that
+     * pass would read the same un-emailed rows and send them a second time.
      * @param {import('./notification-service').NotificationService} notifService
      */
     async processQueue(notifService) {
         await this.ready;
         if (!this.isEnabled) return;
+        if (this._queueRunning) return;
+        this._queueRunning = true;
+        try { await this._processQueue(notifService); } finally { this._queueRunning = false; }
+    }
 
-        const pending = await notifService.getPendingEmails();
-        if (pending.length === 0) return;
-
-        console.log(`[Email] Processing ${pending.length} pending email(s)...`);
-
+    async _processQueue(notifService) {
+        // Page on past rows held for now (quiet hours, a daily cap): a full page of one person's held rows used to keep
+        // everyone else's email waiting until they went stale or the window ended. At most QUEUE_PAGES pages are read
+        // and at most one page of sends is tried per pass, as before.
+        let after = null;
+        let tried = 0;
         let skipped = 0;
-        for (const notif of pending) {
-            const digest = notifService.isDigest ? await notifService.isDigest(notif) : false;
-            if (!(await notifService.shouldEmail(notif))) {
-                // A digested notification stays pending for runDigests(); anything else will never email.
-                if (!digest) await notifService.markEmailed(notif.id);
-                continue;
+        let stop = false;
+        for (let page = 0; page < QUEUE_PAGES && !stop; page++) {
+            const pending = await notifService.getPendingEmails(after);
+            if (!pending.length) break;
+            if (page === 0) console.log(`[Email] Processing ${pending.length} pending email(s)...`);
+            for (const notif of pending) {
+                const digest = notifService.isDigest ? await notifService.isDigest(notif) : false;
+                if (!(await notifService.shouldEmail(notif))) {
+                    // A digested notification stays pending for runDigests(); anything else will never email.
+                    if (!digest) await notifService.markEmailed(notif.id);
+                    continue;
+                }
+                // The guard first: a go-live that is stale or already emailed is marked done even inside quiet hours, so
+                // held rows that will never send do not stay at the front of the queue.
+                const why = notifService.emailGuard ? await notifService.emailGuard(notif) : null;
+                if (why) {
+                    // Caps: leave the row un-emailed only if the cap may lift (it won't for stale/dup).
+                    if (why === 'stale' || why === 'dup') await notifService.markEmailed(notif.id);
+                    skipped++;
+                    // The network-wide cap holds every row: nothing further in this pass can send.
+                    if (why === 'global-cap') { stop = true; break; }
+                    continue;
+                }
+                // Quiet hours hold a normal email until the window ends; a critical one breaks through.
+                if (notif.priority !== 'critical' && notifService.inQuietHours && await notifService.inQuietHours(notif.user_id)) {
+                    skipped++;
+                    continue;
+                }
+                const subject = notif.type === 'STREAM_LIVE'
+                    ? `🔴 ${notif.sender_name || 'A streamer you follow'} is live${notif.message ? ': ' + String(notif.message).slice(0, 80) : ''}`
+                    : `🔥 OpenVibe — ${notif.title}`;
+                tried++;
+                const sent = await this.sendNotificationEmail({
+                    to: notif.email,
+                    username: notif.display_name || notif.username,
+                    subject,
+                    notification: notif,
+                });
+                if (sent) await notifService.markEmailed(notif.id);
+                if (tried >= EMAIL_PAGE) { stop = true; break; }
             }
-            // The guard first: a go-live that is stale or already emailed is marked done even inside quiet hours, so
-            // held rows that will never send do not stay at the front of the queue.
-            const why = notifService.emailGuard ? await notifService.emailGuard(notif) : null;
-            if (why) {
-                // Caps: leave the row un-emailed only if the cap may lift (it won't for stale/dup).
-                if (why === 'stale' || why === 'dup') await notifService.markEmailed(notif.id);
-                skipped++;
-                continue;
-            }
-            // Quiet hours hold a normal email until the window ends; a critical one breaks through.
-            if (notif.priority !== 'critical' && notifService.inQuietHours && await notifService.inQuietHours(notif.user_id)) {
-                skipped++;
-                continue;
-            }
-            const subject = notif.type === 'STREAM_LIVE'
-                ? `🔴 ${notif.sender_name || 'A streamer you follow'} is live${notif.message ? ': ' + String(notif.message).slice(0, 80) : ''}`
-                : `🔥 OpenVibe — ${notif.title}`;
-            const sent = await this.sendNotificationEmail({
-                to: notif.email,
-                username: notif.display_name || notif.username,
-                subject,
-                notification: notif,
-            });
-            if (sent) await notifService.markEmailed(notif.id);
+            if (pending.length < EMAIL_PAGE) break;
+            after = pending[pending.length - 1];
         }
         if (skipped) console.log(`[Email] ${skipped} notification email(s) held back (quiet hours/stale/dup/caps)`);
     }

@@ -67,11 +67,12 @@ const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
     await insert.run(dana, 4, 'STREAM_LIVE', 'stream', 'high', 'Kim is live!', 3000, 'Kim', 'live', 'https://openvibe.live/@kim', stamp(now - 60e3));
     sent.length = 0;
     await email.processQueue(notifications);
-    assert.strictEqual(sent.length, 0, 'nothing of owl\'s is sent in quiet hours');
+    // The queue pages on past owl's held rows, so dana's alert goes out on this same pass; none of owl's does.
+    assert.deepStrictEqual(sent.map((o) => o.to), ['dana@example.test'], 'nothing of owl\'s is sent in quiet hours, and dana\'s alert goes out');
     assert.strictEqual((await db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = 3 AND is_emailed = 0').get()).c, 0, 'the stale alerts are marked done, quiet hours or not');
-    await email.processQueue(notifications);
-    assert.deepStrictEqual(sent.map((o) => o.to), ['dana@example.test'], 'the next pass reaches dana\'s alert');
     assert.strictEqual(await pending(dana), 1);
+    await email.processQueue(notifications);
+    assert.strictEqual(sent.length, 1, 'the next pass has nothing left to send');
 
     console.log = log;
     console.log('email queue: critical first, and stale alerts held for quiet hours are marked done');

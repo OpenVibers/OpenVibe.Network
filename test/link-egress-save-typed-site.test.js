@@ -62,6 +62,17 @@ function fakePage(saved) {
     assert.deepStrictEqual(bad.puts[0].excluded_sites, ['shop.example'], 'the saved rules are kept');
     assert.strictEqual(bad.status.textContent, 'Browsing settings saved.');
 
+    // Something that cleans to nothing ("https://", "/mybank") is still not a site: the same warning, nothing sent.
+    for (const v of ['https://', '/mybank', 'www.', '#mybank']) {
+        const p = fakePage(saved);
+        await new Promise((r) => setImmediate(r));
+        p.site.value = v;
+        await p.submit();
+        assert.strictEqual(p.puts.length, 0, `nothing is saved while the box holds ${JSON.stringify(v)}`);
+        assert.strictEqual(p.status.textContent, 'Type a site like mybank.com.', `the warning shows for ${JSON.stringify(v)}`);
+        assert.strictEqual(p.site.value, v, 'what was typed stays in the box to fix');
+    }
+
     // An empty box saves as before.
     const empty = fakePage(saved);
     await new Promise((r) => setImmediate(r));

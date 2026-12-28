@@ -133,8 +133,10 @@
         if (!loaded) { status.textContent = 'Sign in to change your browsing settings.'; return; }
         // 12-24: a site in the box that is not a site ("mybank") keeps its warning and saves nothing; it used to send
         // the old rules and say "saved", so the person believed that site had its own rule.
-        const typed = siteInput ? cleanSite(siteInput.value) : '';
-        if (typed && !SITE.test(typed)) { addRule(); return; }
+        // What is in the box decides, not what is left once cleaned: "https://" or "/mybank" clean to nothing and are
+        // still not a site.
+        const typed = siteInput ? String(siteInput.value || '').trim() : '';
+        if (typed && !SITE.test(cleanSite(typed))) { addRule(); return; }
         if (typed) addRule();
         const excluded = list ? rules.filter((r) => r.via === 'openvibe').map((r) => r.site)
             : String((form.elements.sites || {}).value || '').split(/[\s,]+/).filter(Boolean);
