@@ -570,9 +570,10 @@
                         return;
                     }
                     // A history read that failed keeps the list already on screen (this account's own: another's
-                    // went in forOther), never an empty one in its place.
+                    // went in forOther), never an empty one in its place. An earlier empty answer is not kept: it
+                    // would say "No activity yet" over a history this read could not get (Vibes just added, say).
                     if (fresh && fresh.state && fresh.state.activity === 'unavailable' && DATA && dataWho === who
-                        && !(DATA.state && DATA.state.activity === 'unavailable') && Array.isArray(DATA.activity)) {
+                        && !(DATA.state && DATA.state.activity === 'unavailable') && Array.isArray(DATA.activity) && DATA.activity.length > 0) {
                         fresh.activity = DATA.activity;
                         fresh.activity_source = DATA.activity_source;
                         fresh.state = { ...fresh.state, activity: 'open' };

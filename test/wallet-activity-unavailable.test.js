@@ -152,6 +152,17 @@ async function pagePart() {
         await w.answer(wallet([], 'open'));
         assert.match(w.emptyText(), /^No activity yet\./);
     }
+    // No history a moment ago (then Vibes added, the sheet reads the wallet again): a read that cannot get the history
+    // now says so. The earlier empty answer is not kept as "No activity yet" over a history it could not read.
+    {
+        const w = await walletPage();
+        await w.answer(wallet([], 'open'));
+        assert.match(w.emptyText(), /^No activity yet\./);
+        await w.shownAgain();
+        assert.equal(w.wallets.length, 2, 'the wallet is read again');
+        await w.answer(wallet([], 'unavailable'));
+        assert.equal(w.emptyText(), "Your activity couldn't load right now.", 'an empty list is not kept over a failed read');
+    }
     // The list is on screen; a later read cannot get the history: the list stays, with no empty words over it. A read
     // that gets it again replaces it as before.
     {
