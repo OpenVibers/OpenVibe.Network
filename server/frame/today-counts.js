@@ -14,7 +14,12 @@ periods AS (
   SELECT occurred_at, CASE
     WHEN source_service='live' AND source_type='stream' THEN 'streams'
     WHEN (source_service='blog' AND source_type='post') OR (source_service='community' AND kind='post') THEN 'posts'
-    WHEN source_service='media-hub' AND source_type='video' THEN 'videos' END AS metric
+    WHEN source_service='media-hub' AND source_type='video' THEN 'videos'
+    WHEN source_service='live' AND source_type='recording' THEN 'recordings'
+    WHEN source_service='live' AND source_type='clip' THEN 'clips'
+    WHEN source_service='live' AND source_type='episode' THEN 'stories'
+    WHEN source_service='deals' AND source_type='offer' THEN 'deals'
+    WHEN source_service='work' AND source_type='job' THEN 'jobs' END AS metric
   FROM feed_items f CROSS JOIN bounds
   WHERE f.occurred_at >= midnight - interval '336 hours' AND f.occurred_at <= t
     AND f.visibility='public'
@@ -31,16 +36,27 @@ periods AS (
 SELECT i, (SELECT members FROM online) AS members,
        count(*) FILTER (WHERE metric='streams') AS streams,
        count(*) FILTER (WHERE metric='posts') AS posts,
-       count(*) FILTER (WHERE metric='videos') AS videos
+       count(*) FILTER (WHERE metric='videos') AS videos,
+       count(*) FILTER (WHERE metric='recordings') AS recordings,
+       count(*) FILTER (WHERE metric='clips') AS clips,
+       count(*) FILTER (WHERE metric='stories') AS stories,
+       count(*) FILTER (WHERE metric='deals') AS deals,
+       count(*) FILTER (WHERE metric='jobs') AS jobs
 FROM periods LEFT JOIN eligible ON
   (i<14 AND occurred_at>=lo AND occurred_at<hi) OR (i=14 AND occurred_at>lo AND occurred_at<=hi)
 GROUP BY i ORDER BY i`;
 
+// What people made first, then what the sites found. The menu shows the first eight that are not zero.
 const CARDS = [
     ['now', 'Here now', 'https://openvibe.network/'],
     ['streams', 'Streams', 'https://openvibe.live/'],
+    ['recordings', 'Recordings', 'https://openvibe.video/'],
+    ['clips', 'Clips', 'https://openvibe.live/clips'],
     ['posts', 'Posts', 'https://openvibe.network/feed'],
     ['videos', 'New videos', 'https://openvibe.video/'],
+    ['stories', 'Stories', 'https://openvibe.live/rundown'],
+    ['deals', 'New deals', 'https://openvibe.deals/'],
+    ['jobs', 'New jobs', 'https://openvibe.work/'],
 ];
 
 async function localStats(db, presence, at) {

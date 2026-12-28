@@ -39,7 +39,9 @@ const seen = require('../server/frame/seen');
     await db.prepare("INSERT INTO feed_withdrawals (source_service,source_type,source_id,withdrawn) VALUES ('blog','post',?,true)").run(withdrawn);
     const unlisted = await add('media-hub','video','video',start);
     await db.prepare("INSERT INTO feed_item_misses (item_id) SELECT id FROM feed_items WHERE source_service='media-hub' AND source_id=?").run(unlisted);
-    await add('live','recording','video',start); // not a separate new upload
+    await add('live','recording','video',start); // not a separate new upload: a recording
+    await add('live','clip','clip',start); await add('live','episode','rundown',midnight-1);
+    await add('deals','offer','deal',start); await add('deals','offer','deal',start); await add('work','job','work',start);
     // Daily peak rows cannot identify the overlap across midnight, or exclude test participants.
     await db.prepare('INSERT INTO feed_peaks (day,peak,peak_at,members_day,guests_day) VALUES (?,?,?,?,?)')
         .run('2026-12-19',15,iso(midnight-2*hour),90,22);
@@ -59,10 +61,11 @@ const seen = require('../server/frame/seen');
         assert.equal(res.headers.get('cache-control'),'public, max-age=300');
         const body=await res.json();
         assert.equal(body.title,'OpenVibe in the last 24 hours');
-        assert.deepEqual(body.stats.map(s=>s.id),['now','streams','posts','videos']);
-        assert.deepEqual(body.stats.map(s=>s.value),[2,2,2,0]);
+        assert.deepEqual(body.stats.map(s=>s.id),['now','streams','recordings','clips','posts','videos','stories','deals','jobs']);
+        assert.deepEqual(body.stats.map(s=>s.value),[2,2,1,1,2,0,1,2,1]);
         assert.deepEqual(body.stats.map(s=>s.series),[
-            Array(14).fill(null),[1,...Array(12).fill(0),2],[...Array(13).fill(0),1],Array(14).fill(0)
+            Array(14).fill(null),[1,...Array(12).fill(0),2],Array(14).fill(0),Array(14).fill(0),[...Array(13).fill(0),1],Array(14).fill(0),
+            [...Array(13).fill(0),1],Array(14).fill(0),Array(14).fill(0)
         ]);
         for(const stat of body.stats) {
             assert.deepEqual(Object.keys(stat).sort(),['href','id','label','series','value']);
