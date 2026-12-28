@@ -132,6 +132,30 @@ const valid = (e) => {
     assert.deepStrictEqual([(await bobIn()).online, (await bobIn()).site], [false, null], '"Show my status" off: the same');
     await presence.update(db, BOB, { show_status: true });
     assert.deepStrictEqual([(await bobIn()).online, (await bobIn()).site], [true, 'live'], 'shown again: online again');
+
+    // ── A block between the two hides each from the other, whoever made it, even beside a friend row left over ──
+    // (rows from before a block ended the friendship: written here straight into the tables, as such a row is)
+    seen.seenMember(ANN, 'chat');
+    seen.seenMember(CAT, 'games');
+    const annIn = async () => (await call('GET', '/api/v1/me/friends', { headers: await as(2) })).body.mutual.find((p) => p.subject === ANN);
+    const catIn = async () => (await call('GET', '/api/v1/me/friends', { headers: await as(1) })).body.mutual.find((p) => p.subject === CAT);
+    assert.deepStrictEqual([(await annIn()).online, (await annIn()).site], [true, 'chat'], 'before the block, Bob sees Ann online');
+    const at = new Date().toISOString();
+    const leftBlock = async (blocker, blocked) => await db.prepare('INSERT INTO user_blocks (blocker_subject, blocked_subject, active, revision, created_at, updated_at) VALUES (?, ?, 1, 1, ?, ?)').run(blocker, blocked, at, at);
+    const unblock = async () => await db.prepare('DELETE FROM user_blocks WHERE (blocker_subject = ? AND blocked_subject = ?) OR (blocker_subject = ? AND blocked_subject = ?)').run(ANN, BOB, BOB, ANN);
+    await leftBlock(BOB, ANN);
+    assert.ok((await bobIn()), 'the friend row is still there beside the block');
+    assert.deepStrictEqual([(await bobIn()).online, (await bobIn()).site], [false, null], 'Bob blocked Ann: Ann does not see him online, nor where');
+    assert.deepStrictEqual([(await annIn()).online, (await annIn()).site], [false, null], 'and Bob, who blocked, does not see Ann either');
+    assert.deepStrictEqual([(await catIn()).online, (await catIn()).site], [true, 'games'], 'a friend with no block is still seen');
+    await unblock();
+    await leftBlock(ANN, BOB);
+    assert.deepStrictEqual([(await bobIn()).online, (await bobIn()).site], [false, null], 'Ann blocked Bob: she does not see him');
+    assert.deepStrictEqual([(await annIn()).online, (await annIn()).site], [false, null], 'and he does not see her');
+    await db.prepare('UPDATE user_blocks SET active = 0 WHERE blocker_subject = ? AND blocked_subject = ?').run(ANN, BOB);
+    assert.deepStrictEqual([(await bobIn()).online, (await bobIn()).site], [true, 'live'], 'the block lifted: seen again');
+    assert.deepStrictEqual([(await annIn()).online, (await annIn()).site], [true, 'chat'], 'both ways');
+    await unblock();
     seen.reset();
 
     // ── Removing: the friendship ends and the pair is told ──
