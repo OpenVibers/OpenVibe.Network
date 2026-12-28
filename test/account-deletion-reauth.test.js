@@ -151,7 +151,7 @@ assert.ok(init.indexOf('if (isReauth)') < init.indexOf('if (hasAccounts)'), 'the
 assert.match(init, /if \(isReauth\)[\s\S]*?back\.style\.display = 'none'/, 'no "back to saved accounts" shortcut in reauth');
 assert.match(login, /guardScheduledDeletion\(data\.token, \(\) => finishSignIn\(data\)\)/, 'a password sign-in checks a scheduled deletion first');
 assert.match(login, /guardScheduledDeletion\(validToken, \(\) => continueAsAccount/, 'a saved-account sign-in checks it too');
-assert.match(login, /OpenVibeDeletion\.cancelDeletion\(sent, \{ onRenew: \(fresh\) => adoptRenewal\(sent, fresh\) \}\)/, 'Keep my account cancels the scheduled deletion there, carrying a renewal it makes');
+assert.match(login, /OpenVibeDeletion\.cancelDeletion\(sent, \{ onRenew: \(fresh\) => adoptRenewal\(sent, fresh\), credentials: SESSION_CHECK \}\)/, 'Keep my account cancels the scheduled deletion there, carrying a renewal it makes, without letting its answer write a cookie');
 assert.match(login, /panel-keep/, 'the sign-in page shows the same choice before continuing');
 
 // ── Every user-facing page loads the banner and the helper ──────────────────

@@ -5,7 +5,9 @@
 // "Keep my account" are such requests. The renewal is the same person's session, so it is carried to /oauth/confirm and
 // the app gets its code. A renewal answered after another account became the session, or a sign-out while the
 // keep-my-account panel is open, still sends nothing to the app; so does a late check or renewal answered after a
-// sign-out (a full one in another tab, or one that only cleared the cookies).
+// sign-out (a full one in another tab, or one that only cleared the cookies), including one that lands before the
+// renewal's answer: the page's checks go without cookies, so that answer's Set-Cookie can neither write the page cookie
+// back nor restore the httpOnly ov_sso one that /sso/check reads for other sites.
 // Runs the page's own functions (and the real public/js/account-safety.js) with stand-ins for the network and the page.
 //   node test/login-chooser-renewal.test.js
 const assert = require('assert');
@@ -35,11 +37,14 @@ const SCHEDULED = { delete_after: '2027-02-01T00:00:00Z' };
 
 /**
  * `renews(token, path)` → the fresh token the server signs for a request made with `token`, or null. A renewal sets the
- * page cookie (Set-Cookie) and answers X-OV-Token. `before(path)` runs as the request reaches the server, `after(path)`
- * once its answer (and Set-Cookie) arrived, before the page reads it.
+ * session cookies (Set-Cookie: ov_token and the httpOnly ov_sso) and answers X-OV-Token; as in a browser, the cookies are
+ * stored unless the request went with credentials: 'omit'. `meStatus` is the account check's status (401: the page
+ * asks /api/auth/refresh, which answers with `renews` and sets the cookies the same way). `before(path)` runs as the
+ * request reaches the server, `after(path)` once its answer (and Set-Cookie) arrived, before the page reads it.
  */
-function harness({ renews = () => null, deletion = null, before = () => {}, after = () => {} } = {}) {
+function harness({ renews = () => null, deletion = null, before = () => {}, after = () => {}, meStatus = 200 } = {}) {
     const calls = [];
+    let sso = '';
     const toasts = [];
     const store = new Map();
     const els = new Map();
@@ -65,14 +70,19 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
             const method = opts.method || 'GET';
             const body = opts.body ? JSON.parse(opts.body) : null;
             const bearer = ((opts.headers && opts.headers.Authorization) || '').replace(/^Bearer /, '') || null;
-            calls.push({ method, path: p, bearer, body });
+            calls.push({ method, path: p, bearer, body, credentials: opts.credentials });
             before(p, method);
             if (p === '/oauth/confirm') return answer(200, { redirect: `https://app.example/cb?code=for_${body.token}&state=s1` });
+            if (p === '/api/auth/me' && meStatus !== 200) { after(p, method); return answer(meStatus, { error: 'Session expired' }); }
             const fresh = bearer ? renews(bearer, p, method) : null;
             const headers = {};
-            if (fresh) { headers['X-OV-Token'] = fresh; ctx.document.cookie = `ov_token=${fresh}`; }
+            if (fresh) {
+                headers['X-OV-Token'] = fresh;
+                if (opts.credentials !== 'omit') { ctx.document.cookie = `ov_token=${fresh}`; sso = fresh; }
+            }
             after(p, method);
             if (p === '/api/auth/me') return answer(200, { user: { id: 7, username: 'ana' } }, headers);
+            if (p === '/api/auth/refresh' && method === 'POST') return fresh ? answer(200, { token: fresh, user: { id: 7, username: 'ana' } }) : answer(401, {});
             if (p === '/api/v1/account/deletion' && method === 'GET') return answer(200, { deletion }, headers);
             if (p === '/api/v1/account/deletion' && method === 'DELETE') return answer(200, { ok: true }, headers);
             return answer(404, {}, headers);
@@ -105,10 +115,12 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
     vm.runInContext(`${confirmSrc}\n${chooserSrc}\nthis.selectAccount = selectAccount;`, ctx);
     const saved = { id: 7, username: 'ana', token: 'tok_old' };
     store.set('openvibe_accounts', JSON.stringify([saved]));
-    const switchTo = (id, token) => { store.set('ov_token', token); store.set('openvibe_active_account', String(id)); ctx.document.cookie = `ov_token=${token}`; };
+    const switchTo = (id, token) => { store.set('ov_token', token); store.set('openvibe_active_account', String(id)); ctx.document.cookie = `ov_token=${token}`; sso = token; };
+    // POST /api/auth/logout: both session cookies cleared, the stored token left.
+    const logout = () => { ctx.document.cookie = ''; sso = ''; };
     const cookie = () => (String(ctx.document.cookie).match(/ov_token=([^;]*)/) || [])[1] || '';
     const confirmTokens = () => calls.filter((c) => c.path === '/oauth/confirm').map((c) => c.body.token);
-    return { ctx, calls, toasts, store, el, saved, switchTo, cookie, confirmTokens, left: () => left, pick: () => ctx.selectAccount(saved) };
+    return { ctx, calls, toasts, store, el, saved, switchTo, logout, cookie, sso: () => sso, confirmTokens, left: () => left, pick: () => ctx.selectAccount(saved) };
 }
 
 (async () => {
@@ -205,12 +217,17 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
             before: (p) => {
                 if (p !== '/api/auth/me') return;
                 for (const k of ['ov_token', 'openvibe_accounts', 'openvibe_active_account']) h.store.delete(k);
-                h.ctx.document.cookie = '';
+                h.logout();
             },
         });
         h.switchTo(7, 'tok_old');
         await h.pick();
         assert.deepStrictEqual(h.confirmTokens(), [], 'no code for the signed-out account');
+        // The check's late renewal answer stored no cookie: before, its Set-Cookie restored the httpOnly ov_sso cookie
+        // (no script can clear it), so /sso/check told every other OpenVibe site this browser was still signed in.
+        assert.strictEqual(h.sso(), '', 'the SSO cookie stays cleared');
+        assert.strictEqual(h.cookie(), '', 'the page cookie stays cleared');
+        assert.strictEqual(h.calls.find((c) => c.path === '/api/auth/me').credentials, 'omit', 'the check goes without cookies');
         assert.strictEqual(h.left(), null);
         assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
         assert.strictEqual(h.store.get('ov_token'), undefined, 'the renewed token is not stored');
@@ -262,6 +279,88 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
         assert.deepStrictEqual(h.confirmTokens(), []);
         assert.strictEqual(h.cookie(), '');
         assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+    }
+
+    // A cookie-only sign-out (POST /api/auth/logout) that lands BEFORE the account check's renewal answer, with a saved
+    // token expired within its grace: in a browser that answer's Set-Cookie would write the fresh token as the page
+    // cookie before the page looks, and the guard took that for this check's own renewal, so the app got a code (main's
+    // expired token got a 401). The check now goes without cookies: the cookie stays cleared, nothing is confirmed.
+    {
+        let h = null;
+        h = harness({
+            renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_fresh' : null),
+            before: (p) => { if (p === '/api/auth/me') h.logout(); },
+        });
+        h.switchTo(7, 'tok_old');
+        await h.pick();
+        assert.deepStrictEqual(h.confirmTokens(), [], 'a signed-out session gets no code');
+        assert.strictEqual(h.left(), null);
+        assert.strictEqual(h.cookie(), '', 'the cleared page cookie is not written again');
+        assert.strictEqual(h.sso(), '', 'nor the SSO cookie');
+        assert.strictEqual(h.store.get('ov_token'), 'tok_old', 'the renewal is not stored');
+        assert.strictEqual(JSON.parse(h.store.get('openvibe_accounts'))[0].token, 'tok_old', 'nor saved');
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+        assert.ok(!h.calls.some((c) => c.path === '/api/v1/account/deletion'), 'the sign-in goes no further');
+    }
+
+    // The same when the account check answers 401 and the page refreshes the token: the refresh's late answer sets the
+    // session cookies just the same, and goes without cookies too.
+    {
+        let h = null;
+        h = harness({
+            meStatus: 401,
+            renews: (t, p) => (t === 'tok_old' && p === '/api/auth/refresh' ? 'tok_fresh' : null),
+            before: (p) => { if (p === '/api/auth/refresh') h.logout(); },
+        });
+        h.switchTo(7, 'tok_old');
+        await h.pick();
+        assert.deepStrictEqual(h.confirmTokens(), []);
+        assert.strictEqual(h.cookie(), '');
+        assert.strictEqual(h.sso(), '');
+        assert.strictEqual(h.calls.find((c) => c.path === '/api/auth/refresh').credentials, 'omit');
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+    }
+
+    // A cookie-only sign-out that lands before the deletion-status read's renewal answer: adoptRenewal took a cookie
+    // equal to the fresh token for that answer's own Set-Cookie and confirmed as it. Now the read goes without cookies.
+    {
+        let h = null;
+        h = harness({
+            renews: (t, p) => (t === 'tok_old' && p === '/api/v1/account/deletion' ? 'tok_fresh' : null),
+            before: (p) => { if (p === '/api/v1/account/deletion') h.logout(); },
+        });
+        await h.pick();
+        assert.deepStrictEqual(h.confirmTokens(), []);
+        assert.strictEqual(h.cookie(), '');
+        assert.strictEqual(h.sso(), '');
+        assert.strictEqual(h.calls.find((c) => c.path === '/api/v1/account/deletion').credentials, 'omit');
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+    }
+
+    // And before "Keep my account"'s renewal answer.
+    {
+        let h = null;
+        h = harness({
+            deletion: SCHEDULED,
+            renews: (t, p, m) => (t === 'tok_old' && m === 'DELETE' ? 'tok_fresh' : null),
+            before: (p, m) => { if (m === 'DELETE') h.logout(); },
+        });
+        await h.pick();
+        await h.el('keep-account-btn').onclick();
+        await settle();
+        assert.deepStrictEqual(h.confirmTokens(), []);
+        assert.strictEqual(h.cookie(), '');
+        assert.strictEqual(h.sso(), '');
+        assert.strictEqual(h.calls.find((c) => c.method === 'DELETE').credentials, 'omit');
+    }
+
+    // The 401 → refresh path with nobody signing out still reaches the app as the refreshed token.
+    {
+        const h = harness({ meStatus: 401, renews: (t, p) => (t === 'tok_old' && p === '/api/auth/refresh' ? 'tok_fresh' : null) });
+        h.switchTo(7, 'tok_old');
+        await h.pick();
+        assert.deepStrictEqual(h.confirmTokens(), ['tok_fresh']);
+        assert.strictEqual(h.cookie(), 'tok_fresh', 'the page writes the cookie itself once the session still stands');
     }
 
     // No renewal at all: the saved token goes to the confirm as before.

@@ -564,7 +564,13 @@ async function postConfirm(token, consent, emailAddressId) {
 // this page holds while it is still the same person. Such a renewal is kept here (sent token → fresh token), and only
 // when the token sent was this browser's session at that moment: a renewal answered after a sign-out or a switch is not
 // taken for the session. Nothing else moves a token on: another account or a sign-out still does not match.
+//
+// Those requests go with the Bearer alone (credentials: 'omit', SESSION_CHECK), so the renewal's Set-Cookie is never
+// stored: a sign-out that landed while one was out (cookies cleared) would otherwise be undone by its late answer, the
+// page cookie set to the fresh token before this page could look, and the httpOnly ov_sso one that /sso/check reads
+// restored where no script can clear it. The page writes ov_token itself, once it knows the session still stands.
 const sessionRenewals = new Map();
+const SESSION_CHECK = 'omit';
 
 /** The token `token` was renewed to on this page (following each renewal), or `token` itself. */
 function renewedToken(token) {
@@ -582,11 +588,10 @@ function adoptRenewal(sent, fresh) {
     let stored = null;
     try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
     if (stored !== sent) return;
-    // The page cookie must still be this session too: the sent token, or the fresh one this answer's Set-Cookie wrote.
-    // An empty or other cookie is a sign-out (POST /api/auth/logout clears only the cookies and leaves the stored token)
-    // or a switch that landed meanwhile; writing the cookie again here would sign that session back in.
-    const cookie = pageCookieToken();
-    if (cookie !== sent && cookie !== fresh) return;
+    // The page cookie must still be this session too: the sent token (the answer was not allowed to write it). An empty
+    // or other cookie is a sign-out (POST /api/auth/logout clears only the cookies and leaves the stored token) or a
+    // switch that landed meanwhile; writing the cookie again here would sign that session back in.
+    if (pageCookieToken() !== sent) return;
     sessionRenewals.set(sent, fresh);
     try { localStorage.setItem('ov_token', fresh); } catch { /* private mode */ }
     setAuthCookie(fresh);
@@ -787,13 +792,15 @@ function sessionAtPick(account) {
  * renewed or refreshed token, or the saved one). A sign-out in another tab while the check was out removes the saved
  * account (the sign-out fanout clears openvibe_accounts, ov_token and the cookie); POST /api/auth/logout alone clears
  * the cookie; a switch replaces the stored token. Then the answer is not taken: a renewal would otherwise sign the
- * account back in and confirm it to the app. The cookie may only have moved to `fresh` (this check's own Set-Cookie).
+ * account back in and confirm it to the app. The cookie must be the one seen at the pick: the check went without
+ * cookies (SESSION_CHECK), so its answer cannot have moved it, and a cookie equal to the fresh token is a sign-out
+ * undone by some other late answer, not this check.
  */
-function pickStillStands(account, at, fresh) {
+function pickStillStands(account, at) {
     const now = sessionAtPick(account);
     if (savedTokenOf(account.id) !== at.saved) return false;
     if (now.stored !== at.stored) return false;
-    return now.cookie === at.cookie || now.cookie === fresh;
+    return now.cookie === at.cookie;
 }
 
 async function selectAccount(account) {
@@ -806,6 +813,7 @@ async function selectAccount(account) {
     try {
         const checkRes = await fetch(API_BASE + '/api/auth/me', {
             headers: { Authorization: 'Bearer ' + account.token },
+            credentials: SESSION_CHECK,
         });
         if (checkRes.ok) {
             const { user } = await checkRes.json();
@@ -819,6 +827,7 @@ async function selectAccount(account) {
             const refreshRes = await fetch(API_BASE + '/api/auth/refresh', {
                 method: 'POST',
                 headers: { Authorization: 'Bearer ' + account.token, 'Content-Type': 'application/json' },
+                credentials: SESSION_CHECK,
             });
             if (refreshRes.ok) {
                 const refreshData = await refreshRes.json();
@@ -838,7 +847,7 @@ async function selectAccount(account) {
     }
 
     // Signed out (or switched) in another tab while the check was out: nothing is saved, made active or sent to the app.
-    if (!pickStillStands(account, at, validToken)) {
+    if (!pickStillStands(account, at)) {
         toast('You signed out or switched account while this was open, so nothing was sent to the app. Sign in again to continue.', 'error');
         return showAuthForm('login');
     }
@@ -870,6 +879,7 @@ function offerKeep(token, deletion, next) {
             const sent = renewedToken(token);
             const response = await fetch(API_BASE + '/api/v1/account/deletion/start-new', {
                 method: 'POST', headers: { Authorization: `Bearer ${sent}`, 'Content-Type': 'application/json' }, body: '{}',
+                credentials: SESSION_CHECK,
             });
             adoptRenewal(sent, renewalIn(response));
             const body = await response.json();
@@ -887,7 +897,7 @@ function offerKeep(token, deletion, next) {
             let result = { ok: false, body: {} };
             try {
                 const sent = renewedToken(token);
-                result = window.OpenVibeDeletion ? await window.OpenVibeDeletion.cancelDeletion(sent, { onRenew: (fresh) => adoptRenewal(sent, fresh) }) : result;
+                result = window.OpenVibeDeletion ? await window.OpenVibeDeletion.cancelDeletion(sent, { onRenew: (fresh) => adoptRenewal(sent, fresh), credentials: SESSION_CHECK }) : result;
             } catch { /* offline */ }
             if (!result.ok && result.status !== 404) {
                 keep.disabled = false;
@@ -913,9 +923,9 @@ function offerKeep(token, deletion, next) {
 async function guardScheduledDeletion(token, next) {
     if (!token || !window.OpenVibeDeletion || typeof window.OpenVibeDeletion.deletionStatus !== 'function') return next();
     let deletion = null;
-    // The read may renew the session (the cookie is set to the fresh token): that renewal is carried to the confirm.
+    // The read may renew the session (the page then sets the cookie to the fresh token): that renewal is carried to the confirm.
     const sent = renewedToken(token);
-    try { deletion = await window.OpenVibeDeletion.deletionStatus(sent, { onRenew: (fresh) => adoptRenewal(sent, fresh) }); } catch { /* offline: the sign-in still goes on */ }
+    try { deletion = await window.OpenVibeDeletion.deletionStatus(sent, { onRenew: (fresh) => adoptRenewal(sent, fresh), credentials: SESSION_CHECK }); } catch { /* offline: the sign-in still goes on */ }
     if (!deletion) return next();
     offerKeep(token, deletion, next);
 }

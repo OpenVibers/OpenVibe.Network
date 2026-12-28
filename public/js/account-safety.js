@@ -75,6 +75,9 @@
     }
 
     // A verified request may renew the session (X-OV-Token, and the cookie set to it): `onRenew(fresh)` hears of it.
+    // `options.credentials: 'omit'` sends the Bearer alone, so that renewal's Set-Cookie is not stored: a caller that
+    // decides itself whether the fresh token is still this browser's session (the sign-in page) keeps a sign-out that
+    // landed meanwhile from being undone by the late answer.
     function tellRenewal(res, options) {
         if (!options || typeof options.onRenew !== 'function') return;
         let fresh = null;
@@ -87,7 +90,7 @@
         if (!t) return null;
         const res = await fetch(base() + '/api/v1/account/deletion', {
             headers: { Authorization: 'Bearer ' + t },
-            credentials: credentials(),
+            credentials: (options && options.credentials) || credentials(),
         });
         tellRenewal(res, options);
         if (!res.ok) return null;
@@ -101,7 +104,7 @@
         const res = await fetch(base() + '/api/v1/account/deletion', {
             method: 'DELETE',
             headers: { Authorization: 'Bearer ' + t },
-            credentials: credentials(),
+            credentials: (options && options.credentials) || credentials(),
         });
         tellRenewal(res, options);
         let body = {};
