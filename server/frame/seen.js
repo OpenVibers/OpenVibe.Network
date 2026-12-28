@@ -91,6 +91,16 @@ function seenMember(subject, site = null, now = Date.now()) {
     return true;
 }
 
+/** A guest whose anon number was shown and may not be any more (they opted out, or signed in): answers made from an older reading are made again. */
+const labelTaken = (entry) => { if (entry && entry.anon !== null) choicesChanged(); };
+
+/** The anon numbers that may be shown right now: a list made from this minute's reading is held against it as it leaves. */
+function anonsNow() {
+    const out = new Set();
+    for (const e of guests.values()) if (e.anon !== null) out.add(e.anon);
+    return out;
+}
+
 /** Observe the guest at beacon arrival. A read-only lookup may decorate only that still-current presence entry. */
 function seenGuest(ip, ua, now = Date.now(), site = null, readAnon = null) {
     if (isBot(ua)) return false;
@@ -99,8 +109,10 @@ function seenGuest(ip, ua, now = Date.now(), site = null, readAnon = null) {
     let entry = guests.get(k);
     if (!entry || entry.mayLabel !== mayLabel) {
         // An opt-out or sign-in must invalidate any in-flight decoration, even if the same browser returns.
+        const was = entry;
         entry = { mayLabel, anon: null, pending: false, nextLookupAt: -Infinity };
         guests.set(k, entry);
+        labelTaken(was);
     }
     entry.at = now;
     entry.order = ++guestOrder;
@@ -134,7 +146,9 @@ function siteOfOrigin(origin) {
 /** A signed-in beacon: this browser is not a guest, and any guest entry it left is forgotten. */
 function forgetGuest(ip, ua, now = Date.now()) {
     const k = guestKey(ip, ua, now);
+    const was = guests.get(k);
     guests.delete(k);
+    labelTaken(was);
     dayGuests.delete(k);   // the same browser, signed in: counted once, as a member
 }
 
@@ -191,4 +205,4 @@ let choices = 0;
 function choicesChanged() { choices++; }
 function choicesVersion() { return choices; }
 
-module.exports = { choicesChanged, choicesVersion, WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, today, state, reset };
+module.exports = { anonsNow, choicesChanged, choicesVersion, WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, today, state, reset };

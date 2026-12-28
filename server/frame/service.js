@@ -739,8 +739,10 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const id = /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(asked || '').toLowerCase()) ? String(asked).toLowerCase() : '';
         return id ? SITES.find((s) => s.id === id || s.service === id) || null : null;
     };
+    /** The guests with their anon numbers, without a number that may not be shown any more: the list is this minute's reading, an opt-out counts at once. */
+    const labelled = (list) => { const may = seen.anonsNow(); return list.map((g) => { const m = /^anon(\d+)$/.exec(g.label); return m && !may.has(Number(m[1])) ? { ...g, label: 'A guest' } : g; }); };
     /** The answer as it leaves: checked against people's choices once more, after the caller's own last wait. */
-    const named = (r) => (r.version !== null && r.version === seen.choicesVersion() ? r : { ...r, whole: false, body: { ...r.body, people: [], more: 0 } });
+    const named = (r) => (r.version !== null && r.version === seen.choicesVersion() ? r : { ...r, whole: false, body: { ...r.body, people: [], more: 0, guests_list: labelled(r.body.guests_list) } });
     const onlineFor = async (asked, nowMs = now()) => named(await onlineRead(asked, nowMs)).body;
     /** { body, whole }: whole is false when a part of the people counts could not be read just now, or when the names
      *  were left out because someone changed who may see them while this answer was made. */
@@ -763,7 +765,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             people: base.visible.slice(0, 60).map(({ name, username, subject, avatar, site: at, live, live_url: liveUrl, viewers }) => ({ name, username, ...(subject ? { subject } : {}), avatar, site: at,
                 ...(live ? { live: true, live_url: liveUrl, ...(Number.isSafeInteger(viewers) ? { viewers } : {}) } : {}) })),
             guest_sites: base.guest_sites || [],
-            guests_list: base.guests_list || [],
+            guests_list: labelled(base.guests_list || []),
             today: day,
             more: Math.max(0, base.visible.length - 60),
             live: base.live,
