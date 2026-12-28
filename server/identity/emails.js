@@ -148,7 +148,7 @@ function verifiedCheckRouter(principals, { capabilityAvailable = null } = {}) {
         if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject) || email.length > 254 || !EMAIL.test(email)) {
             return res.status(200).json({ verified: false });
         }
-        // An erased account owns no address, even one whose rows an older release kept (migrations/0171).
+        // An erased account owns no address, even one whose rows an older release kept (migrations/0172).
         const user = await req.app.locals.db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL').get(subject);
         const verified = user ? await req.app.locals.db.prepare('SELECT 1 AS yes FROM account_emails WHERE user_id = ? AND verified = 1 AND LOWER(email) = LOWER(?)').get(user.id, email) : null;
         res.json({ verified: !!verified });
