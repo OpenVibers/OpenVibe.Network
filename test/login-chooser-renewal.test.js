@@ -4,7 +4,8 @@
 // with the fresh token in X-OV-Token and setting the page cookie to it. The account check, the deletion-status read and
 // "Keep my account" are such requests. The renewal is the same person's session, so it is carried to /oauth/confirm and
 // the app gets its code. A renewal answered after another account became the session, or a sign-out while the
-// keep-my-account panel is open, still sends nothing to the app.
+// keep-my-account panel is open, still sends nothing to the app; so does a late check or renewal answered after a
+// sign-out (a full one in another tab, or one that only cleared the cookies).
 // Runs the page's own functions (and the real public/js/account-safety.js) with stand-ins for the network and the page.
 //   node test/login-chooser-renewal.test.js
 const assert = require('assert');
@@ -34,9 +35,10 @@ const SCHEDULED = { delete_after: '2027-02-01T00:00:00Z' };
 
 /**
  * `renews(token, path)` → the fresh token the server signs for a request made with `token`, or null. A renewal sets the
- * page cookie (Set-Cookie) and answers X-OV-Token. `before(path)` runs as the request reaches the server.
+ * page cookie (Set-Cookie) and answers X-OV-Token. `before(path)` runs as the request reaches the server, `after(path)`
+ * once its answer (and Set-Cookie) arrived, before the page reads it.
  */
-function harness({ renews = () => null, deletion = null, before = () => {} } = {}) {
+function harness({ renews = () => null, deletion = null, before = () => {}, after = () => {} } = {}) {
     const calls = [];
     const toasts = [];
     const store = new Map();
@@ -69,6 +71,7 @@ function harness({ renews = () => null, deletion = null, before = () => {} } = {
             const fresh = bearer ? renews(bearer, p, method) : null;
             const headers = {};
             if (fresh) { headers['X-OV-Token'] = fresh; ctx.document.cookie = `ov_token=${fresh}`; }
+            after(p, method);
             if (p === '/api/auth/me') return answer(200, { user: { id: 7, username: 'ana' } }, headers);
             if (p === '/api/v1/account/deletion' && method === 'GET') return answer(200, { deletion }, headers);
             if (p === '/api/v1/account/deletion' && method === 'DELETE') return answer(200, { ok: true }, headers);
@@ -192,6 +195,75 @@ function harness({ renews = () => null, deletion = null, before = () => {} } = {
         assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)));
     }
 
+    // A full sign-out in another tab (the sign-out fanout clears the saved accounts, ov_token and the cookie) while the
+    // account check of a saved token expired within its grace is out: that check renews it, but its late answer does not
+    // save the fresh token, make it active or confirm it. Before, the app got a code (main's expired token got a 401).
+    {
+        let h = null;
+        h = harness({
+            renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_fresh' : null),
+            before: (p) => {
+                if (p !== '/api/auth/me') return;
+                for (const k of ['ov_token', 'openvibe_accounts', 'openvibe_active_account']) h.store.delete(k);
+                h.ctx.document.cookie = '';
+            },
+        });
+        h.switchTo(7, 'tok_old');
+        await h.pick();
+        assert.deepStrictEqual(h.confirmTokens(), [], 'no code for the signed-out account');
+        assert.strictEqual(h.left(), null);
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+        assert.strictEqual(h.store.get('ov_token'), undefined, 'the renewed token is not stored');
+        assert.strictEqual(h.store.get('openvibe_accounts'), undefined, 'nor saved again');
+        assert.strictEqual(h.store.get('openvibe_active_account'), undefined, 'nor made active');
+        assert.ok(!h.calls.some((c) => c.path === '/api/v1/account/deletion'), 'the sign-in goes no further');
+    }
+
+    // The same with nobody signed in when the account was picked: the sign-out still removed the saved account.
+    {
+        let h = null;
+        h = harness({
+            renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_fresh' : null),
+            before: (p) => { if (p === '/api/auth/me') h.store.delete('openvibe_accounts'); },
+        });
+        await h.pick();
+        assert.deepStrictEqual(h.confirmTokens(), []);
+        assert.strictEqual(h.store.get('ov_token'), undefined);
+    }
+
+    // A cookie-only sign-out (POST /api/auth/logout clears the cookies, the stored token stays) that lands after the
+    // deletion-status read renewed the session: the renewal is not adopted, the cookie stays cleared, and nothing is
+    // confirmed. Before, adoptRenewal wrote the cookie again and the confirm went as the fresh token.
+    {
+        let h = null;
+        h = harness({
+            renews: (t, p) => (t === 'tok_old' && p === '/api/v1/account/deletion' ? 'tok_fresh' : null),
+            after: (p) => { if (p === '/api/v1/account/deletion') h.ctx.document.cookie = ''; },
+        });
+        await h.pick();
+        assert.deepStrictEqual(h.confirmTokens(), [], 'a signed-out session is not signed back in');
+        assert.strictEqual(h.left(), null);
+        assert.strictEqual(h.cookie(), '', 'the cleared cookie is not written again');
+        assert.strictEqual(h.store.get('ov_token'), 'tok_old', 'the renewal is not stored');
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+    }
+
+    // The same sign-out landing after "Keep my account" renewed the session: the renewal is refused there too.
+    {
+        let h = null;
+        h = harness({
+            deletion: SCHEDULED,
+            renews: (t, p, m) => (t === 'tok_old' && m === 'DELETE' ? 'tok_fresh' : null),
+            after: (p, m) => { if (m === 'DELETE') h.ctx.document.cookie = ''; },
+        });
+        await h.pick();
+        await h.el('keep-account-btn').onclick();
+        await settle();
+        assert.deepStrictEqual(h.confirmTokens(), []);
+        assert.strictEqual(h.cookie(), '');
+        assert.ok(h.toasts.some((t) => /signed out or switched account/.test(t)), h.toasts.join(' | '));
+    }
+
     // No renewal at all: the saved token goes to the confirm as before.
     {
         const h = harness();
@@ -200,5 +272,5 @@ function harness({ renews = () => null, deletion = null, before = () => {} } = {
         assert.strictEqual(h.left(), 'https://app.example/cb?code=for_tok_old&state=s1');
     }
 
-    console.log('login-chooser-renewal: a renewed saved-account session finishes the app sign-in; a switch or sign-out still stops it');
+    console.log('login-chooser-renewal: a renewed saved-account session finishes the app sign-in; a switch or sign-out, early or late, still stops it');
 })().catch((e) => { console.error(e); process.exit(1); });

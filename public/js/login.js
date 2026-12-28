@@ -582,6 +582,11 @@ function adoptRenewal(sent, fresh) {
     let stored = null;
     try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
     if (stored !== sent) return;
+    // The page cookie must still be this session too: the sent token, or the fresh one this answer's Set-Cookie wrote.
+    // An empty or other cookie is a sign-out (POST /api/auth/logout clears only the cookies and leaves the stored token)
+    // or a switch that landed meanwhile; writing the cookie again here would sign that session back in.
+    const cookie = pageCookieToken();
+    if (cookie !== sent && cookie !== fresh) return;
     sessionRenewals.set(sent, fresh);
     try { localStorage.setItem('ov_token', fresh); } catch { /* private mode */ }
     setAuthCookie(fresh);
@@ -608,10 +613,15 @@ function renewalIn(res) {
 function sessionStillIs(token) {
     if (!token) return null;
     const current = renewedToken(token);
-    let stored = null, cookie = null;
+    let stored = null;
     try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
-    try { cookie = decodeURIComponent((String(document.cookie || '').match(/(?:^|; )ov_token=([^;]*)/) || [])[1] || ''); } catch { cookie = null; }
+    const cookie = pageCookieToken();
     return stored === current && cookie === current ? current : null;
+}
+
+/** The ov_token page cookie ('' when there is none, null when it cannot be read). */
+function pageCookieToken() {
+    try { return decodeURIComponent((String(document.cookie || '').match(/(?:^|; )ov_token=([^;]*)/) || [])[1] || ''); } catch { return null; }
 }
 
 /** Confirm the sign-in; when the app asks for permission (consent:<purpose>), the person answers first. */
@@ -756,11 +766,43 @@ function askPurposes(step) {
 }
 
 // ── Account Selection ───────────────────────────────────────
+/** The token saved here for account `id`, or null when it is not saved. */
+function savedTokenOf(id) {
+    try {
+        const list = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
+        const saved = Array.isArray(list) ? list.find((a) => a && String(a.id) === String(id)) : null;
+        return (saved && saved.token) || null;
+    } catch { return null; }
+}
+
+// The browser's session as the chooser was pressed: the stored token, the page cookie and the picked account's saved token.
+function sessionAtPick(account) {
+    let stored = null;
+    try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
+    return { stored, cookie: pageCookieToken(), saved: savedTokenOf(account.id) || account.token };
+}
+
+/**
+ * Whether the account picked at `at` may still become this browser's session once its check answered with `fresh` (the
+ * renewed or refreshed token, or the saved one). A sign-out in another tab while the check was out removes the saved
+ * account (the sign-out fanout clears openvibe_accounts, ov_token and the cookie); POST /api/auth/logout alone clears
+ * the cookie; a switch replaces the stored token. Then the answer is not taken: a renewal would otherwise sign the
+ * account back in and confirm it to the app. The cookie may only have moved to `fresh` (this check's own Set-Cookie).
+ */
+function pickStillStands(account, at, fresh) {
+    const now = sessionAtPick(account);
+    if (savedTokenOf(account.id) !== at.saved) return false;
+    if (now.stored !== at.stored) return false;
+    return now.cookie === at.cookie || now.cookie === fresh;
+}
+
 async function selectAccount(account) {
     if (oauthConfirmInFlight) return;
     forgetRegistered();
+    const at = sessionAtPick(account);
     // Validate the saved token first — refresh if expired (7-day grace)
     let validToken = account.token;
+    let checked = null;
     try {
         const checkRes = await fetch(API_BASE + '/api/auth/me', {
             headers: { Authorization: 'Bearer ' + account.token },
@@ -771,7 +813,7 @@ async function selectAccount(account) {
             // The check renewed the saved token (past half its lifetime): this account's session is the fresh one now.
             const fresh = renewalIn(checkRes);
             if (fresh) validToken = fresh;
-            account = saveAccount(user, validToken);
+            checked = user;
         } else {
             // Token expired or invalid — try refresh
             const refreshRes = await fetch(API_BASE + '/api/auth/refresh', {
@@ -782,7 +824,7 @@ async function selectAccount(account) {
                 const refreshData = await refreshRes.json();
                 validToken = refreshData.token;
                 if (refreshData.user && String(refreshData.user.id) !== String(account.id)) return showAuthForm('login');
-                account = saveAccount(refreshData.user || account, validToken);
+                checked = refreshData.user || account;
             } else {
                 // Refresh also failed — this account needs its password again. Keep it in the
                 // list and prefill it instead of deleting it (deleting it is what made people
@@ -794,6 +836,13 @@ async function selectAccount(account) {
     } catch {
         // Network error — proceed with existing token and let the redirect handle it
     }
+
+    // Signed out (or switched) in another tab while the check was out: nothing is saved, made active or sent to the app.
+    if (!pickStillStands(account, at, validToken)) {
+        toast('You signed out or switched account while this was open, so nothing was sent to the app. Sign in again to continue.', 'error');
+        return showAuthForm('login');
+    }
+    if (checked) account = saveAccount(checked, validToken);
 
     // Set this as the active account
     localStorage.setItem('ov_token', validToken);
