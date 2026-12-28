@@ -88,7 +88,9 @@ const server = http.createServer(app);
     const B = jwt.sign({ sub: 8, id: 8, username: 'bea' }, secret, { issuer: config.jwt.issuer, expiresIn: '1h' });
     r = await sync(`ov_token=${B}; ov_sso=${token}`);
     assert.strictEqual(r.status, 200);
-    assert.deepStrictEqual(r.body, { ok: true, signed_in: true }, 'no token in the answer');
+    // `mark`: the mark it set beside ov_sso (a hash, no token), which the page compares with the cookie before it takes
+    // the mark away: a later /sso/sync answer's mark is another one (public/js/login.js mirrorSsoCookie).
+    assert.deepStrictEqual(r.body, { ok: true, signed_in: true, mark: require('../server/auth/session').ssoMarkFor(B) }, 'no token in the answer');
     assert.ok(ssoSet(r.cookies) && ssoSet(r.cookies).startsWith(`ov_sso=${B};`), 'ov_sso is the page cookie\'s session now');
     assert.ok(/HttpOnly/i.test(ssoSet(r.cookies)) && /SameSite=None/i.test(ssoSet(r.cookies)) && /Secure/i.test(ssoSet(r.cookies)), ssoSet(r.cookies));
     assert.ok(!r.cookies.some((c) => c.startsWith('ov_token=')), 'the page cookie is never written: a late answer cannot restore it');
@@ -103,18 +105,18 @@ const server = http.createServer(app);
     // No page cookie (signed out meanwhile): ov_sso is cleared, not left naming the account before.
     r = await sync(`ov_sso=${B}`);
     assert.strictEqual(r.status, 200);
-    assert.deepStrictEqual(r.body, { ok: true, signed_in: false });
+    assert.deepStrictEqual(r.body, { ok: true, signed_in: false, mark: null });
     assert.ok(/^ov_sso=;/.test(ssoSet(r.cookies)) && /Expires=Thu, 01 Jan 1970/.test(ssoSet(r.cookies)), 'cleared');
     assert.ok(!r.cookies.some((c) => c.startsWith('ov_token=')));
     assert.ok(!r.cookies.some((c) => c.startsWith('ov_sso_unsettled=')), 'nothing to mark once ov_sso is cleared');
     assert.strictEqual(r.headers.get('set-login'), 'logged-out');
     // A page cookie that is no person's session (garbage, a token for something else) is not copied.
     r = await sync('ov_token=not-a-jwt');
-    assert.deepStrictEqual(r.body, { ok: true, signed_in: false });
+    assert.deepStrictEqual(r.body, { ok: true, signed_in: false, mark: null });
     assert.ok(/^ov_sso=;/.test(ssoSet(r.cookies)));
     const fedcm = jwt.sign({ sub: 8, typ: 'fedcm' }, secret, { issuer: config.jwt.issuer, expiresIn: '1h' });
     r = await sync(`ov_token=${fedcm}`);
-    assert.deepStrictEqual(r.body, { ok: true, signed_in: false }, 'a FedCM assertion is not a session');
+    assert.deepStrictEqual(r.body, { ok: true, signed_in: false, mark: null }, 'a FedCM assertion is not a session');
     // A write another site started is refused before anything is read or written.
     for (const [why, headers] of [
         ['another site (Sec-Fetch-Site)', { 'sec-fetch-site': 'cross-site' }],

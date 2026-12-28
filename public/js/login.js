@@ -210,6 +210,10 @@ function clearSsoMarkCookie() {
 function ssoMarkCookie() {
     try { return /(?:^|; )ov_sso_unsettled=[^;]+/.test(String(document.cookie || '')); } catch { return false; }
 }
+// The mark's value ('' for none): '1' is this page's, a bound one names the ov_sso the server wrote beside it.
+function ssoMarkValue() {
+    try { return (String(document.cookie || '').match(/(?:^|; )ov_sso_unsettled=([^;]*)/) || [])[1] || ''; } catch { return null; }
+}
 
 function clearLocalAuthState() {
     forgetRegistered();
@@ -969,7 +973,9 @@ async function mirrorSsoCookie() {
     // nothing (a Set-Cookie comes only with an answer), so the mark is as it was before.
     const had = ssoMarkCookie();
     setSsoMarkCookie();
-    const asBefore = () => { if (!had) clearSsoMarkCookie(); };
+    // Only the page's own '1' is taken back: a mark the server set meanwhile (another request's answer, landing while
+    // this one was out) names the ov_sso that answer wrote, and stays.
+    const asBefore = () => { if (!had && ssoMarkValue() === '1') clearSsoMarkCookie(); };
     let res;
     try {
         res = await fetch(API_BASE + '/sso/sync', {
@@ -979,11 +985,19 @@ async function mirrorSsoCookie() {
     if (!res || !res.ok) { asBefore(); return null; }
     let body = null;
     try { body = await res.json(); } catch { body = null; }
-    if (pageCookieToken() === sent) {
+    // Settled only while the page cookie is still the one it carried and the mark is still the one this answer left
+    // (body.mark, bound to the ov_sso it wrote; none when it cleared ov_sso, and then no bound mark may have come since).
+    // Another /sso/sync answer can land between this answer's Set-Cookie and this line: an earlier request's, late, which
+    // wrote the account before back to ov_sso with its own mark. Its mark is not this one, so it stays, and that ov_sso
+    // signs no one in until it is asked again.
+    const mark = ssoMarkValue();
+    const expected = body && typeof body.mark === 'string' && body.mark ? body.mark : null;
+    const settled = !!body && pageCookieToken() === sent && (expected ? mark === expected : !/^[A-Za-z0-9_-]{43}$/.test(String(mark)));
+    if (settled) {
         clearSsoMarkCookie();
         try { localStorage.removeItem(SSO_UNSETTLED); } catch { /* private mode */ }
     }
-    return { cookie: sent, signedIn: !!(body && body.signed_in === true) };
+    return { cookie: sent, signedIn: !!(body && body.signed_in === true), settled };
 }
 
 // Set while ov_sso may name an account this page is not (a late answer wrote it and the correction got no answer).
@@ -1006,7 +1020,7 @@ async function settleSsoCookie() {
     for (let i = 0; i < 4; i++) {
         const answer = await mirrorSsoCookie();
         if (!answer) return false;
-        if (pageCookieToken() === answer.cookie) return true;
+        if (answer.settled) return true;
     }
     markSsoUnsettled();
     return false;
@@ -1066,11 +1080,11 @@ async function carrySessionCookies(account, token, at) {
         if (at && standsAs()) undoPick(at);
         return { failed: true };
     }
-    for (let i = 0; i < 3 && pageCookieToken() !== mirrored.cookie; i++) {
+    for (let i = 0; i < 3 && !mirrored.settled; i++) {
         mirrored = await mirrorSsoCookie();
         if (mirrored === null) break;
     }
-    if (mirrored === null || pageCookieToken() !== mirrored.cookie) {
+    if (mirrored === null || !mirrored.settled) {
         await dropSessionCookies();
         return { moved: true };
     }

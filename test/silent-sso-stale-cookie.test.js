@@ -237,11 +237,76 @@ const { newUserSubjectId } = require('../server/identity/subjects');
                 set: (line) => { const nv = line.split(';')[0]; const k = nv.slice(0, nv.indexOf('=')), v = nv.slice(nv.indexOf('=') + 1); if (!v || /max-age=0(?:;|$)/.test(line)) cookies.delete(k); else cookies.set(k, v); },
             });
             vm.createContext(ctx);
-            vm.runInContext(['ssoMarkSameSite', 'setSsoMarkCookie', 'clearSsoMarkCookie', 'ssoMarkCookie', 'pageCookieToken', 'mirrorSsoCookie'].map(fn).join('\n')
+            vm.runInContext(['ssoMarkSameSite', 'setSsoMarkCookie', 'clearSsoMarkCookie', 'ssoMarkCookie', 'ssoMarkValue', 'pageCookieToken', 'mirrorSsoCookie'].map(fn).join('\n')
                 + "\nconst SSO_UNSETTLED = 'ov_sso_unsettled';\nthis.ssoMarkCookie = ssoMarkCookie; this.mirrorSsoCookie = mirrorSsoCookie;", ctx);
             assert.strictEqual(ctx.ssoMarkCookie(), true, 'the server’s mark is a mark');
             assert.strictEqual(await ctx.mirrorSsoCookie(), null, 'offline: no answer');
             assert.ok(cookies.get('ov_sso_unsettled'), 'the mark still stands after a request that got no answer');
+
+            // Two syncs out at once (review 12-28 point 3), through the page's own mirrorSsoCookie and the real
+            // /sso/sync, in one cookie jar: the chooser's sync for B left, then the page cookie became C and C's sync
+            // left. C's answer lands first (ov_sso = C, its mark), then B's late answer writes ov_sso = B and B's mark,
+            // all before C's page reads its JSON. Before, C's page saw its page cookie unchanged and took the mark away:
+            // ov_sso = B, unmarked, and a hidden frame on C's browser got B's code. Now the page takes away only the
+            // mark its own answer left; B's stays, and asking again settles ov_sso as C.
+            const jar = jarOf({ ov_token: B, ov_sso: B });
+            const page = {
+                location: { protocol: 'https:' }, API_BASE: base, String, RegExp, JSON, decodeURIComponent,
+                localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+                document: {},
+            };
+            // The page sees the cookies it may read: not the httpOnly ov_sso.
+            Object.defineProperty(page.document, 'cookie', {
+                get: () => ['ov_token', 'ov_sso_unsettled'].filter((k) => jar.get(k)).map((k) => `${k}=${jar.get(k)}`).join('; '),
+                set: (line) => { const nv = line.split(';')[0]; const k = nv.slice(0, nv.indexOf('=')), v = nv.slice(nv.indexOf('=') + 1); if (!v || /max-age=0(?:;|$)/.test(line)) jar.delete(k); else jar.set(k, v); },
+            });
+            // The first request (B's) is answered by the server at once but its Set-Cookie is held; the second (C's)
+            // lands, then B's, then C's body is read.
+            let heldB = null, releaseB = null;
+            const bLanded = new Promise((r) => { releaseB = r; });
+            page.fetch = async (url, opts) => {
+                const res = await fetch(url, { method: opts.method, body: opts.body, headers: { ...opts.headers, cookie: jar.header(), 'sec-fetch-site': 'same-origin', origin: base } });
+                const set = res.headers.getSetCookie();
+                const body = await res.json();
+                const answer = { ok: res.ok, status: res.status, json: async () => body };
+                if (!heldB) { heldB = set; await bLanded; return answer; }
+                jar.apply(set);
+                jar.apply(heldB);
+                releaseB();
+                return answer;
+            };
+            vm.createContext(page);
+            vm.runInContext(['ssoMarkSameSite', 'setSsoMarkCookie', 'clearSsoMarkCookie', 'ssoMarkCookie', 'ssoMarkValue', 'pageCookieToken', 'mirrorSsoCookie'].map(fn).join('\n')
+                + "\nconst SSO_UNSETTLED = 'ov_sso_unsettled';\nthis.mirrorSsoCookie = mirrorSsoCookie;", page);
+            const syncB = page.mirrorSsoCookie();
+            await new Promise((r) => setImmediate(r));
+            jar.set('ov_token', C);
+            const [answerB, answerC] = await Promise.all([syncB, page.mirrorSsoCookie()]);
+            assert.strictEqual(jar.get('ov_sso'), B, 'B’s late answer wrote ov_sso = B after C’s');
+            assert.strictEqual(jar.get('ov_sso_unsettled'), ssoMarkFor(B), 'B’s mark stands beside it');
+            assert.deepStrictEqual([answerB.settled, answerC.settled], [false, false], 'neither page call counts ov_sso as following the page cookie');
+            assert.strictEqual((await silentSet(jar.header(true), 'iframe')).code, null, 'no code for B on C’s browser');
+            assert.strictEqual(await seenAs(jar), null, '/sso/check shows no one');
+            // Asked again (settleSsoCookie, carrySessionCookies) with nothing else out: ov_sso is C, the mark goes.
+            heldB = [];
+            page.fetch = async (url, opts) => {
+                const res = await fetch(url, { method: opts.method, body: opts.body, headers: { ...opts.headers, cookie: jar.header(), 'sec-fetch-site': 'same-origin', origin: base } });
+                jar.apply(res.headers.getSetCookie());
+                const body = await res.json();
+                return { ok: res.ok, status: res.status, json: async () => body };
+            };
+            assert.strictEqual((await page.mirrorSsoCookie()).settled, true, 'asked again: settled');
+            assert.deepStrictEqual([jar.get('ov_sso'), jar.get('ov_sso_unsettled')], [C, undefined]);
+            assert.ok((await silentSet(jar.header(true), 'iframe')).code, 'C signs in silently');
+            assert.strictEqual(await seenAs(jar), 'silentstalec');
+
+            // A sync that gets no answer while another's late answer lands (B's, for the page cookie before): the page puts
+            // back only its own '1'. Before, it cleared whatever mark stood when it had found none, B's bound one too.
+            const late = await (async () => { const j = jarOf({ ov_token: B }); return (await fetch(`${base}/sso/sync`, { method: 'POST', body: '{}', headers: { cookie: j.header(), 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: base } })).headers.getSetCookie(); })();
+            page.fetch = async () => { jar.apply(late); throw new TypeError('Failed to fetch'); };
+            assert.strictEqual(await page.mirrorSsoCookie(), null, 'no answer');
+            assert.deepStrictEqual([jar.get('ov_sso'), jar.get('ov_sso_unsettled')], [B, ssoMarkFor(B)], 'B’s late answer and its mark stand');
+            assert.strictEqual((await silentSet(jar.header(true), 'iframe')).code, null, 'no code for B on C’s browser');
         }
 
         // No cookie at all: nobody.

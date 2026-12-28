@@ -81,7 +81,7 @@ function createSsoSyncRoute(getCtx) {
     return async function ssoSync(req, res) {
         res.setHeader('Cache-Control', 'no-store');
         if (!sameOriginWrite(req)) return res.status(403).json({ error: 'Same-origin request required' });
-        const { verifySession, SSO_COOKIE, markSsoUnsettled } = require('./session');
+        const { verifySession, SSO_COOKIE, markSsoUnsettled, ssoMarkFor } = require('./session');
         const token = (req.cookies && req.cookies.ov_token) || null;
         let user = null;
         if (token) {
@@ -101,7 +101,10 @@ function createSsoSyncRoute(getCtx) {
             res.clearCookie('ov_sso', { path: '/', sameSite: 'None', secure: true, httpOnly: true });
             res.set('Set-Login', 'logged-out');
         }
-        res.json({ ok: true, signed_in: !!user });
+        // `mark`: the mark this answer left beside the ov_sso it wrote (null when it cleared ov_sso). The page takes the
+        // mark away only while the cookie is still this one: another /sso/sync answer that landed after this one (an
+        // earlier request, late) wrote its own ov_sso and its own mark, and that ov_sso must stay marked.
+        res.json({ ok: true, signed_in: !!user, mark: user ? ssoMarkFor(token) : null });
     };
 }
 
