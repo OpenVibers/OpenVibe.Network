@@ -254,7 +254,8 @@ async function guideApply(s, button) {
     const failed = [];
     try {
         if (a.type === 'ai-recommended') {
-            // The same fill as the AI setup's Start: a job AI kept as it was is said with its reason, not "Saved".
+            // The same fill as the AI setup's Start: a job AI kept as it was is said with its reason, not "Saved". Only the
+            // jobs with a route count (aiSetupFillKept): a fill of every one of them says "Saved".
             const out = await api('/api/admin/ai/setup/recommended', { method: 'POST', body: {} });
             const steps = (guideData && guideData.ai && Array.isArray(guideData.ai.steps)) ? guideData.ai.steps : [];
             const kept = typeof aiSetupFillKept === 'function' ? aiSetupFillKept(out, steps) : null;
