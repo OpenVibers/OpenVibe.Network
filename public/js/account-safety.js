@@ -26,8 +26,14 @@
         if (onMyHost()) return 'https://openvibe.network';
         return (root && root.location && root.location.origin) || '';
     }
-    // No cookie crosses to openvibe.network from openvibe.my: the Bearer token is the whole credential there.
-    function credentials() { return onMyHost() ? 'omit' : 'include'; }
+    // The Bearer token is the whole credential of these requests, on every host: no cookie goes with them, so their
+    // answers store none. A verified request may renew the session (server/auth/session.js makeRequireAuth), and with
+    // cookies that renewal's Set-Cookie wrote the page cookie and the httpOnly ov_sso one: a sign-out that landed while
+    // the banner's read was out was undone by its late answer (another OpenVibe site's /sso/check saw this browser
+    // signed in again, and no script can clear ov_sso), and on the sign-in page a pick of the active account took the
+    // moved cookie for a sign-out. The token sent stays valid; a page that wants the renewal reads it (onRenew).
+    // No cookie crosses to openvibe.network from openvibe.my either.
+    function credentials() { return 'omit'; }
 
     function cookieToken() {
         try {
@@ -74,10 +80,9 @@
         return `Your account will be deleted on ${formatWhen(deleteAfter)}.`;
     }
 
-    // A verified request may renew the session (X-OV-Token, and the cookie set to it): `onRenew(fresh)` hears of it.
-    // `options.credentials: 'omit'` sends the Bearer alone, so that renewal's Set-Cookie is not stored: a caller that
-    // decides itself whether the fresh token is still this browser's session (the sign-in page) keeps a sign-out that
-    // landed meanwhile from being undone by the late answer.
+    // A verified request may renew the session (X-OV-Token): `onRenew(fresh)` hears of it. Its Set-Cookie is never
+    // stored (credentials above): a caller that decides itself whether the fresh token is still this browser's session
+    // (the sign-in page) keeps a sign-out that landed meanwhile from being undone by the late answer.
     function tellRenewal(res, options) {
         if (!options || typeof options.onRenew !== 'function') return;
         let fresh = null;
@@ -90,7 +95,7 @@
         if (!t) return null;
         const res = await fetch(base() + '/api/v1/account/deletion', {
             headers: { Authorization: 'Bearer ' + t },
-            credentials: (options && options.credentials) || credentials(),
+            credentials: credentials(),
         });
         tellRenewal(res, options);
         if (!res.ok) return null;
@@ -104,7 +109,7 @@
         const res = await fetch(base() + '/api/v1/account/deletion', {
             method: 'DELETE',
             headers: { Authorization: 'Bearer ' + t },
-            credentials: (options && options.credentials) || credentials(),
+            credentials: credentials(),
         });
         tellRenewal(res, options);
         let body = {};

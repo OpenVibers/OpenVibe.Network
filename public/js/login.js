@@ -930,6 +930,56 @@ async function guardScheduledDeletion(token, next) {
     offerKeep(token, deletion, next);
 }
 
+/**
+ * Make the server's session cookies this account's, outside an app sign-in (there /oauth/confirm sets them). The
+ * chooser's checks go without cookies (SESSION_CHECK) and the page can write only ov_token: the httpOnly ov_sso cookie
+ * that /sso/check reads for every other OpenVibe site still named the account before the switch (before, a renewal's
+ * Set-Cookie moved it, only when the picked token was due for one). Sent once the pick stood, like the confirm: one
+ * POST /api/auth/refresh with this account's token sets both cookies to its renewal (the sign-in time stays), which the
+ * page then takes as the session, when it still is. A sign-out or a switch that landed while it was out wins: the
+ * cookies its answer wrote are put back (the other account's page cookie) or cleared again (POST /api/auth/logout),
+ * and null is returned. Offline or refused, the switch stands as the page cookie alone, as before.
+ */
+async function carrySessionCookies(account, token) {
+    const sent = sessionStillIs(token);
+    if (!sent) return null;
+    let fresh = null;
+    try {
+        const res = await fetch(API_BASE + '/api/auth/refresh', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + sent, 'Content-Type': 'application/json' },
+            body: '{}',
+            credentials: 'same-origin',
+        });
+        const body = res.ok ? await res.json().catch(() => null) : null;
+        if (body && typeof body.token === 'string' && body.token && body.user && String(body.user.id) === String(account.id)) fresh = body.token;
+    } catch { /* offline: the page cookie alone */ }
+    let stored = null, active = null;
+    try { stored = localStorage.getItem('ov_token'); active = localStorage.getItem('openvibe_active_account'); } catch { /* private mode */ }
+    const cookie = pageCookieToken();
+    const stands = stored === sent && String(active) === String(account.id) && savedTokenOf(account.id) === sent
+        && (cookie === sent || (fresh !== null && cookie === fresh));
+    if (!stands) {
+        if (fresh !== null && cookie === fresh) {
+            if (stored && stored !== sent) setAuthCookie(stored);
+            else {
+                clearAuthCookie();
+                try { await fetch(API_BASE + '/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch { /* offline */ }
+            }
+        }
+        return null;
+    }
+    if (!fresh) return sent;
+    sessionRenewals.set(sent, fresh);
+    try { localStorage.setItem('ov_token', fresh); } catch { /* private mode */ }
+    setAuthCookie(fresh);
+    try {
+        const accounts = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
+        if (Array.isArray(accounts)) localStorage.setItem('openvibe_accounts', JSON.stringify(accounts.map((a) => (a && a.token === sent ? { ...a, token: fresh } : a))));
+    } catch { /* the saved list is a convenience */ }
+    return fresh;
+}
+
 /** The part of a saved-account sign-in that leaves this page (an OAuth app, or back to the site). */
 async function continueAsAccount(account, validToken) {
     if (isOAuth) {
@@ -961,8 +1011,13 @@ async function continueAsAccount(account, validToken) {
             oauthConfirmInFlight = false;
         }
     } else {
-        // Not an app sign-in: this account is the active one now. Back where the person came from: a site's sign-in
-        // (its account menu) continues as it there (rememberChoice).
+        // Not an app sign-in: this account is the active one now, once the server's session cookies say so too.
+        const carried = await carrySessionCookies(account, validToken);
+        if (!carried) {
+            toast('You signed out or switched account while this was open. Sign in again to continue.', 'error');
+            return showAuthForm('login');
+        }
+        // Back where the person came from: a site's sign-in (its account menu) continues as it there (rememberChoice).
         rememberChoice(account.id);
         toast('Switched to ' + escapeHtml(account.display_name || account.username), 'success');
         goBack(300);
