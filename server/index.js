@@ -1099,6 +1099,7 @@ let termDiscovery = null;
     // feed_items, and serves the menu's /api/frame/feed and Community's /api/v1/feed from the same rows.
     feedApi = require('./feed/api').createFeedApi({
         db, config, privateKey, issuer: config.jwt.issuer, publicKey, presence: require('./frame/seen'), people: peopleCounts, log: console,
+        notifications: notificationService,
     });
     app.locals.feedApi = feedApi;
     app.use('/api/v1/feed', feedApi.router);

@@ -142,10 +142,15 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         return cards.filter((c) => !String(c.id).startsWith('f:network:avatar:') || ids.has(c.id));
     }
     const mediaSelfToken = typeof selfToken === 'function' ? selfToken : (privateKey && issuer ? require('../identity/self-token').createSelfTokens({ privateKey, issuer }) : null);
-    // Topic alerts at publish time (R1220-0931-3): the caller's notification service when given
-    // (server/index.js passes its instance where its own wiring allows), else this feed's own —
-    // the service is stateless over the same db, and alerts must not wait on that wiring.
-    const notify = notifications || new (require('../notifications/notification-service').NotificationService)(db);
+    // Topic alerts at publish time (R1220-0931-3): the caller's notification service (server/index.js passes its
+    // instance), else this feed's own over the same db. That one is made on the first alert, not here: the service
+    // prepares its statements when built, and a feed that never alerts (a route test's stand-in db) must not need them.
+    let own = null;
+    const ownNotifications = () => own || (own = new (require('../notifications/notification-service').NotificationService)(db));
+    const notify = notifications || {
+        create: (...args) => ownNotifications().create(...args),
+        fromBlockedActor: (...args) => ownNotifications().fromBlockedActor(...args),
+    };
     const counts = people || (presence && typeof presence.snapshot === 'function' ? peopleCounts.createPeopleCounts({ db, seen: presence, now }) : null);
     const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, notifications: notify, selfToken: mediaSelfToken, people: counts });
     // Today's two Report cards say how many people are here now and today. Their row is written every half hour, so the
