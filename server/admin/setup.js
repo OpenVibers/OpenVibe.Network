@@ -548,31 +548,58 @@ function settleDependents(rows) {
  * both asked the owner). Needed OAuth keys (a client or app id or secret, a refresh token) of two or more sign-ups made
  * at the same provider console (the host of get_it_at) point at one record, { id: 'sign-in:<host>', host, get_it_at,
  * lead, rows }: every such row carries sign_in = its id, the first sign-up's lead row leads it, and each other sign-up's
- * lead gets after: { why: 'same_sign_in' }, so the sign-in counts once in counts.actions. Only Needed rows: a set key
+ * lead gets after: { why: 'same_sign_in' }, so the sign-in counts once in counts.actions. An unset Optional app made at the
+ * same console (Network's own sign-in apps name no feature) joins a record beside a Needed sign-up there, listed under its
+ * lead and still Optional, never counted; Optional apps alone make no record. Never a set key: a set key
  * whose test failed is a provider or key error, not the owner's sign-in, and stays its own Not working row. The record
  * is a pointer only: nothing here signs in, retries a login, reads a password or changes anything at the provider; an
  * earlier prepared step (a grant, a change waiting for "Confirm it's you") is never taken as the owner's yes to do so.
  */
 const OAUTH_KEY = /(^|[._])(client_id|client_secret|app_id|app_secret|refresh_token|oauth_[a-z_]+)$/;
+const hostOf = (url) => { try { return new URL(url).host.replace(/^www\./, ''); } catch { return null; } };
 function settleSignIns(rows) {
     const byHost = new Map();
+    const optional = new Map();
     for (const r of rows) {
-        if (r.kind !== 'key' || r.state !== 'needed' || !r.get_it_at || !OAUTH_KEY.test(r.key)) continue;
-        let host;
-        try { host = new URL(r.get_it_at).host.replace(/^www\./, ''); } catch { continue; }
-        if (!byHost.has(host)) byHost.set(host, []);
-        byHost.get(host).push(r);
+        if (r.kind !== 'key' || !r.get_it_at || !OAUTH_KEY.test(r.key)) continue;
+        const host = hostOf(r.get_it_at);
+        if (!host) continue;
+        if (r.state === 'needed') {
+            if (!byHost.has(host)) byHost.set(host, []);
+            byHost.get(host).push(r);
+        } else if (r.state === 'optional' && !r.set && !r.after) {
+            // An app nothing waits on yet that is made at the same console (Network's own Sign in with Facebook carries no
+            // x-required-for): the same sign-in makes it too. It joins a record only beside a Needed sign-up there, stays
+            // Optional and is never counted (12-28 review: the Facebook/Meta pair never formed with Network's real schema).
+            if (!optional.has(host)) optional.set(host, []);
+            optional.get(host).push(r);
+        }
     }
     const records = [];
     for (const [host, group] of byHost) {
         const leads = group.filter((r) => !r.after).sort(byState);
-        if (leads.length < 2) continue;
+        // An optional app's keys are one sign-up per service, namespace and account (its keys have no feature to tell them
+        // apart, so the console's host does): the first leads it, the rest come with it.
+        const extra = new Map();
+        for (const r of optional.get(host) || []) {
+            const k = `${r.service}|${r.namespace}|${r.account || ''}`;
+            if (!extra.has(k)) extra.set(k, []);
+            extra.get(k).push(r);
+        }
+        if (!leads.length || leads.length + extra.size < 2) continue;
         const id = `sign-in:${host}`;
         const lead = leads[0];
-        for (const r of group) r.sign_in = id;
+        const members = group.slice();
         for (const r of leads.slice(1)) r.after = { id: lead.id, title: lead.title, why: 'same_sign_in' };
-        lead.sign_in_steps = leads.length;
-        records.push({ id, host, get_it_at: lead.get_it_at, lead: lead.id, rows: group.map((r) => r.id) });
+        for (const keys of extra.values()) {
+            const [first, ...rest] = keys;
+            first.after = { id: lead.id, title: lead.title, why: 'same_sign_in' };
+            for (const r of rest) r.after = { id: first.id, title: first.title, why: 'same_setup' };
+            members.push(...keys);
+        }
+        for (const r of members) r.sign_in = id;
+        lead.sign_in_steps = leads.length + extra.size;
+        records.push({ id, host, get_it_at: lead.get_it_at, lead: lead.id, rows: members.map((r) => r.id) });
     }
     return records;
 }
@@ -607,6 +634,10 @@ async function changedSince(db, after) {
 
 /** Whether trying a service again can help: it did not answer, was slow or failed, not "it has no settings". */
 const canRetry = (a) => !!a.slow || !Number(a.status) || Number(a.status) >= 500;
+
+/** A saved value's version for the page: changes with the value (its digest) or the time it was set, says neither. */
+const VERSION_KEY = crypto.randomBytes(32);
+const versionOf = (digest, setAt) => crypto.createHmac('sha256', VERSION_KEY).update(`${digest || ''}|${setAt || ''}`).digest('hex').slice(0, 24);
 
 /** One key row from a field with x-owner-input. */
 function keyRow(service, ns, key, prop, tests) {
@@ -653,6 +684,10 @@ function keyRow(service, ns, key, prop, tests) {
     const digest = set ? triedDigest(service, ns.namespace, key, value, marker) : null;
     const tried = set ? triedNow(service, ns, key, value, marker) : null;
     Object.defineProperty(row, 'digest', { value: digest, enumerable: false });
+    // Which saved value this is, for the page's check before a queued change is written (12-28 review: the hint and the
+    // day cannot tell a key rotated the same day to one with the same last characters). Opaque: a keyed digest under a
+    // key this process makes and never sends, so it is neither the value, its marker nor anything to guess a secret from.
+    row.version = set ? versionOf(digest, marker && marker.set_at) : null;
     Object.defineProperty(row, 'tested', { value: !!(test && test.outcome === 'passed' && test.tried && test.tried === tried), enumerable: false });
     return row;
 }

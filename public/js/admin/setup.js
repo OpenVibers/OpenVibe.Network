@@ -145,6 +145,8 @@ function setupStateBase(row) {
         const also = row.shares && row.shares.length ? ' The same account also gives: ' + row.shares.map((x) => x.title + ' (' + x.service_name + ')').join(', ') + '.' : '';
         return 'Needed for ' + setupFor(row.required_for) + '.' + or + one + sign + known + also;
     }
+    // an app nothing waits on, made at the same console as a Needed one above: the one sign-in makes it too (plan new 381)
+    if (row.state === 'optional' && row.after && row.after.why === 'same_sign_in') return 'Nothing waits on it. If you want it too, the same sign-in at ' + setupHost(row.get_it_at) + ' as "' + row.after.title + '" above makes it.';
     if (row.state === 'optional') return '';   // the Optional chip says it (12-05: "Not set. Nothing waits on it." on 120 rows)
     const parts = [];
     if (row.pinned) parts.push('From the server\'s settings file' + (row.pin_env ? ' (' + row.pin_env + ')' : ''));
@@ -673,7 +675,10 @@ function setupAttachControls(li) {
 /** A Needed, Not working or Provider row can carry the owner's dated note of a provider problem (plan new 381). */
 function setupProblemButtons(box, row) {
     // A to-do marked done waits on the owner's proof, never on the provider (plan new 332): it takes no note.
-    if (!['needed', 'not_working', 'provider'].includes(row.state) || (row.after && row.state === 'needed') || (row.kind === 'task' && row.done)) return;
+    // Another app at the same console (same_sign_in) is its own app: its approval can wait on the provider alone, so it
+    // keeps its own note (12-28 review). A key of one sign-up (same_setup) is noted on its sign-up's lead.
+    const folded = row.after && row.state === 'needed' && row.after.why !== 'same_sign_in';
+    if (!['needed', 'not_working', 'provider'].includes(row.state) || folded || (row.kind === 'task' && row.done)) return;
     // its note could not be read: neither "none noted" nor one to change or clear is known, so the page offers neither
     if (row.problem && row.problem.unknown) return;
     const p = document.createElement('div');
@@ -891,7 +896,7 @@ function setupConfirmAll() {
 
 /** What a row was when a change to it was prepared: a change made for another state of the row is not approved. */
 function setupSeen(row) {
-    return JSON.stringify([row.state, !!row.set, row.hint || null, row.set_at || null, row.value === undefined ? null : row.value]);
+    return JSON.stringify([row.state, !!row.set, row.hint || null, row.set_at || null, row.value === undefined ? null : row.value, row.version || null]);
 }
 
 /**
@@ -910,7 +915,7 @@ async function setupSaveQueued() {
 
 /** Only the row's own value (not its state, which a write to another row of its group can change). */
 function setupValueSeen(row) {
-    return JSON.stringify([!!row.set, row.hint || null, row.set_at || null, row.value === undefined ? null : row.value]);
+    return JSON.stringify([!!row.set, row.hint || null, row.set_at || null, row.value === undefined ? null : row.value, row.version || null]);
 }
 
 async function setupReadAgain() {
@@ -921,6 +926,9 @@ async function setupReadAgain() {
 }
 
 async function setupSaveQueuedOnce() {
+    // What the owner confirmed is what waited when they confirmed: a change prepared while Setup is read again is not part
+    // of this yes (12-28 review: confirming A also wrote B, which joined the queue during the read). It waits for the next.
+    const confirmed = [...SETUP_QUEUE.entries()];
     let now = await setupReadAgain();
     if (!now) {
         toast('Setup could not be read again, so nothing was saved. Confirm again in a moment.', 'error');
@@ -937,7 +945,8 @@ async function setupSaveQueuedOnce() {
     // its age by the wall clock, which a sleeping laptop keeps; a clock set back makes it unknown, and so too old
     const fresh = (q) => { const age = Date.now() - q.at; return age >= 0 && age <= SETUP_QUEUE_MAX_MS; };
     const items = [];
-    for (const [id, q] of SETUP_QUEUE.entries()) {
+    for (const [id, q] of confirmed) {
+        if (SETUP_QUEUE.get(id) !== q) continue;   // saved or prepared again during the read: no longer this change
         const row = current.get(id);
         if (cannotCheck(row, q, now)) { unchecked.push(q.row.title); continue; }
         if (!row || setupSeen(row) !== q.seen || !fresh(q)) { drop(id, q); stale.push(q.row.title); continue; }
@@ -978,7 +987,7 @@ async function setupSaveQueuedOnce() {
     if (unchecked.length) toast('Not saved yet, because its service did not answer: ' + unchecked.join(', ') + '. It still waits.', 'error');
     if (unread.length) toast('Not saved yet, because Setup could not be read again: ' + unread.join(', ') + '. It still waits.', 'error');
     await loadSetup();
-    if (waiting.length || unchecked.length || unread.length) setupQueueShow(false);
+    if (waiting.length || unchecked.length || unread.length || SETUP_QUEUE.size) setupQueueShow(false);
 }
 
 function setupShowResult(li, text, tone) {
