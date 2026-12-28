@@ -29,11 +29,8 @@ periods AS (
     AND NOT EXISTS (SELECT 1 FROM feed_item_misses m WHERE m.item_id=f.id)
     AND NOT EXISTS (SELECT 1 FROM feed_withdrawals w WHERE w.source_service=f.source_service
         AND w.source_type=f.source_type AND w.source_id=f.source_id AND w.withdrawn)
-), online AS (
-  SELECT count(*) AS members FROM users
-  WHERE subject_id=ANY(?::text[]) AND coalesce(is_test,0)=0 AND coalesce(is_banned,0)=0 AND deleted_at IS NULL
 )
-SELECT i, (SELECT members FROM online) AS members,
+SELECT i,
        count(*) FILTER (WHERE metric='streams') AS streams,
        count(*) FILTER (WHERE metric='posts') AS posts,
        count(*) FILTER (WHERE metric='videos') AS videos,
@@ -46,9 +43,9 @@ FROM periods LEFT JOIN eligible ON
   (i<14 AND occurred_at>=lo AND occurred_at<hi) OR (i=14 AND occurred_at>lo AND occurred_at<=hi)
 GROUP BY i ORDER BY i`;
 
-// What people made first, then what the sites found. The menu shows the first eight that are not zero.
+// What people made first, then what the sites found; frame/today.js puts "Here now" before them (frame/people-counts.js).
+// The menu shows the first eight that are not zero.
 const CARDS = [
-    ['now', 'Here now', 'https://openvibe.network/'],
     ['streams', 'Streams', 'https://openvibe.live/'],
     ['recordings', 'Recordings', 'https://openvibe.video/'],
     ['clips', 'Clips', 'https://openvibe.live/clips'],
@@ -59,17 +56,11 @@ const CARDS = [
     ['jobs', 'New jobs', 'https://openvibe.work/'],
 ];
 
-async function localStats(db, presence, at) {
-    const snap = presence ? presence.countInputs(at) : null;
-    const rows = await db.prepare(SQL).all(new Date(at).toISOString(), snap ? snap.members : []);
+async function localStats(db, at) {
+    const rows = await db.prepare(SQL).all(new Date(at).toISOString());
     const latest = rows[14];
     if (!latest) throw new Error('frame.today_incomplete');
-    return CARDS.flatMap(([id, label, href]) => {
-        if (id === 'now' && !snap) return [];
-        const value = id === 'now' ? Number(latest.members) + snap.guests : Number(latest[id]);
-        const series = rows.slice(0,14).map(r => id === 'now' ? null : Number(r[id]));
-        return [{ id, label, value, series, href }];
-    });
+    return CARDS.map(([id, label, href]) => ({ id, label, value: Number(latest[id]), series: rows.slice(0, 14).map((r) => Number(r[id])), href }));
 }
 
 module.exports = { localStats };
