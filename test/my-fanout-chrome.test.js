@@ -14,6 +14,7 @@ const h = require('openvibe-shared/browser-harness');
 const { createSsoClient } = require('openvibe-sdk/sso');
 const { createMyRoutes } = require('../server/my/routes');
 const { ssoTargets } = require('../server/auth/sso-targets');
+const { closeChrome } = require('./helpers/close-chrome');
 
 if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) {
     console.log('my-fanout-chrome: skipped (no Chrome)');
@@ -140,8 +141,7 @@ const cookie = (req, name) => String(req.headers.cookie || '').split(/;\s*/).som
         await ctx.dispose();
         // The shared harness's close() forcibly stops Chrome. Let Chrome complete its
         // own DevTools shutdown first, rather than interrupting the socket handshake.
-        await browser.send('Browser.close', {}, undefined, 5000);
-        await h.eventually(() => assert.ok(browser.closed, 'Chrome disconnected after Browser.close'), { timeout: 5000 });
+        await closeChrome(browser);
     } finally {
         await browser?.close();
         await close(proxy);
