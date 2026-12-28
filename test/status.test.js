@@ -52,6 +52,16 @@ const rel = (release) => [200, { service: 'x', release, released_at: '2026-09-22
     assert.strictEqual(by.network.checked_at, null);
     assert.strictEqual(r.body.last_poll_at, null);
     assert.ok(r.body.services.every(s => r.body.states.includes(s.status)));
+    // The page says so too: nothing checked yet is a neutral "not checked recently", never a green "Everything is up".
+    {
+        const html = await (await fetch(base + '/status')).text();
+        const unknown = r.body.summary.unknown;
+        assert.ok(unknown > 0);
+        assert.ok(!html.includes('Everything is up'), 'nothing checked is not "Everything is up"');
+        assert.ok(!/class="st-banner st-k-up"/.test(html), 'and the banner is not green');
+        assert.ok(html.includes(`class="st-banner st-k-unknown"`), 'a neutral banner');
+        assert.ok(html.includes(`<b>${unknown} services not checked recently</b>`), 'it says how many were not checked');
+    }
 
     await eco.pollAll();
     r = await json('/api/v1/status');
@@ -110,6 +120,12 @@ const rel = (release) => [200, { service: 'x', release, released_at: '2026-09-22
     assert.strictEqual(by.network.status, 'unknown');
     assert.strictEqual(by.network.stale, true);
     assert.strictEqual(by.network.last_status, 'up');
+    {
+        // The poller stalled: the page does not keep calling the out-of-date rows up.
+        const html = await (await fetch(base + '/status')).text();
+        assert.ok(!html.includes('Everything is up') && !html.includes('everything else up'), 'stale rows are not "up" on the banner');
+        assert.match(html, /<div class="st-banner st-k-[a-z-]+"><span class="st-dot" aria-hidden="true"><\/span><div><b>[^<]*not checked recently<\/b>/, 'the banner counts the services not checked recently');
+    }
     clock -= 4 * 60000;
 
     // The page: server-rendered, noindex, no JavaScript needed to read it.
