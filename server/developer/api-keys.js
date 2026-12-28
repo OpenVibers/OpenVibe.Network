@@ -32,6 +32,7 @@
 const crypto = require('crypto');
 const { ids, serviceAuth, assertValid, capabilities } = require('openvibe-contracts');
 const store = require('./store');
+const policy = require('./policy');
 
 const { DevError } = store;
 const fail = (status, code, detail) => { throw new DevError(status, code, detail); };
@@ -174,8 +175,7 @@ async function rotate(db, actor, projectId, keyId, { ctx, config }) {
     requireEnabled(config);   // after access: a stranger gets the project's 404, never a hint the feature exists
     const row = await loadKey(db, project.id, keyId);
     if (row.status !== 'active') fail(409, 'api_key.revoked', 'key is revoked');
-    const app = await db.prepare('SELECT * FROM dev_apps WHERE id = ?').get(row.app_id);
-    await store.access(db, actor, projectId, { need: app && app.environment === 'production' ? 'admin' : 'developer', staffOk: false, allowArchived: true });
+    await requireKeyRole(db, actor, projectId, row);
     const secret = newKeySecret();
     await db.tx(async () => {
         await db.prepare('UPDATE dev_api_keys SET key_hash = ?, hint = ?, rotated_at = ? WHERE id = ?').run(secret.hash, secret.hint, nowIso(), row.id);
@@ -185,11 +185,22 @@ async function rotate(db, actor, projectId, keyId, { ctx, config }) {
     return { ...keyView(await db.prepare('SELECT * FROM dev_api_keys WHERE id = ?').get(row.id)), api_key: secret.secret, shown_once: true };
 }
 
-/** Revoke: the key stops authenticating at once. */
+/**
+ * The role a key's app needs to rotate or revoke it: admin+ for a production app, developer+ for a
+ * sandbox app. A live key, or a key whose app cannot be read, needs admin+ too.
+ */
+async function requireKeyRole(db, actor, projectId, row) {
+    const app = await db.prepare('SELECT environment FROM dev_apps WHERE id = ?').get(row.app_id);
+    const live = row.environment === 'live' || !app || app.environment === 'production';
+    await store.access(db, actor, projectId, { need: live ? 'admin' : 'developer', staffOk: false, allowArchived: true });
+}
+
+/** Revoke: the key stops authenticating at once. The key's app's role, or staff. */
 async function revoke(db, actor, projectId, keyId, { ctx, config }) {
     const { project } = await store.access(db, actor, projectId, { need: 'viewer', staffOk: true, allowArchived: true });
     requireEnabled(config);   // after access: a stranger gets the project's 404, never a hint the feature exists
     const row = await loadKey(db, project.id, keyId);
+    if (!actor.staff) await requireKeyRole(db, actor, projectId, row);
     if (row.status !== 'revoked') {
         await db.tx(async () => {
             await db.prepare('UPDATE dev_api_keys SET status = ?, revoked_at = ?, revoked_by = ? WHERE id = ?').run('revoked', nowIso(), actor.label, row.id);
@@ -232,17 +243,20 @@ async function matchKey(db, presented) {
 const audiencesOf = (scopes) => [...new Set(scopes.map(s => (SCOPES[s] || {}).audience).filter(Boolean))];
 
 /**
- * The scopes the app may use: the key's scopes, narrowed by the app's APPROVED grants. Fail closed: a
- * scope whose capability the installed contracts release does not know, or that the app was not granted,
- * is dropped (a key never stands in for a grant).
+ * The scopes the app may use: the key's scopes, narrowed by what an app token minted now by /oauth/token would carry.
+ * Fail closed: a scope whose capability the installed contracts release does not know, that the app was not granted,
+ * or whose approved grant /oauth/token holds back now (no longer grantable, owned by another audience, or outside the
+ * app's allowance, e.g. a smaller DEV_SANDBOX_ALLOWANCE) is dropped. The same policy.capabilityHeldBack the mint and
+ * the grant views use: a key never stands in for a grant.
  */
-async function scopesForApp(db, appId, scopes) {
+async function scopesForApp(db, app, project, scopes, settings) {
     const out = [];
     for (const scope of scopes) {
-        const capability = (SCOPES[scope] || {}).grants;
+        const { grants: capability, audience } = SCOPES[scope] || {};
         if (!capability || !capabilities.get(capability)) continue;
-        const grant = await db.prepare("SELECT status FROM dev_grants WHERE app_id = ? AND capability = ?").get(appId, capability);
+        const grant = await db.prepare("SELECT status FROM dev_grants WHERE app_id = ? AND capability = ?").get(app.id, capability);
         if (!grant || grant.status !== 'approved') continue;
+        if (policy.capabilityHeldBack(capability, audience, project, app, settings)) continue;
         out.push(scope);
     }
     return out;
@@ -260,7 +274,9 @@ async function scopesForApp(db, appId, scopes) {
  * app token today. Nothing here is ever logged: the key itself, its hash and the token stay out of
  * the logs, the audit carries ids and scopes only.
  */
-async function exchange(db, presented, { audience, privateKey, issuer, ctx }) {
+async function exchange(db, presented, { audience, privateKey, issuer, ctx, settings }) {
+    // The allowance and sandbox audiences come from this Network's settings: never guessed from defaults.
+    if (!settings) throw new Error('api key exchange needs the developer settings');
     const row = await matchKey(db, presented);
     if (!row) fail(401, 'api_key.invalid', 'unknown or revoked key');
     const scopes = JSON.parse(row.scopes || '[]');
@@ -269,12 +285,16 @@ async function exchange(db, presented, { audience, privateKey, issuer, ctx }) {
     // The scope is enforced here, by Network: the key may only be used at an audience its scopes cover.
     if (!audiencesOf(scopes).includes(aud)) fail(403, 'api_key.scope_denied', `this key may not be used at ${aud}`);
     const app = await db.prepare('SELECT * FROM dev_apps WHERE id = ?').get(row.app_id);
-    if (!app || app.revoked_at) fail(401, 'api_key.invalid', 'the key\'s app is revoked');
-    const project = await db.prepare('SELECT * FROM dev_projects WHERE id = ?').get(row.project_id);
-    if (!project || project.archived_at) fail(401, 'api_key.invalid', 'the key\'s project is archived');
-    // The key's scopes, narrowed by what the app holds (the narrowing bites once the installed
+    const project = app ? await db.prepare('SELECT * FROM dev_projects WHERE id = ?').get(row.project_id) : null;
+    // The same rules /oauth/token mints by (policy.appHeldBack, policy.sandboxAudienceOff).
+    const why = policy.appHeldBack(app, project);
+    if (why === 'app.revoked') fail(401, 'api_key.invalid', 'the key\'s app is revoked');
+    if (why === 'project.archived') fail(401, 'api_key.invalid', 'the key\'s project is archived');
+    if (why) fail(403, 'api_key.scope_denied', `${app.environment} apps are not enabled for this project`);
+    if (policy.sandboxAudienceOff(app, aud, settings)) fail(403, 'api_key.scope_denied', `${aud} does not accept sandbox tokens`);
+    // The key's scopes, narrowed by what the app's token would carry now (the narrowing bites once the installed
     // contracts release knows the scope's capability).
-    const held = await scopesForApp(db, app.id, scopes);
+    const held = await scopesForApp(db, app, project, scopes, settings);
     if (!held.length) fail(403, 'api_key.scope_denied', 'this key holds no scope the app may use');
     if (!audiencesOf(held).includes(aud)) fail(403, 'api_key.scope_denied', `this key may not be used at ${aud}`);
     const cap = held.map(s => SCOPES[s].grants).filter(Boolean);

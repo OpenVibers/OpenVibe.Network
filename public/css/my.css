@@ -84,6 +84,8 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 #app-access-card .btn-row{flex-wrap:wrap}
 #app-access-text{overflow-wrap:anywhere}
 @media (pointer:coarse){#app-access-card .btn-row .btn{min-height:44px;display:inline-flex;align-items:center}}
+.grants-head{margin:20px 0 4px;font-size:14px;color:var(--text)}
+.grants-note{margin-bottom:10px;color:var(--text-secondary);font-size:13px}
 
 /* Section */
 .section{display:none;animation:sec-in var(--ov-dur-2, .2s) var(--ov-ease-out, ease)}

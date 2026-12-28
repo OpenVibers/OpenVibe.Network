@@ -657,7 +657,9 @@ function renderMachineSummary(doc) {
     const state = document.getElementById('td-machines-state');
     const count = document.getElementById('td-machines-count');
     if (!box || !state) return;
-    const machines = (doc && Array.isArray(doc.machines) ? doc.machines : []).filter((m) => !m.revoked_at);
+    // A list that could not be read (Bot slow or down, a 200 that was not JSON) is not "no machines": no card, as Your money.
+    if (!doc || !Array.isArray(doc.machines)) { box.hidden = true; return; }
+    const machines = doc.machines.filter((m) => !m.revoked_at);
     const online = machines.filter((m) => m.online === true).length;
     count.textContent = `${machines.length} paired`;
     state.textContent = machines.length ? `${online} online now${online ? ` · ${machines.filter((m) => m.online).map((m) => m.name).filter(Boolean).slice(0, 3).join(', ')}` : ''}` : 'Pair a computer to run your work on OpenVibe.';
