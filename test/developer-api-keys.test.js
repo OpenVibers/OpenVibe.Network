@@ -337,6 +337,60 @@ const secretsSeen = [];
         assert.strictEqual(x.status, 200, x.text);
         assert.deepStrictEqual(x.body.capability, ['ai.app.run']);
 
+        // ── The exchange holds back what /oauth/token holds back: a sandbox allowance made smaller keeps the row ──
+        // The grant comes from the sandbox allowance alone (no staff allowance), so a smaller DEV_SANDBOX_ALLOWANCE
+        // leaves it `approved`; the exchange must drop it like the mint and the grant labels do.
+        r = await api('owner', 'POST', '', { name: 'Shrinks' });
+        assert.strictEqual(r.status, 201, r.text);
+        const P2 = r.body.id;
+        r = await api('owner', 'POST', `/${P2}/apps`, { name: 'Sandbox app', environment: 'sandbox', type: 'confidential' });
+        assert.strictEqual(r.status, 201, r.text);
+        const SB_APP = r.body.id; const SB_SECRET = r.body.credential.client_secret;
+        app.locals.config.developer.sandboxAllowance = 'ai.app.run';
+        r = await api('owner', 'POST', `/${P2}/apps/${SB_APP}/grants`, { capability: 'ai.app.run' });
+        assert.deepStrictEqual([r.status, r.body.status, r.body.in_tokens], [201, 'approved', true], r.text);
+        r = await api('owner', 'POST', `/${P2}/api-keys`, { name: 'Sandbox key', app_id: SB_APP, scopes: ['ai.inference'], environment: 'test' });
+        assert.strictEqual(r.status, 201, r.text);
+        const SB_KEY = r.body.api_key;
+        secretsSeen.push(SB_KEY, SB_SECRET);
+        const appCap = async () => {
+            const t = await (await fetch(`${base}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ grant_type: 'client_credentials', client_id: SB_APP, client_secret: SB_SECRET, audience: 'openvibe.ai' }) })).json();
+            return t.access_token ? serviceAuth.verifyServiceToken(t.access_token, { publicKey: keys.publicKey, issuer: ISSUER, audience: 'openvibe.ai', acceptSandbox: true }).claims.cap : [];
+        };
+        x = await exchange(SB_KEY, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 200, x.text);
+        assert.deepStrictEqual(x.body.capability, ['ai.app.run']);
+        assert.deepStrictEqual(await appCap(), ['ai.app.run'], 'the app token carries it too');
+        app.locals.config.developer.sandboxAllowance = '';
+        r = await api('owner', 'GET', `/${P2}/apps/${SB_APP}/grants`);
+        assert.deepStrictEqual([r.body.grants[0].status, r.body.grants[0].held_back], ['approved', 'grant.beyond_allowance'], 'the row stays approved');
+        assert.deepStrictEqual(await appCap(), [], 'the app token no longer carries it');
+        x = await exchange(SB_KEY, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 403, `a key whose grant is outside the allowance now mints nothing: ${x.status} ${x.body && x.body.code}`);
+        assert.strictEqual(x.body.code, 'api_key.scope_denied');
+        app.locals.config.developer.sandboxAllowance = 'ai.app.run';
+        x = await exchange(SB_KEY, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 200, `the allowance back, the key works again: ${x.status} ${x.body && x.body.code}`);
+        // openvibe.ai stops taking sandbox tokens: the mint says invalid_target, and the exchange refuses too.
+        app.locals.config.developer.sandboxAudiences = '';
+        assert.deepStrictEqual(await appCap(), [], 'no sandbox app token for an audience that is off');
+        x = await exchange(SB_KEY, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 403, `a sandbox key at an audience that is off: ${x.status} ${x.body && x.body.code}`);
+        assert.strictEqual(x.body.code, 'api_key.scope_denied');
+        app.locals.config.developer.sandboxAudiences = 'openvibe.ai';
+        // The project's policy no longer allows the live app's environment: /oauth/token refuses it, and so does the key.
+        r = await api('staff', 'PUT', `/${P}/environment-policy`, { environment_policy: 'sandbox' });
+        assert.strictEqual(r.status, 200, r.text);
+        x = await exchange(NARROWED, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 403, `a live key of an app its project no longer allows: ${x.status} ${x.body && x.body.code}`);
+        assert.strictEqual(x.body.code, 'api_key.scope_denied');
+        r = await api('staff', 'PUT', `/${P}/environment-policy`, { environment_policy: 'sandbox+production' });
+        assert.strictEqual(r.status, 200, r.text);
+        x = await exchange(NARROWED, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 200, x.text);
+        app.locals.config.developer.sandboxAllowance = '';
+
         // ── The flag: off by default ──
         // A second app with the feature off answers 503 on every new route.
         const offApp = express();

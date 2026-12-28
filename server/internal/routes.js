@@ -553,7 +553,7 @@ router.post('/api-keys/exchange', noStore, principals.guard('network.project.rea
     try {
         const out = await require('../developer/api-keys').exchange(getDb(req), (req.body || {}).api_key, {
             audience: (req.body || {}).audience, privateKey: req.app.locals.privateKey,
-            issuer: getConfig(req).jwt.issuer, ctx: req.ov,
+            issuer: getConfig(req).jwt.issuer, ctx: req.ov, settings: require('../developer/policy').settings(getConfig(req)),
         });
         res.json(out);
     } catch (err) {
