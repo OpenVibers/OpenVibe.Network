@@ -58,9 +58,10 @@ function createEffects({ baseUrl = '', fetchImpl = globalThis.fetch, now = () =>
                 const got = await fetchSets(chunk);
                 for (const s of chunk) cache.set(s, { at: now(), token: got.get(s) || null });
             } catch {
-                // Inventory is not answering: the names come without an effect, and the answer is
-                // remembered for a minute, so the feed does not wait on it again straight away.
-                for (const s of chunk) if (!cache.has(s)) cache.set(s, { at: now(), token: null });
+                // Inventory is not answering: the names come without an effect (or keep the one they had),
+                // and the failure is remembered for a minute for everyone asked, people cached before
+                // included, so the feed does not wait on it again straight away.
+                for (const s of chunk) cache.set(s, { at: now(), token: (cache.get(s) || {}).token || null });
             }
         }
         return new Map(want.map((s) => [s, (cache.get(s) || { token: null }).token]));

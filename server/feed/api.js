@@ -8,6 +8,7 @@
  *   GET /api/v1/feed/examples
  *   GET /api/v1/feed/wall?limit=&cursor=          the menu's older wall, the same rows and ids
  *   GET /api/v1/feed/sites                        each site's live line ("79 new today", "3 live now"), kept 5 minutes
+ *   GET /api/v1/feed/badges/quests/:id.svg         a square public Quest emblem, from its configured origin
  *
  * Signed out returns public items only; signed in reads the person's follows (Following) and ranks
  * For you by follows, what they open (Network's cross-site history) and freshness. A private or
@@ -20,6 +21,7 @@ const store = require('./store');
 const { isAchievementRef } = require('./achievement-contract');
 const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
+const { createQuestBadges } = require('./quest-badges');
 const { createFeedSources } = require('./sources');
 const { createEffects } = require('./effects');
 const { createEventsPull } = require('./events');
@@ -146,6 +148,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     const effects = createEffects({ baseUrl: (config.feed && config.feed.inventoryUrl) || '', fetchImpl, now });
     // A store's picture (Deals) on an address every site's img-src allows: Network's (server/feed/pictures.js).
     const pictures = createPictures({ privateKey, baseUrl: config.baseUrl || issuer || 'https://openvibe.network', now });
+    const questBadges = createQuestBadges({ questUrl: config.feed?.questUrl, fetchImpl });
     let started = false;
     const daysAgo = (n) => new Date(now() - n * 86400000).toISOString();
     // A scoped read (a site's own Feed page, a chip, Following, a search): 60 days of every row, and back a year the rows
@@ -503,6 +506,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     router.get('/sites', handleSites);
     router.get('/search', handleSearch);
     router.get('/picture', (req, res, next) => pictures.handle(req, res).catch(next));
+    router.get('/badges/quests/:id.svg', (req, res, next) => questBadges.handle(req, res).catch(next));
     // GET /api/v1/feed/items/ref?service=&type=&id= (12-11): one public item by its source, as a card, for Community's
     // forum (the Around OpenVibe board shows an item's title, picture and link over its thread). 404 for anything not
     // public. Public, cached a minute.
