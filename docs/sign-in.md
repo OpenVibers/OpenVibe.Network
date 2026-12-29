@@ -174,17 +174,27 @@ button and a pass brings it back. `test/signin-key-watch.test.js` covers it.
 
 **Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
 (`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer: **Works**, **Not working**, or
-**Not known** for an unknown answer (see above), which is neither and closes nothing. Each Test is recorded like
-Setup's, so a confirmed "off" hides that provider's button and a pass brings it back; no switch, key or Setup row state
-changes. The press is audited as `setup_signin_check`, with the failing, the unknown and the closed apps apart. A
-provider that works has its open watch alert closed at once (its line says "Its alert is closed."; the notification
-turns to Resolved), unless a key was saved or an app switched since the check began, or a watch run reported it failing
-after that. The close and its notification's Resolved are one transaction: if either fails, neither is written, the
-answer says the alert could not be closed, the audit names no close, and the next press (or the watch's next pass)
-closes both. A failing provider never opens an alert here, and after such a close the watch again needs two failed runs
-to open one. A second press while a check runs shares its answer only while the sign-in settings are unchanged: after a
-key is saved or an app switched, it checks again. A discovery document with no https token endpoint counts as not
-working (the keys could not be checked). `test/setup-signin-check.test.js` and
+**Not known** for an unknown answer (see above), which is neither and closes nothing. Each answer is also kept as that
+provider's last test (an `ai_config_test` row per set, testable key, in Test's shape: tied to the value it tried, with
+Test's outcome rule, `passed`, `failed` or `unverified`, and `started_at` when that app's check began), so its rows go
+from Not tested to Connected or Not working after the press. A provider's check tries its client id and secret together,
+so each row's digest covers every field of that provider, as Test's does (`testedDigest`): saving a new secret makes the
+old answer stale on the client id row too. An unknown answer is kept as Test keeps it, `unverified` with `unknown: true`,
+so it neither fails nor passes the rows. It is kept once per check, and not at all when the sign-in settings changed
+while it checked, the stored keys could not be read or a row could not be saved (an app's rows are saved in one
+transaction, all or none), nor for an app whose row got a Test begun after that app's check began (the Test's answer is
+newer and stays; the page says so). A Test begun before the check that only finishes while it runs is the older answer
+and does not stop it. Each Test is recorded like Setup's, so a confirmed "off" hides that provider's button and a pass
+brings it back; no switch or key changes. The press is audited as `setup_signin_check`, with the failing, the unknown
+and the closed apps apart. A provider that works has its open watch alert closed at once (its line says "Its alert is
+closed."; the notification turns to Resolved), unless a key was saved or an app switched since the check began, or a
+watch run reported it failing after that. The close and its notification's Resolved are one transaction: if either
+fails, neither is written, the answer says the alert could not be closed, the audit names no close, and the next press
+(or the watch's next pass) closes both. A failing provider never opens an alert here, and after such a close the watch
+again needs two failed runs to open one. A second press while a check runs shares its answer only while the sign-in
+settings are unchanged: after a key is saved or an app switched, it checks again. A discovery document with no https
+token endpoint counts as not working (the keys could not be checked). `test/setup-signin-check.test.js`,
+`test/setup-signin-check-records.test.js`, `test/setup-signin-check-late.test.js` and
 `test/setup-signin-check-closes-alert.test.js` cover it.
 
 ## Signing out

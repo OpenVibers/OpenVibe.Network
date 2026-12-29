@@ -160,8 +160,12 @@ const region = (b) => (aiRows(b).find((r) => r.key === 'region') || {}).value;
 
     // ── An audit that cannot be read is not "nothing changed": nothing kept is shown ──
     let broken = false;
+    let markBroken = false;
     const wrapped = new Proxy(db, { get(t, k) {
-        if (k === 'prepare') return (sql) => { if (broken && /ai_config_change/.test(sql)) throw new Error('audit down'); return t.prepare(sql); };
+        if (k === 'prepare') return (sql) => {
+            if ((broken && /ai_config_change/.test(sql)) || (markBroken && /MAX\(id\)/.test(sql))) throw new Error('audit down');
+            return t.prepare(sql);
+        };
         const v = t[k];
         return typeof v === 'function' ? v.bind(t) : v;
     } });
@@ -177,6 +181,15 @@ const region = (b) => (aiRows(b).find((r) => r.key === 'region') || {}).value;
         broken = false;
         r = await get(srv2, '/setup?kept=1');
         assert.strictEqual(region(r.body), 'eu-3', 'and once it reads again, the kept rows come back');
+        // Where the audit log stands cannot be read either: Setup still answers, and keeps nothing from this read
+        // (the route's audit mark is the one that answers null, not one that throws).
+        said.ai.down = false; said.ai.region = 'eu-4'; markBroken = true;
+        r = await get(srv2, '/setup?kept=1');
+        assert.strictEqual(r.status, 200, 'an unreadable audit mark does not stop Setup');
+        assert.strictEqual(region(r.body), 'eu-4');
+        markBroken = false; said.ai.down = true;
+        r = await get(srv2, '/setup?kept=1');
+        assert.strictEqual(region(r.body), 'eu-3', 'what was read without a mark is not kept');
     } finally {
         srv2.close();
     }
