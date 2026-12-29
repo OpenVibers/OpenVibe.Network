@@ -13,7 +13,7 @@ const { render } = require('../server/auth/providers/page');
 const file = fs.readFileSync(path.join(__dirname, '..', 'public', 'login.html'), 'utf8');
 const served = render(file, []);
 assert.ok(!served.includes('<!--ov:look-boot-->'), 'the marker is filled when the page is served');
-const boot = served.indexOf('ov_paint'), css = served.indexOf('/css/login.css');
+const boot = served.indexOf(require('../server/shared-rev').firstPaintUrls()?.[1] || 'ov_paint'), css = served.indexOf('/css/login.css');
 assert.ok(boot > 0 && boot < css, 'look-boot paints the look before the stylesheet');
 assert.match(file, /<script src="\/shared\/theme-loader\.js" defer><\/script>\n<\/body>/, 'the theme loader keeps it in step');
 

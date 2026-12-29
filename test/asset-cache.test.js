@@ -44,7 +44,12 @@ const { bootServer } = require('./helpers/boot-server');
             assert.deepStrictEqual(bare, [], `${p}: every shared script and stylesheet carries its hash`);
             for (const u of links.filter((x) => /\.(js|css)\?v=/.test(x)).slice(0, 4)) {
                 const r = await get(u);
-                assert.strictEqual(r.cache, cache.IMMUTABLE, `${u} is immutable`);
+                // The season stylesheet is a dated answer rather than a static file. Its hash
+                // is kept only until the season changes, never immutable.
+                if (u.startsWith('/shared/theme-season.css?')) {
+                    assert.equal(r.status, 200);
+                    assert.match(r.cache, /^public, max-age=\d+$/);
+                } else assert.strictEqual(r.cache, cache.IMMUTABLE, `${u} is immutable`);
             }
         }
 
