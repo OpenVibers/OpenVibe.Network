@@ -139,6 +139,7 @@ async function loadUser() {
             currentUser = data.user;
             myPageAccount = { active, token: authToken, userId: String(data.user.id) };
             if (typeof aiActivityPageReady === 'function') aiActivityPageReady();
+            if (typeof appAccessPageReady === 'function') appAccessPageReady();
             loadQrSignin(data.features);
             renderHeader(data.user);
             renderProfile(data.user);
