@@ -160,12 +160,15 @@ const region = (b) => (aiRows(b).find((r) => r.key === 'region') || {}).value;
 
     // ── An audit that cannot be read is not "nothing changed": nothing kept is shown ──
     let broken = false;
+    // Where the audit log stands (the route's audit mark, SELECT MAX(id)) can be made unreadable on its own, beneath it.
     let markBroken = false;
-    const wrapped = new Proxy(db, { get(t, k) {
-        if (k === 'prepare') return (sql) => {
-            if ((broken && /ai_config_change/.test(sql)) || (markBroken && /MAX\(id\)/.test(sql))) throw new Error('audit down');
-            return t.prepare(sql);
-        };
+    const marked = new Proxy(db, { get(t, k) {
+        if (k === 'prepare') return (sql) => { if (markBroken && /MAX\(id\)/.test(sql)) throw new Error('audit down'); return t.prepare(sql); };
+        const v = t[k];
+        return typeof v === 'function' ? v.bind(t) : v;
+    } });
+    const wrapped = new Proxy(marked, { get(t, k) {
+        if (k === 'prepare') return (sql) => { if (broken && /ai_config_change/.test(sql)) throw new Error('audit down'); return t.prepare(sql); };
         const v = t[k];
         return typeof v === 'function' ? v.bind(t) : v;
     } });
