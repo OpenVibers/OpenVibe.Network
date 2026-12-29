@@ -82,11 +82,13 @@ function savedOk(answer) {
 const CATEGORIES = ['social','chat','game','stream','economy','achievement','moderation','system','service','admin'];
 
 // What one channel of a stored row means: push NULL (no explicit choice) is on; email NULL is on for go-live
-// (stream) alerts only; the rest are 0/1 (numbers or numeric strings, as the database hands them back).
+// (stream) alerts and for a category with a digest (picking the digest is the opt-in, so the digest is mailed:
+// the switch shows on, and turning it off stops the digest); the rest are 0/1 (numbers or numeric strings, as the
+// database hands them back).
 function prefOn(p, cat, field) {
     const v = p ? p[field] : undefined;
     if (field === 'push') return v === null || v === undefined || !!Number(v);
-    if (field === 'email') return (v === null || v === undefined) ? cat === 'stream' : !!Number(v);
+    if (field === 'email') return (v === null || v === undefined) ? (cat === 'stream' || ['hourly', 'daily', 'weekly'].includes(p && p.digest)) : !!Number(v);
     return v === undefined ? true : !!Number(v);
 }
 
@@ -205,6 +207,9 @@ function setDigest(sel) {
             if (tz) body.tz = tz;
             savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify(body) }));
             sel.dataset.was = chosen;
+            // The digest changes what an Email switch with no choice of its own means: show it as the server reads
+            // it now (only for the newest choice; an older save that settles later does not repaint).
+            if (newest()) await loadNotifPrefs();
         } catch (err) {
             let held = null;
             try {
