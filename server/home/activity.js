@@ -30,6 +30,7 @@ let inflight = null;
 // Tests switch the reads off; the page then shows the "nothing live" state.
 let enabled = process.env.HOME_ACTIVITY !== 'off' && process.env.NODE_ENV !== 'test';
 // Network's own numbers (server/index.js): accounts() → a count, services() → { up, live }.
+const { ours } = require('../feed/pictures');
 let readers = {};
 
 const clip = (s, n) => { const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t; };
@@ -58,6 +59,13 @@ async function getJson(url, fetchImpl) {
         const res = await fetchImpl(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
         return res.ok ? await res.json() : null;
     } catch { return null; }
+}
+
+/** A streamer's picture may live elsewhere (a Twitch avatar): this page's img-src allows OpenVibe's own hosts, so another one goes
+ *  through Network's signed picture address, as in the feed (readers.picture, server/feed/pictures.js). Before 12-29 it was an empty circle. */
+function withFace(s) {
+    if (!s.avatar || ours(s.avatar)) return s;
+    return { ...s, avatar: readers.picture ? readers.picture(s.avatar) : null };
 }
 
 function liveRows(body) {
@@ -274,7 +282,7 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
         const counts = { ...state.counts };
         if (Number.isFinite(Number(accounts)) && Number(accounts) > 0) counts.accounts = Number(accounts);
         if (services && Number(services.live) > 0) counts.services = { up: Math.max(0, Number(services.up) || 0), live: Number(services.live) };
-        const liveNow = live ? liveStreams(live) : state.live;
+        const liveNow = live ? liveStreams(live).map(withFace) : state.live;
         const recordingsNow = vods ? recordings(vods) : state.recordings;
         const pastesNow = pastes ? publicPastes(pastes) : state.pastes;
         // The one public view store gives the cards their counts; a Media outage keeps each source's own number.
@@ -327,9 +335,9 @@ function peek() {
 }
 
 module.exports = {
-    peek, refresh, liveNow, liveStreams, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
+    peek, refresh, liveNow, liveStreams, withFace, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
     /** server/index.js: Network's own numbers, read on each refresh ({ accounts: async () => n, services: () => ({ up, live }),
-     *  popularity: async () => ({ siteId: visits this week }) }). */
+     *  popularity: async () => ({ siteId: visits this week }), picture: (url) => an address this page may show }). */
     configure(r) { readers = { ...readers, ...(r || {}) }; },
     /** Tests: switch the background reads on or off. */
     setEnabled(on) { enabled = Boolean(on); },

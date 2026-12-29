@@ -1362,6 +1362,7 @@ app.get(['/login.html', '/admin.html'], (req, res) => {
 // accounts (people, not guests or banned ones) and how many public services answered their last health check (a
 // count is left out until at least half of them have been checked once).
 require('./home/activity').configure({
+    picture: require('./feed/pictures').createPictures({ privateKey, baseUrl: config.baseUrl || config.jwt.issuer || 'https://openvibe.network' }).addressOf,
     // Visits per site this week, from the open stats (page views the shared navbar counts): the front door's
     // intents are ordered by them (plan L43).
     popularity: async () => {
