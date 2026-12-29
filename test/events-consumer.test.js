@@ -11,6 +11,7 @@ const path = require('path');
 const http = require('http');
 const express = require('express');
 const { ids } = require('openvibe-contracts');
+const contractsLib = require('openvibe-contracts');
 const { signDeliveryHeaders } = require('openvibe-sdk/events');
 const { getDb } = require('../server/db/database');
 const { NotificationService } = require('../server/notifications/notification-service');
@@ -67,13 +68,23 @@ const tradeEvent = (over = {}) => ({
 const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at, seq').all(userId);
 
 (async () => {
-    // The subscriptions this consumer is meant for, and nothing else.
-    assert.deepStrictEqual(TOPICS, ['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.updated', 'today.event.cancelled', 'views.milestone',
+    // The subscriptions this consumer is meant for, and nothing else. Achievement cards add quest.completed and
+    // community.comment.created only once the pinned Contracts declare Network consumes them (and define
+    // quest.completed@1, OpenVibe.Contracts #637); at an older pin neither is subscribed.
+    const declared = require('openvibe-contracts/manifests/services/network.json').eventsConsumed || [];
+    let questKnown = true;
+    try { contractsLib.schema('quest.completed@1'); contractsLib.schema('feed.achievement@1'); } catch { questKnown = false; }
+    const achievementTopics = [...(questKnown && declared.includes('quest.completed') ? ['quest.completed'] : []),
+        ...(declared.includes('community.comment.created') ? ['community.comment.created'] : [])];
+    assert.deepStrictEqual(TOPICS, [...achievementTopics, 'deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.updated', 'today.event.cancelled', 'views.milestone',
         'share.granted', 'share.revoked', 'share.transfer.requested', 'share.transfer.accepted', 'share.transfer.declined', 'share.access.requested',
         'chat.moderation.action', 'live.moderation.action', 'community.moderation.action', 'space.moderation.action', 'tips.interaction.moderated', 'billing.staff.action',
         ...['media', 'tools', 'games', 'wiki', 'blog', 'news', 'reviews', 'deals', 'coupons', 'trade', 'services'].map((svc) => `${svc}.moderation.action`),
-        'tools.usage.recorded', 'events.usage.recorded', 'media.usage.recorded']);
-    assert.deepStrictEqual(topicsFrom([]), TOPICS, 'scripts/subscribe-events.js subscribes every topic');
+        'tools.usage.recorded', 'events.usage.recorded', 'media.usage.recorded', 'ai.activity']);
+    // ai.activity is subscribed only once its ingestion is on (NETWORK_AI_ACTIVITY, off by default).
+    assert.deepStrictEqual(topicsFrom([]), TOPICS.filter((t) => t !== 'ai.activity'), 'scripts/subscribe-events.js subscribes every topic but ai.activity while it is off');
+    assert.throws(() => topicsFrom(['--topic', 'ai.activity']), /not one of/, 'ai.activity cannot be subscribed while it is off');
+    assert.deepStrictEqual(topicsFrom([], { aiActivity: true }), TOPICS, 'and every topic once it is on');
     assert.deepStrictEqual(topicsFrom(['--topic', 'live.stream.started']), ['live.stream.started']);
     assert.throws(() => topicsFrom(['--topic', 'live.*']));
 
@@ -122,6 +133,20 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
     assert.strictEqual(r.body.duplicate, true);
     assert.strictEqual(r.body.outcome, null);
     assert.strictEqual((await rows(7)).length, 1);
+
+    // A quest.completed delivered while the pinned Contracts do not define quest.completed@1 is answered, never a
+    // throw inside the inbox (12-27: it used to fail on the unknown contract and stay undelivered).
+    if (!questKnown) {
+        const person = ids.newId('user'), hourAt = new Date().toISOString(), completion = `qcp_${ids.ulid()}`;
+        const group = `${person}~${Math.floor(Date.parse(hourAt) / 3600000)}`;
+        r = await post({ event_id: ids.newId('event'), event_type: 'quest.completed', version: 1, source: 'quest',
+            actor: { type: 'user', id: person }, subject: { type: 'user', id: person }, visibility: 'public', occurred_at: hourAt,
+            payload: { person, completion_id: completion, completed_at: hourAt, group_id: group,
+                achievement: { id: completion, kind: 'quest', title: 'Go live once', url: 'https://openvibe.quest/quests/go-live-once', image: null, rewards: [] } } });
+        assert.strictEqual(r.status, 200, 'an unknown quest.completed is answered');
+        assert.match(String(r.body.outcome), /^ignored:/, 'and ignored');
+        assert.strictEqual((await db.prepare("SELECT COUNT(*) AS n FROM feed_items WHERE source_service = 'quest'").get()).n, 0, 'nothing reaches the feed');
+    }
 
     // v1-only (the v2 headers stripped), stale v2, wrong secret, unsigned: refused, nothing stored.
     for (const [label, opts] of [

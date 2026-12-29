@@ -36,12 +36,22 @@ function audienceOf(id) {
     return cap ? `openvibe.${cap.owner}` : null;
 }
 
+/**
+ * Whether the installed catalog marks a capability sensitive (a consequential call: publish, delete, charge, …). Read
+ * from the contract on every call and never guessed from the id, so a capability marked later counts at once. A
+ * capability the catalog no longer knows is null ("unknown"), never false.
+ */
+function sensitivity(id) {
+    const cap = capabilities.get(String(id || ''));
+    return cap ? !!cap.sensitive : null;
+}
+
 /** Capabilities an app could ever be granted (the catalog view Codes shows). */
 function grantableCatalog() {
     // What an app may ask for itself: public capabilities. Partner ones (e.g. tools.net.probe) are granted by staff only.
     return capabilities.manifests.filter(c => isGrantable(c.id) && c.visibility === 'public').map(c => ({
         id: c.id, owner: c.owner, audience: `openvibe.${c.owner}`, visibility: c.visibility, description: c.description || '',
-        resourceConstraints: c.resourceConstraints, quotaClass: c.quotaClass,
+        sensitive: sensitivity(c.id), resourceConstraints: c.resourceConstraints, quotaClass: c.quotaClass,
     }));
 }
 
@@ -97,6 +107,8 @@ function settings(config) {
         maxAppsPerProject: num(d.maxAppsPerProject, 20, 1, 1000),
         // First-party services that may host agents (OAuth client ids, AGENT_HOST_SERVICES). Unset = actor; empty = none.
         agentHostServices: new Set(list(orDefault(d.agentHostServices, DEFAULT_AGENT_HOST_SERVICES))),
+        // A confirmation asked again resumes the live one (NETWORK_CONFIRMATION_RESUME=1; off unless exactly true).
+        confirmationResume: d.confirmationResume === true,
     };
 }
 
@@ -108,6 +120,33 @@ function allowanceFor(project, app, s) {
     const out = new Set(JSON.parse((project && project.allowance) || '[]'));
     if (app && app.environment === 'sandbox') for (const id of (s || settings()).sandboxAllowance) out.add(id);
     return out;
+}
+
+/**
+ * Why a token minted now for this app gets no token at all, or null. The one rule /oauth/token (tokens.js usableApp)
+ * and the grant views share: a revoked app, an archived project, or an environment the project's policy does not allow.
+ */
+function appHeldBack(app, project) {
+    if (!app || app.revoked_at) return 'app.revoked';
+    if (!project || project.archived_at) return 'project.archived';
+    if (!(ENVIRONMENT_POLICIES[project.environment_policy] || []).includes(app.environment)) return 'project.environment_not_enabled';
+    return null;
+}
+
+/** A sandbox app asking for an audience that has not opted in to sandbox tokens (DEV_SANDBOX_AUDIENCES). */
+const sandboxAudienceOff = (app, audience, s) => !!app && app.environment === 'sandbox' && !(s || settings()).sandboxAudiences.has(audience);
+
+/**
+ * Why one approved grant is left out of the app's tokens for `audience`, or null when a token minted now carries it.
+ * This is the filter tokens.js effectiveGrants applies at mint: still grantable in the installed catalog, still owned
+ * by the audience it was granted at, and inside the app's allowance now.
+ */
+function capabilityHeldBack(capability, audience, project, app, s) {
+    const g = grantability(capability);
+    if (!g.grantable) return g.code;
+    if (audienceOf(capability) !== audience) return 'grant.audience_changed';
+    if (!allowanceFor(project, app, s).has(capability)) return 'grant.beyond_allowance';
+    return null;
 }
 
 /**
@@ -130,4 +169,5 @@ function unverifiedClaims(token) {
 module.exports = {
     GRANTABLE_VISIBILITIES, ENVIRONMENTS, ENVIRONMENT_POLICIES, DEFAULT_SANDBOX_AUDIENCES, DEFAULT_SANDBOX_ALLOWANCE,
     grantability, isGrantable, audienceOf, grantableCatalog, settings, allowanceFor, environmentDecision, unverifiedClaims,
+    sensitivity, appHeldBack, sandboxAudienceOff, capabilityHeldBack,
 };

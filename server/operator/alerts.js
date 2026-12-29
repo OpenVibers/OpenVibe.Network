@@ -16,6 +16,9 @@
  *   resolved   firing before, absent from this set   its notifications are revised to Resolved and marked read
  *   info       never notified; listed only
  *
+ * A page counts as sent (notified_at) once a notify call for it succeeds: an opened alert whose every call failed
+ * is opened again on the next relay, and a reminder that failed is tried again the same way.
+ *
  * The operator is the owner account (OWNER_SUBJECT), plus any subjects in OPERATOR_ALERT_SUBJECTS
  * (comma-separated). The notification is type OPERATOR_ALERT in category `admin`, so it reaches the bell,
  * web push and the realtime topic, and no block hides it. State lives in `operator_alerts`, one row per
@@ -177,6 +180,8 @@ function browserCheck(a) {
         { label: 'Site', value: site },
         { label: 'Page', value: first.route || '/', href: linked(first.page_url) },
         { label: 'What', value: `${detailWhat(first)}${details.length > 1 ? ` (and ${details.length - 1} more)` : ''}` },
+        ...(first.check === 'axe' && typeof first.rule === 'string' && first.rule ? [{ label: 'Rule', value: first.rule.slice(0, 80) }] : []),
+        ...(typeof first.impact === 'string' && first.impact ? [{ label: 'Impact', value: first.impact.slice(0, 40) }] : []),
         ...(targets ? [{ label: 'Where', value: targets }] : []),
         ...(release ? [{ label: 'Release', value: release, href: linked(a.release_url) }] : []),
         ...(when(a.checked_at) ? [{ label: 'Checked', value: when(a.checked_at) }] : []),
@@ -231,8 +236,18 @@ function opsContent(a, state, r = readable(a)) {
  * notify(userId, notification) creates one notification (the notification service's create(); `silent` skips
  * web push); revise(userId, notificationId, fields) edits one in place (title, message, icon, is_read).
  */
-async function receive(db, body, { notify, revise = null, now = Date.now(), env = process.env } = {}) {
+async function receive(db, body, opts = {}) {
     ensureTables(db);
+    // One report of a source at a time, start to finish: the page is marked sent only after its notify calls, so a
+    // second relay arriving meanwhile waits here and then reads the row the first one wrote, instead of paging again.
+    // A notification made in here is pushed once this commits (NotificationService.create in an open transaction).
+    return await db.tx(async () => {
+        await db.prepare('SELECT pg_advisory_xact_lock(hashtext(?::text)) AS locked').get(`network.operator-alerts:${body.source}`);
+        return await applyReport(db, body, opts);
+    });
+}
+
+async function applyReport(db, body, { notify, revise = null, now = Date.now(), env = process.env } = {}) {
     const source = body.source;
     const current = new Map(body.alerts.map((a) => [a.fingerprint, a]));
     const rows = await db.prepare('SELECT * FROM operator_alerts WHERE source = ?').all(source);
@@ -255,14 +270,20 @@ async function receive(db, body, { notify, revise = null, now = Date.now(), env 
             if (!prev || prev.state === 'resolved') {
                 kind = prev && prev.resolved_at && now - prev.resolved_at < FLAP_MS && prev.notices ? 'reopened' : 'opened';
                 out.opened += 1;
-            } else if (a.severity === 'critical' && (!prev.notified_at || now - prev.notified_at >= REMIND_MS)) {
+            } else if (a.severity !== 'info' && !prev.notified_at) {
+                // Firing, but no operator was told yet (every notify call failed, or nobody could be asked): open it
+                // again, so this relay tries once more.
+                kind = 'opened';
+                out.opened += 1;
+            } else if (a.severity === 'critical' && now - prev.notified_at >= REMIND_MS) {
                 kind = 'reminded';
                 out.reminded += 1;
             }
-            const paged = kind === 'opened' || kind === 'reminded';
+            // notified_at is the last page that reached an operator: written below once a notify call succeeds, never
+            // here, so a page that failed is tried again on the next relay.
             await upsert.run({ source, fingerprint: a.fingerprint, name: a.name, severity: a.severity, summary: a.summary, description: a.description || null,
                 service: a.service || null, started_at: a.started_at, now, reopen: kind === 'reopened' ? 1 : 0,
-                notified_at: paged ? now : (prev && prev.notified_at) || null });
+                notified_at: kind === 'opened' ? null : (prev && prev.notified_at) || null });
             if (kind) work.push({ kind, a, prev });
         }
         for (const r of rows) {
@@ -276,6 +297,7 @@ async function receive(db, body, { notify, revise = null, now = Date.now(), env 
 
     const notices = (row) => { try { return JSON.parse((row && row.notices) || '[]'); } catch { return []; } };
     const saveNotices = db.prepare('UPDATE operator_alerts SET notices = ? WHERE source = ? AND fingerprint = ?');
+    const savePaged = db.prepare('UPDATE operator_alerts SET notices = ?, notified_at = ? WHERE source = ? AND fingerprint = ?');
     const users = work.length ? await operatorUserIds(db, env) : [];
     for (const { kind, a, prev } of work) {
         if (a.severity === 'info') continue;
@@ -292,14 +314,18 @@ async function receive(db, body, { notify, revise = null, now = Date.now(), env 
                 rich_content: opsContent(a, kind === 'reminded' ? 'reminded' : 'firing', r),
             };
             const kept = kind === 'reminded' ? notices(prev) : [];
+            let reached = false;
             for (const uid of users) {
                 try {
-                    const created = await notify(uid, n);
+                    // Its own savepoint: a database error in one call undoes only that call.
+                    const created = await db.tx(() => notify(uid, n));
+                    reached = true;   // answered (a null is the operator's own "off"), not failed
                     if (created) out.notified += 1;
                     if (created && created.id) kept.push([uid, created.id]);
                 } catch (e) { console.warn('[operator-alerts] notify failed:', e.message); }
             }
-            await saveNotices.run(JSON.stringify(kept), source, a.fingerprint);
+            if (reached) await savePaged.run(JSON.stringify(kept), now, source, a.fingerprint);
+            else await saveNotices.run(JSON.stringify(kept), source, a.fingerprint);
             continue;
         }
         if (typeof revise !== 'function') continue;
@@ -311,7 +337,7 @@ async function receive(db, body, { notify, revise = null, now = Date.now(), env 
             : { title: (browser ? browser.title : humanize(a.name)).slice(0, 120), icon: critical ? '🚨' : '⚠️', is_read: critical ? 0 : 1, rich_content: opsContent(a, 'firing', r),
                 message: `${browser ? browser.message : (r.message || a.summary)}. Fired again ${(prev.reopened || 0) + 1} time(s) within 12 h of resolving.`.slice(0, 500) };
         for (const [uid, id] of notices(prev)) {
-            try { await revise(uid, id, fields); } catch (e) { console.warn('[operator-alerts] revise failed:', e.message); }
+            try { await db.tx(() => revise(uid, id, fields)); } catch (e) { console.warn('[operator-alerts] revise failed:', e.message); }
         }
     }
     return out;

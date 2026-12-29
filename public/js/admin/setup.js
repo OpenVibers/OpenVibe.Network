@@ -8,10 +8,27 @@
    Classic script, global scope: it relies on admin/core.js (api, esc, toast, timeAgo, currentUser), glossary.js
    (glossaryLink) and ai.js (paiConfirm, paiUsd, paiParseUsd). No ES modules.
    ═══════════════════════════════════════════════════════════════ */
-const SETUP = { data: null, loading: false };
+const SETUP = { data: null, loading: false, seq: 0, drawn: 0 };
+// The checklist with the rows a service that does not answer now gave last time (kept_at): this page says they are old.
+const SETUP_URL = '/api/admin/setup?kept=1';
+
+/**
+ * Take read number `mine` (from ++SETUP.seq when it was asked) unless a newer read is already on the page: an older
+ * answer that lands later is dropped, but one that is still the newest drawn is not lost because a newer read failed or
+ * is still on its way (two "Try again" at once, a reload after a save then a failed "Try again").
+ */
+function setupTake(mine, data) {
+    if (mine < SETUP.drawn) return false;
+    SETUP.drawn = mine;
+    SETUP.data = data;
+    return true;
+}
 const SETUP_STATE = {
     needed: { label: 'Needed', tone: 'bad' },
+    provider: { label: 'Provider problem', tone: 'warn' },
     not_working: { label: 'Not working', tone: 'warn' },
+    // Saved, but no test has passed for it yet (plan 332): not counted as connected.
+    untested: { label: 'Not tested', tone: 'warn' },
     connected: { label: 'Connected', tone: 'ok' },
     optional: { label: 'Optional', tone: 'muted' },
 };
@@ -36,14 +53,18 @@ function setupPlural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
  */
 function setupActions(c) { return typeof c.actions === 'number' ? c.actions : c.needed; }
 
-/** "6 things need you · 2 not working · 31 connected · 4 optional" */
+/** "6 things need you · 2 not working · 3 not tested · 31 connected · 4 optional" */
 function setupSummary(c) {
     const n = setupActions(c);
     const parts = [
-        (n === 1 ? '1 thing needs you' : n + ' things need you') + (n < c.needed ? ' (' + c.needed + ' steps)' : ''),
+        (n === 1 ? '1 thing needs you' : n + ' things need you') + (n < c.needed && !c.unknown ? ' (' + c.needed + ' steps)' : ''),
         c.not_working + ' not working',
-        c.connected + ' connected',
     ];
+    if (c.untested) parts.push(c.untested + ' not tested');
+    parts.push(c.connected + ' connected');
+    if (c.provider) parts.splice(1, 0, c.provider + ' waiting on the provider');
+    // the provider notes could not be read: these rows may wait on the provider, so they are not said to need you
+    if (c.unknown) parts.splice(1, 0, c.unknown + ' not known (provider notes could not be read)');
     if (c.optional) parts.push(c.optional + ' optional');
     return parts.join(' · ');
 }
@@ -67,15 +88,51 @@ function setupDay(d) {
     return mon + ' ' + (+m[3]) + (+m[1] === new Date().getFullYear() ? '' : ', ' + m[1]);
 }
 
-/** The state line in words: what waits, what failed, what is set. */
+/** "https://developers.facebook.com/apps/" → "developers.facebook.com" */
+function setupHost(url) {
+    try { return new URL(url).host.replace(/^www\./, ''); } catch { return 'the provider'; }
+}
+
+/**
+ * A provider problem in words (plan new 381): what the owner noted, since when, and that retrying is not the answer.
+ * An old note (30 days or more) asks the owner to look again instead: old evidence is not current.
+ */
+function setupProblemLine(row) {
+    const p = row.problem;
+    const when = setupDay(p.since) + (p.days ? ', ' + setupPlural(p.days, 'day', 'days') + ' ago' : ', today');
+    const note = p.note ? ' Your note: ' + p.note : '';
+    if (p.stale) return 'You noted "' + p.label + '" on ' + when + '. Look whether it still holds, then note it again or clear it.' + note;
+    const what = p.kind === 'issuance_discontinued' ? 'There is nothing to get there now: pick another option, or leave it.'
+        : p.kind === 'captcha_broken' ? 'The provider has to fix it: trying again does not help.'
+            : 'You asked; the provider decides. Nothing to do here until it answers.';
+    return p.label + ' (noted ' + when + '). ' + what + note;
+}
+
+/** The state line in words: what waits, what failed, what is set, and a provider problem noted on it. */
 function setupStateLine(row) {
+    if (row.problem && row.problem.unknown) {
+        const rest = setupStateBase(row);
+        return 'Its provider note could not be read just now, so it may wait on the provider, not on you. Reload Setup before you act on it.' + (rest ? ' ' + rest : '');
+    }
+    if (row.problem && row.state === 'provider') return setupProblemLine(row);
+    const base = setupStateBase(row);
+    return row.problem && row.problem.stale ? (base ? base + ' ' : '') + setupProblemLine(row) : base;
+}
+
+function setupStateBase(row) {
     if (row.after && row.state === 'needed') {
         // a dependent step (plan new 381): it is done with, or after, the row above, never as an action of its own
-        return row.after.why === 'first' ? 'Waits on "' + row.after.title + '" above: do that first.'
-            : 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
+        if (row.after.why === 'first') return 'Waits on "' + row.after.title + '" above: do that first.';
+        // the same owner sign-in at the provider as the row above (plan new 381): one sign-in, then both apps
+        if (row.after.why === 'same_sign_in') return 'Needs the same sign-in at ' + setupHost(row.get_it_at) + ' as "' + row.after.title + '" above: sign in there once for both.';
+        // the same provider account another service asks for (plan new 381): one sign-up, counted there
+        if (row.after.why === 'same_account') return 'Same account as "' + row.after.title + '" (' + row.after.service_name + '): sign up once there, then make this key too.';
+        return 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
     }
+    if (row.kind === 'prerequisite') return setupAccessLine(row);
     if (row.kind === 'task') {
-        if (row.done) return 'Done' + (row.done.at ? ' on ' + row.done.at : '') + (row.done.by ? ' by @' + row.done.by : '') + '.';
+        if (row.done) return 'Done' + (row.done.at ? ' on ' + row.done.at : '') + (row.done.by ? ' by @' + row.done.by : '') + '.'
+            + (row.done.proof_missing ? ' No proof yet: add a link or a note.' : '');
         const then = row.unblocks && row.unblocks.length ? ' Then: ' + row.unblocks.map((u) => u.title).join(', ') + '.' : '';
         return (row.required_for ? 'Needed for ' + setupFor(row.required_for) + '.' : 'Nothing waits on it; do it when you can.') + then;
     }
@@ -83,8 +140,13 @@ function setupStateLine(row) {
         // one option of a group stands for all of them (12-06): any one of the others does the same job
         const or = row.alternatives ? ' Or any one of the ' + (row.alternatives === 1 ? 'other option' : row.alternatives + ' other options') + ' in this group.' : '';
         const one = row.steps > 1 ? ' One sign-up: ' + row.steps + ' keys, listed together.' : '';
-        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one;
+        const sign = row.sign_in_steps > 1 ? ' One sign-in at ' + setupHost(row.get_it_at) + ' for ' + row.sign_in_steps + ' apps, listed together.' : '';
+        const known = row.known_account ? ' You have this account already: "' + row.known_account.title + '" (' + row.known_account.service_name + ') is set.' : '';
+        const also = row.shares && row.shares.length ? ' The same account also gives: ' + row.shares.map((x) => x.title + ' (' + x.service_name + ')').join(', ') + '.' : '';
+        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one + sign + known + also;
     }
+    // an app nothing waits on, made at the same console as a Needed one above: the one sign-in makes it too (plan new 381)
+    if (row.state === 'optional' && row.after && row.after.why === 'same_sign_in') return 'Nothing waits on it. If you want it too, the same sign-in at ' + setupHost(row.get_it_at) + ' as "' + row.after.title + '" above makes it.';
     if (row.state === 'optional') return '';   // the Optional chip says it (12-05: "Not set. Nothing waits on it." on 120 rows)
     const parts = [];
     if (row.pinned) parts.push('From the server\'s settings file' + (row.pin_env ? ' (' + row.pin_env + ')' : ''));
@@ -94,8 +156,46 @@ function setupStateLine(row) {
     else parts.push('Set');
     if (row.state === 'not_working' && row.last_test) parts.push('test failed ' + setupWhen(row.last_test.at) + ': ' + row.last_test.message);
     else if (row.last_test && row.last_test.passed) parts.push('test passed ' + setupWhen(row.last_test.at));
-    else if (row.testable) parts.push('not tested yet');
+    // A test that could not tell (the provider did not answer in time) decides nothing: the row stays Not tested.
+    else if (row.last_test && row.last_test.unverified) parts.push('the test ' + setupWhen(row.last_test.at) + ' could not tell: ' + row.last_test.message + ' · press Test again');
+    else if (row.testable) parts.push(row.state === 'untested' ? 'saved, not tested yet: press Test' : 'not tested yet');
     return parts.join(' · ');
+}
+
+// Registrar access (plan new 381): the three answers, and the one thing to do next. A test (sandbox) key is never capacity.
+const SETUP_ACCESS = [
+    ['key', 'Key', { real: 'Real key', sandbox: 'Test (sandbox) key', unknown: 'Not answered' }],
+    ['funded', 'Money on the account', { yes: 'Yes, or it needs none', no: 'No', unknown: 'Not answered' }],
+    ['eligible', 'Allowed for real domains', { yes: 'Yes', no: 'No, or still waiting', unknown: 'Not answered' }],
+];
+function setupAccessLine(row) {
+    const c = row.checks || {};
+    const name = String(row.registrar || 'The registrar').replace(/ domains$/, '');
+    const said = SETUP_ACCESS.map(([k, label, words]) => label + ': ' + (words[c[k]] || words.unknown).toLowerCase()).join(' · ');
+    if (row.capacity) return name + ' can run real domains. ' + said + (row.answered && row.answered.at ? ' (answered ' + setupDay(row.answered.at) + ')' : '') + '.';
+    const next = row.untested ? 'Test the ' + name + ' key above first: until it passes it is not known to work.'
+        : c.key === 'sandbox' ? 'A test key runs no real domain: make a real key at ' + name + ' and save it above.'
+        : c.key !== 'real' ? 'Say if the ' + name + ' key is a real one or a test (sandbox) key.'
+        : c.funded === 'no' ? 'Add the money ' + name + ' asks for before its API renews or buys.'
+        : c.funded !== 'yes' ? 'Say if the ' + name + ' account has the money it needs.'
+        : c.eligible === 'no' ? 'Ask ' + name + ' to allow API access for real domains on this account.'
+        : 'Say if ' + name + ' allows this account to run real domains.';
+    return (row.old_answers ? 'Your earlier answers were for other keys. ' : '') + next + ' Not counted as working until all three are yes. ' + said + '.';
+}
+
+async function setupAccessSave(li, row, form, button) {
+    const body = { registrar: row.registrar, basis: row.basis };
+    for (const [k] of SETUP_ACCESS) body[k] = form.elements[k].value;
+    button.disabled = true;
+    try {
+        await api('/api/admin/setup/registrar', { method: 'POST', body });
+        toast('Registrar access saved', 'success');
+        await loadSetup();
+    } catch (err) {
+        setupShowResult(li, (err && err.message) || 'It was not saved.', 'bad');
+        button.disabled = false;
+        if (err && err.body && err.body.code === 'setup.registrar_changed') await loadSetup();
+    }
 }
 
 async function loadSetup() {
@@ -104,16 +204,81 @@ async function loadSetup() {
     if (!currentUser || !currentUser.is_owner) { root.innerHTML = ''; return; }
     if (SETUP.loading) return;
     SETUP.loading = true;
+    const mine = ++SETUP.seq;
     if (!SETUP.data) root.innerHTML = '<div class="loading">Asking every service what it needs from you…</div>';
     try {
-        SETUP.data = await api('/api/admin/setup');
+        const data = await api(SETUP_URL);
+        if (!setupTake(mine, data)) return;   // a newer read (a "Try again") already drew the page
         setupRender(root);
         // The guided setup draws these rows too: it reads again when one changes (js/admin/guide.js).
         document.dispatchEvent(new CustomEvent('ov-setup-changed'));
     } catch (err) {
-        root.innerHTML = setupHead('') + '<p class="pai-error">Setup could not be read: ' + esc(err.message || 'the request failed') + '</p>';
+        // the rows already on screen stay usable; only a first read with nothing to show says it failed in their place
+        if (mine < SETUP.drawn) return;
+        if (SETUP.data) toast('Setup could not be read again: ' + (err.message || 'the request failed'), 'error');
+        else root.innerHTML = setupHead('') + '<p class="pai-error">Setup could not be read: ' + esc(err.message || 'the request failed') + '</p>';
     } finally {
         SETUP.loading = false;
+    }
+}
+
+/**
+ * Try one service again (setup-v2-plan.md:53): it alone gets its full time, the rest of the page stays as it is meanwhile,
+ * and a slower answer that comes after a newer read is dropped.
+ */
+async function setupRetry(button, service) {
+    const s = ((SETUP.data && SETUP.data.services) || []).find((x) => x.service === service);
+    const name = s ? s.name : service;
+    button.disabled = true;
+    button.textContent = 'Trying…';
+    const mine = ++SETUP.seq;
+    try {
+        const data = await api(SETUP_URL + '&service=' + encodeURIComponent(service));
+        if (!setupTake(mine, data)) return;
+        setupRender(document.getElementById('setup-content'));
+        document.dispatchEvent(new CustomEvent('ov-setup-changed'));
+        const now = (data.services || []).find((x) => x.service === service);
+        const named = (now && now.name) || name;
+        toast(now && now.answered ? named + ' answered' : named + ' still does not answer', now && now.answered ? 'success' : 'error');
+    } catch (err) {
+        if (mine < SETUP.drawn || !button.isConnected) return;
+        button.disabled = false;
+        button.textContent = 'Try again';
+        toast(name + ' could not be asked: ' + (err.message || 'the request failed'), 'error');
+    }
+}
+
+/** The services that did not answer just now, each with its own "Try again"; empty when every one answered. */
+function setupDownHtml(services) {
+    const down = (services || []).filter((s) => !s.answered && s.retry);
+    if (!down.length) return '';
+    return '<section class="setup-down" aria-label="Services not answering"><p><strong>Not answering now</strong> · the rest of Setup works.</p><ul>'
+        + down.map((s) => '<li><span>' + esc(s.why || s.name + ' did not answer.')
+            + (s.kept_at ? ' Its rows below are from ' + esc(setupWhen(s.kept_at) || 'earlier') + '.' : '') + '</span> '
+            + '<button type="button" class="btn pai-quiet" data-act="retry" data-service="' + esc(s.service) + '"><i class="fa-solid fa-rotate" aria-hidden="true"></i> Try again</button></li>').join('')
+        + '</ul></section>';
+}
+
+/**
+ * What the owner typed and has not saved yet, by row, so drawing the page again (a "Try again", another row saved)
+ * never wipes it. Values move from the old input node to the new one: never through HTML, never stored.
+ */
+function setupTyped(root) {
+    const out = new Map();
+    for (const input of root.querySelectorAll('[data-setup-row] [data-setup-input]')) {
+        const li = input.closest('[data-setup-row]');
+        const dirty = input.type === 'checkbox' ? input.checked !== input.defaultChecked : input.value !== input.defaultValue;
+        if (li && dirty) out.set(li.dataset.id, { value: input.value, checked: input.checked, focus: document.activeElement === input });
+    }
+    return out;
+}
+
+function setupRestoreTyped(root, typed) {
+    for (const [id, t] of typed) {
+        const input = root.querySelector('[data-setup-row][data-id="' + CSS.escape(id) + '"] [data-setup-input]');
+        if (!input) continue;
+        if (input.type === 'checkbox') input.checked = t.checked; else input.value = t.value;
+        if (t.focus) input.focus();
     }
 }
 
@@ -168,7 +333,7 @@ function setupHead(summary) {
         + '<h2><i class="fa-solid fa-list-check" aria-hidden="true"></i> Setup</h2>'
         + '<p class="muted">Everything only you can give OpenVibe: keys, accounts, limits and a few registrations, from every part of the network. Come here when something says it needs you, or when you change a key or an account.</p>'
         + (summary ? '<p class="setup-summary" role="status">' + summary + '</p>' : '')
-        + '<p class="setup-help muted">Keys are written once and locked; nothing here can show one again. ' + glossaryLink('setup-states', 'What do Needed, Not working, Connected and Optional mean?') + '</p>'
+        + '<p class="setup-help muted">Keys are written once and locked; nothing here can show one again. ' + glossaryLink('setup-states', 'What do Needed, Provider problem, Not working, Not tested, Connected and Optional mean?') + '</p>'
         + '<div id="setup-fresh" class="pai-fresh" hidden><i class="fa-solid fa-lock" aria-hidden="true"></i> <span>Confirm it\'s you to change keys and money settings.</span> <a class="btn btn-primary" href="' + SETUP_SIGN_IN + '">Sign in again</a> ' + glossaryLink('fresh-sign-in') + '</div>'
         + '</header>';
 }
@@ -183,22 +348,30 @@ function setupRender(root) {
         const acts = setupActions(g.counts);
         if (acts) counts.push('<span class="setup-count is-bad">' + setupPlural(acts, 'needs you', 'need you') + '</span>');
         if (g.counts.not_working) counts.push('<span class="setup-count is-warn">' + g.counts.not_working + ' not working</span>');
+        if (g.counts.untested) counts.push('<span class="setup-count is-warn">' + g.counts.untested + ' not tested</span>');
+        if (g.counts.provider) counts.push('<span class="setup-count is-muted">' + g.counts.provider + ' waiting on the provider</span>');
+        if (g.counts.unknown) counts.push('<span class="setup-count is-muted">' + g.counts.unknown + ' not known</span>');
         return '<section class="setup-group" id="setup-group-' + esc(g.id) + '" aria-labelledby="setup-group-h-' + esc(g.id) + '">'
             + '<h3 id="setup-group-h-' + esc(g.id) + '">' + esc(g.label) + ' ' + counts.join(' ') + '</h3>'
+            + (g.id === 'sign-in-apps' ? setupSigninCheckHtml() : '')
             + '<ol class="setup-rows">' + g.rows.map(setupRowHtml).join('') + '</ol></section>';
     }).join('');
     const empty = d.empty_groups && d.empty_groups.length
         ? '<p class="setup-empty muted">Nothing listed yet for ' + esc(d.empty_groups.map((g) => g.label).join(', ')) + ': the services that hold these have not published their settings yet.</p>'
         : '';
-    const quiet = (d.services || []).filter((s) => s.note);
+    const quiet = (d.services || []).filter((s) => s.note && !(!s.answered && s.retry));
     const reach = quiet.length
         ? '<details class="pai-more setup-services"><summary>Services that ask nothing yet (' + quiet.length + ')</summary><ul>' + quiet.map((s) => '<li>' + esc(s.note) + '</li>').join('') + '</ul></details>'
         : '';
+    const typed = setupTyped(root);
     root.innerHTML = setupHead(summary)
+        + setupDownHtml(d.services)
         + (d.rows.length ? groups : '<p class="muted">No service asks anything of you yet. When one publishes its settings, its keys appear here.</p>')
+        + setupLimitsHtml(d.email_limits)
         + empty + reach
         + '<p class="setup-foot muted">Network\'s own email and Discord keys are on the <a href="/admin/settings">Settings</a> tab; the AI providers\' keys are also on the <a href="/admin/ai">AI</a> tab.</p>';
     for (const li of root.querySelectorAll('[data-setup-row]')) setupAttachControls(li);
+    setupRestoreTyped(root, typed);
     setupBalances(root);
     root.onclick = setupClick;
     setupQueueShow(false);
@@ -209,16 +382,112 @@ function setupRender(root) {
     if (window.OVForms && window.OVForms.enhance) window.OVForms.enhance(root);
 }
 
+// "Check all now" under Sign-in apps (plan new 31): the sign-in key watch's check, right away, one line per app that is
+// switched on (POST /api/admin/setup/sign-in-check). It only reads; the last answer stays on screen until the page reloads.
+function setupSigninCheckHtml() {
+    return '<div class="setup-signin-check">'
+        + '<button type="button" class="btn pai-quiet" data-act="signin-check"><i class="fa-solid fa-flask" aria-hidden="true"></i> Check all now</button>'
+        + '<span class="muted">Tests every sign-in app that is switched on, the way the login page uses it.</span>'
+        + '<div class="setup-result is-muted" data-signin-results role="status"' + (SETUP.signinCheck ? '>' + setupSigninResultsHtml(SETUP.signinCheck) : ' hidden>') + '</div>'
+        + '</div>';
+}
+
+function setupSigninResultsHtml(r) {
+    if (!r) return '';
+    if (r.master_on === false) return '<p>Sign-in apps are all switched off, so none was checked.</p>';
+    const apps = Array.isArray(r.apps) ? r.apps : [];
+    if (!apps.length) return '<p>No sign-in app is switched on yet, so none was checked.</p>';
+    // An unknown answer (testProvider `unknown`) confirms nothing: it is neither Works nor Not working.
+    const toneOf = (a) => (a.unknown ? 'is-warn' : a.ok ? 'is-ok' : 'is-bad');
+    const labelOf = (a) => (a.unknown ? 'Not known' : a.ok ? 'Works' : 'Not working');
+    const bad = apps.filter((a) => !a.ok && !a.unknown).length;
+    const unknown = apps.filter((a) => a.unknown).length;
+    const parts = [];
+    if (bad) parts.push(bad + ' not working');
+    if (unknown) parts.push(unknown + ' not known');
+    const head = 'Checked ' + setupPlural(apps.length, 'app', 'apps') + ': ' + (parts.length ? parts.join(', ') + '.' : 'all working.');
+    return '<p><strong>' + esc(head) + '</strong></p><ul class="setup-signin-list">'
+        + apps.map((a) => '<li class="' + toneOf(a) + '"><strong>' + esc(a.name) + '</strong> '
+            + '<span class="setup-state ' + toneOf(a) + '">' + labelOf(a) + '</span> '
+            + '<span>' + esc(a.message) + '</span></li>').join('')
+        + '</ul>';
+}
+
+// Only the latest press may draw its answer: an earlier one that answers late (a key was saved and the rows drawn
+// again in between) is about keys that may be gone. The box is found again when the answer comes, as the rows may
+// have been drawn again while it waited.
+let setupSigninSeq = 0;
+async function setupSigninCheck(button) {
+    const seq = ++setupSigninSeq;
+    const boxNow = () => document.querySelector('[data-signin-results]');
+    let box = boxNow();
+    button.disabled = true;
+    button.innerHTML = '<i class="fa-solid fa-flask" aria-hidden="true"></i> Checking…';
+    if (box) { box.className = 'setup-result is-muted'; box.textContent = 'Asking each sign-in app\'s provider…'; box.hidden = false; }
+    try {
+        const r = await api('/api/admin/setup/sign-in-check', { method: 'POST', body: {} });
+        if (seq !== setupSigninSeq) return;
+        SETUP.signinCheck = r;
+        box = boxNow();
+        if (box) { box.className = 'setup-result is-muted'; box.innerHTML = setupSigninResultsHtml(r); box.hidden = false; }
+    } catch (err) {
+        if (seq !== setupSigninSeq) return;
+        box = boxNow();
+        if (box) { box.className = 'setup-result is-bad'; box.textContent = err.message || 'The check did not run.'; box.hidden = false; }
+    } finally {
+        button.disabled = false;
+        button.innerHTML = '<i class="fa-solid fa-flask" aria-hidden="true"></i> Check all now';
+    }
+}
+
+/**
+ * Which email limit applies (plan new 332): Network's three daily email limits as the senders read them, read only.
+ * A saved 0 or a word falls back to the default, so the saved number and the one that applies can differ; for one
+ * person the lower of the person and total limits wins. Changing a limit stays on the Settings tab.
+ */
+function setupLimitsHtml(e) {
+    if (!e || !Array.isArray(e.limits) || !e.limits.length) return '';
+    const n = (v) => Number(v).toLocaleString('en-US');
+    const words = (l) => {
+        const now = l.applies < 1 ? 'Applies: none are sent' : 'Applies: ' + n(l.applies) + ' a day';
+        if (l.source === 'saved') return now + ' (saved on Settings).';
+        if (l.source === 'ignored') return now + ' (the default: the saved "' + l.saved + '" does not count).';
+        return now + ' (the default; nothing is saved).';
+    };
+    const chip = { saved: ['Saved', 'ok'], ignored: ['Default', 'warn'], unset: ['Default', 'muted'] };
+    const rows = e.limits.map((l) => {
+        const [word, tone] = chip[l.source] || chip.unset;
+        const sent = l.key === 'email_daily_cap' && typeof e.sent_24h === 'number' ? ' ' + n(e.sent_24h) + ' sent in the last 24 hours.' : '';
+        return '<li class="setup-row is-limit is-' + (l.source === 'ignored' ? 'not_working' : 'connected') + '" data-limit="' + esc(l.key) + '">'
+            + '<div class="setup-row-main"><div class="setup-row-title"><strong>' + esc(l.title) + '</strong> <span class="setup-state is-' + tone + '">' + esc(word) + '</span></div>'
+            + '<p class="setup-purpose">' + esc(l.what) + '</p>'
+            + '<p class="setup-state-line is-' + tone + '">' + esc(words(l) + sent) + '</p>'
+            + '<p class="setup-from"><code>' + esc(l.key) + '</code></p></div></li>';
+    }).join('');
+    const lead = e.per_person < 1 ? 'No notification emails are sent: a limit is below 1.'
+        : 'For one person the lower limit wins: at most ' + n(e.per_person) + ' notification emails a day.';
+    return '<section class="setup-group setup-limits" id="setup-email-limits" aria-labelledby="setup-limits-h">'
+        + '<h3 id="setup-limits-h">Email limits <span class="setup-state is-muted">Read only</span></h3>'
+        + '<p class="setup-limits-lead" role="note"><strong>' + esc(lead) + '</strong> The first two hold back only notification and digest emails; sign-in and password emails always go.</p>'
+        + '<ol class="setup-rows">' + rows + '</ol>'
+        + '<p class="setup-limits-change"><a class="btn btn-secondary btn-sm" href="/admin/settings">Change on Settings</a></p></section>';
+}
+
 function setupRowHtml(row) {
     const st = SETUP_STATE[row.state] || SETUP_STATE.optional;
     // A task is Done; a key or account is Connected; a plain setting (a switch, a cap, an id) is only Set: a switch
     // that is Off is not "connected" to anything.
     const step = row.after && row.state === 'needed';
-    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : 'Same step') : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
-    const tone = step ? 'muted' : st.tone;
+    // A legal to-do marked done before proof was asked for (plan new 332) is not called plain Done.
+    const noProof = row.kind === 'task' && row.done && row.done.proof_missing;
+    // its provider note could not be read: not called Needed, since it may wait on the provider
+    const unknown = !!(row.problem && row.problem.unknown);
+    const stateLabel = unknown ? 'Not known' : step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_sign_in' ? 'Same sign-in' : row.after.why === 'same_account' ? 'Same account' : 'Same step') : noProof ? 'No proof' : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.kind === 'prerequisite' ? 'Ready' : row.secret ? st.label : 'Set';
+    const tone = unknown ? 'warn' : step ? 'muted' : noProof ? 'warn' : st.tone;
     // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
     // way to get it only while it is missing, and the long description and the ids folded under "More".
-    const unset = row.state === 'needed' || row.state === 'optional' || (row.kind === 'task' && !row.done);
+    // A to-do marked done is not unset, even a legal one counted Needed until its proof is added (plan new 332).
+    const unset = row.kind === 'task' ? !row.done : row.state === 'needed' || row.state === 'optional';
     const host = (() => { try { return new URL(row.get_it_at).host.replace(/^www\./, ''); } catch { return ''; } })();
     const getIt = row.get_it_at
         ? '<a class="setup-get" href="' + esc(row.get_it_at) + '" target="_blank" rel="noopener noreferrer">' + (row.kind === 'task' ? 'Do it at ' : 'Get it at ') + esc(host || 'the site') + ' <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>'
@@ -226,7 +495,7 @@ function setupRowHtml(row) {
     const how = row.get_it_how ? '<span class="setup-how">' + esc(row.get_it_how) + '</span>' : '';
     const purpose = row.unlocks || row.description || '';
     const about = row.unlocks && row.description && row.description !== row.unlocks ? row.description : '';
-    const ids = row.kind === 'task' ? 'Kept by OpenVibe.Network'
+    const ids = row.kind === 'task' || row.kind === 'prerequisite' ? 'Kept by OpenVibe.Network'
         : esc(row.service_name) + ' <code>' + esc(row.namespace) + '</code> <code>' + esc(row.key) + '</code>';
     const line = setupStateLine(row);
     const more = (about || (!unset && (getIt || how)) || ids)
@@ -241,12 +510,25 @@ function setupRowHtml(row) {
         + (row.danger ? ' <span class="pai-chip-danger">Money</span>' : '') + '</div>'
         + (purpose ? '<p class="setup-purpose">' + esc(purpose) + '</p>' : '')
         + (line ? '<p class="setup-state-line is-' + tone + '">' + esc(line) + '</p>' : '')
+        + (row.kept_at ? '<p class="setup-kept muted">As ' + esc(row.service_name) + ' said ' + esc(setupWhen(row.kept_at) || 'earlier') + '; it is not answering now.</p>' : '')
+        + setupProofHtml(row)
         + (unset && (getIt || how) ? '<p class="setup-where">' + getIt + how + '</p>' : '')
         + more
         + '</div>'
         + '<div class="setup-row-actions" data-setup-actions></div>'
         + '<p class="setup-result" data-setup-result role="status" hidden></p>'
         + '</li>';
+}
+
+/** A done to-do's proof: a link (https only) or the note, every value escaped. */
+function setupProofHtml(row) {
+    const ev = row.kind === 'task' && row.done && row.done.evidence;
+    if (!ev) return '';
+    if (ev.link && /^https:\/\//.test(ev.link)) {
+        const host = (() => { try { return new URL(ev.link).host.replace(/^www\./, ''); } catch { return 'the link'; } })();
+        return '<p class="setup-proof">Proof: <a href="' + esc(ev.link) + '" target="_blank" rel="noopener noreferrer">' + esc(host) + ' <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></p>';
+    }
+    return ev.note ? '<p class="setup-proof">Proof: ' + esc(ev.note) + '</p>' : '';
 }
 
 /** Rows drawn into a list somewhere else (the guided setup's key steps, js/admin/guide.js); every value escaped. */
@@ -261,7 +543,7 @@ function setupRowOf(el) {
 }
 
 /** The icon each action wears (plan §Z.1.4: every action in the admin panel wears one). */
-const SETUP_BUTTON_ICONS = { 'Let my agent do it': 'fa-wand-magic-sparkles', 'Mark done': 'fa-check', 'Mark not done': 'fa-rotate', 'Test': 'fa-flask', 'Save': 'fa-floppy-disk', 'Remove': 'fa-trash' };
+const SETUP_BUTTON_ICONS = { 'The provider has a problem': 'fa-triangle-exclamation', 'Change the note': 'fa-pen', 'It works again': 'fa-rotate', 'Save the note': 'fa-floppy-disk', 'Cancel': 'fa-xmark', 'Let my agent do it': 'fa-wand-magic-sparkles', 'Mark done': 'fa-check', 'Add proof': 'fa-check', 'Mark not done': 'fa-rotate', 'Test': 'fa-flask', 'Save': 'fa-floppy-disk', 'Remove': 'fa-trash' };
 
 function setupButton(text, act, cls) {
     const b = document.createElement('button');
@@ -280,7 +562,53 @@ function setupAttachControls(li) {
     if (!row || !box) return;
     box.textContent = '';
     if (row.kind === 'task') {
+        // A legal to-do is done with its proof (plan new 332): the person who checked it says how they know.
+        if (row.proof_needed && (!row.done || row.done.proof_missing)) {
+            const form = document.createElement('form');
+            form.className = 'setup-input';
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.id = 'setup-proof-' + row.id.replace(/[^a-z0-9]/gi, '-');
+            label.htmlFor = input.id;
+            label.className = 'setup-input-label';
+            label.textContent = 'Proof: a link or a note';
+            input.type = 'text';
+            input.maxLength = 500;
+            input.required = true;
+            input.autocomplete = 'off';
+            input.placeholder = 'The confirmation link, or what shows it is done';
+            const go = setupButton(row.done ? 'Add proof' : 'Mark done', 'proof', 'btn-primary');
+            go.type = 'submit';
+            form.append(label, input, go);
+            form.addEventListener('submit', (ev) => { ev.preventDefault(); setupTask(li, row, go, true, input.value.trim()); });
+            box.append(form);
+            if (row.done) box.append(setupButton('Mark not done', 'undo'));
+            setupProblemButtons(box, row);
+            return;
+        }
         box.append(row.done ? setupButton('Mark not done', 'undo') : setupButton('Mark done', 'done', 'btn-primary'));
+        setupProblemButtons(box, row);
+        return;
+    }
+    if (row.kind === 'prerequisite') {
+        if (!row.basis) return;   // nothing to answer yet: it waits on the registrar row above
+        const form = document.createElement('form');
+        form.className = 'setup-access';
+        for (const [k, label, words] of SETUP_ACCESS) {
+            const l = document.createElement('label');
+            const sel = document.createElement('select');
+            sel.name = k;
+            for (const [v, w] of Object.entries(words)) sel.append(new Option(w, v, false, (row.checks || {})[k] === v));
+            l.append(label, sel);
+            form.append(l);
+        }
+        const save = setupButton('Save', 'save', 'btn-primary');
+        save.type = 'submit';
+        form.append(save);
+        form.addEventListener('submit', (ev) => { ev.preventDefault(); setupAccessSave(li, row, form, save); });
+        box.append(form);
+        // the registrar still deciding its yes is the provider's to answer (plan new 381): it can be noted like any row
+        setupProblemButtons(box, row);
         return;
     }
     if (row.pinned) {
@@ -341,6 +669,60 @@ function setupAttachControls(li) {
     // saves it here (a one-time grant for this row; the key never reaches the agent's words).
     if (setupAgentProvider(row)) more.append(setupButton('Let my agent do it', 'agent'));
     if (more.childNodes.length) box.append(more);
+    setupProblemButtons(box, row);
+}
+
+/** A Needed, Not working or Provider row can carry the owner's dated note of a provider problem (plan new 381). */
+function setupProblemButtons(box, row) {
+    // A to-do marked done waits on the owner's proof, never on the provider (plan new 332): it takes no note.
+    // Another app at the same console (same_sign_in) is its own app: its approval can wait on the provider alone, so it
+    // keeps its own note (12-28 review). A key of one sign-up (same_setup) is noted on its sign-up's lead.
+    const folded = row.after && row.state === 'needed' && row.after.why !== 'same_sign_in';
+    if (!['needed', 'not_working', 'provider'].includes(row.state) || folded || (row.kind === 'task' && row.done)) return;
+    // its note could not be read: neither "none noted" nor one to change or clear is known, so the page offers neither
+    if (row.problem && row.problem.unknown) return;
+    const p = document.createElement('div');
+    p.className = 'setup-more-actions';
+    if (row.problem) p.append(setupButton('It works again', 'problem-clear'), setupButton('Change the note', 'problem'));
+    else p.append(setupButton('The provider has a problem', 'problem'));
+    box.append(p);
+}
+
+/** The note's form, built as DOM nodes: what the problem is and a short note, never an account number. */
+function setupProblemForm(li, row) {
+    const box = li.querySelector('[data-setup-actions]');
+    if (!box || box.querySelector('.setup-problem')) return;
+    const kinds = (SETUP.data && SETUP.data.problem_kinds) || {};
+    const form = document.createElement('form');
+    form.className = 'setup-problem';
+    const id = 'setup-pb-' + row.id.replace(/[^a-z0-9]/gi, '-');
+    const l1 = document.createElement('label'); l1.htmlFor = id; l1.className = 'setup-input-label'; l1.textContent = 'What is wrong at the provider';
+    const sel = document.createElement('select'); sel.id = id;
+    for (const [k, words] of Object.entries(kinds)) { const o = document.createElement('option'); o.value = k; o.textContent = words; sel.append(o); }
+    if (row.problem && kinds[row.problem.kind]) sel.value = row.problem.kind;
+    const l2 = document.createElement('label'); l2.htmlFor = id + '-n'; l2.className = 'setup-input-label'; l2.textContent = 'Note (optional, no account numbers)';
+    const note = document.createElement('input'); note.id = id + '-n'; note.type = 'text'; note.maxLength = 160; note.autocomplete = 'off';
+    note.value = row.problem && row.problem.note ? row.problem.note : '';
+    const save = setupButton('Save the note', 'problem-save', 'btn-primary'); save.type = 'submit';
+    const cancel = setupButton('Cancel', 'problem-cancel');
+    cancel.addEventListener('click', () => form.remove());
+    const acts = document.createElement('div'); acts.className = 'setup-more-actions'; acts.append(save, cancel);
+    form.append(l1, sel, l2, note, acts);
+    form.addEventListener('submit', (ev) => { ev.preventDefault(); setupProblemSave(li, row, sel.value, note.value, save); });
+    box.append(form);
+    sel.focus();
+}
+
+async function setupProblemSave(li, row, kind, note, button) {
+    button.disabled = true;
+    try {
+        await api('/api/admin/setup/problems', { method: 'POST', body: { id: row.id, kind, note: kind ? note : '' } });
+        toast(row.title + (kind ? ': provider problem noted' : ': note cleared'), 'success');
+        await loadSetup();
+    } catch (err) {
+        setupShowResult(li, err.message || 'The note was not saved.', 'bad');
+        button.disabled = false;
+    }
 }
 
 // The providers whose new keys OpenVibe.Actor can read from their page (Network server/admin/setup-grants.js).
@@ -406,7 +788,8 @@ function setupAgentNotice(li, row, grant) {
         if (out && (out.state === 'spent' || out.state === 'saving')) {
             end((out.state === 'spent' ? 'Your agent had already saved the key. It stays in Setup: remove it there if you do not want it.'
                 : 'Your agent is saving the key right now. Look at Setup in a moment: remove it there if you do not want it.') + taskWords, 'muted');
-            try { SETUP.data = await api('/api/admin/setup'); setupRender(document.getElementById('setup-content')); } catch { /* the next load shows it */ }
+            const mine = ++SETUP.seq;
+            try { if (setupTake(mine, await api(SETUP_URL))) setupRender(document.getElementById('setup-content')); } catch { /* the next load shows it */ }
             return;
         }
         if (out && out.state === 'save_failed') {
@@ -420,15 +803,41 @@ function setupAgentNotice(li, row, grant) {
     actions.append(watch, stop);
     note.append(text, actions);
     box.prepend(note);
-    // Saved when the row says so (the agent's save is the owner's own, through the same path).
+    // Saved only on the grant's own receipt (plan 332): a row that was set already (a key being replaced) is set before
+    // the agent saves anything, so the row's state alone would say "saved" too early.
     timer = setInterval(async () => {
         if (!li.isConnected || Date.now() > until) { clearInterval(timer); return; }
         try {
-            const data = await api('/api/admin/setup');
+            const receipt = await api('/api/admin/setup/grants/' + encodeURIComponent(grant.ref));
+            const state = receipt && receipt.state;
+            if (state !== 'spent') {
+                const out = setupAgentOutcome(state, null);
+                if (out) end(out.text, out.tone);
+                return;
+            }
+            const mine = ++SETUP.seq;
+            const data = await api(SETUP_URL);
             const now = (data.rows || []).find((r) => r.id === row.id);
-            if (now && now.set && now.state === 'connected') { SETUP.data = data; end('Saved by your agent.', 'ok'); setupRender(document.getElementById('setup-content')); }
+            const out = setupAgentOutcome(state, now);
+            if (!out) return;
+            const take = setupTake(mine, data);
+            end(out.text, out.tone);
+            if (take) setupRender(document.getElementById('setup-content'));
         } catch { /* try again */ }
     }, 10000);
+}
+
+/**
+ * What the agent's grant receipt means for its row (plan 332): null while it may still save; "saved" only once the grant
+ * is spent and the row is set; Connected only when a test of the value set now passed, else the row asks for a test.
+ */
+function setupAgentOutcome(state, row) {
+    if (state === 'save_failed') return { text: 'Your agent tried to save the key and the save failed, so nothing new is in Setup.', tone: 'bad' };
+    if (state === 'revoked' || state === 'expired') return { text: 'Your agent did not save the key before its permission ended. Paste it yourself, or ask your agent again.', tone: 'muted' };
+    if (state !== 'spent' || !row || !row.set) return null;
+    if (row.state === 'connected') return { text: 'Saved by your agent, and its test passed.', tone: 'ok' };
+    if (row.state === 'not_working') return { text: 'Saved by your agent, but its test failed: see the row.', tone: 'bad' };
+    return { text: 'Saved by your agent. It is not tested yet: press Test to check it works.', tone: 'muted' };
 }
 
 function setupFresh(err) {
@@ -485,28 +894,100 @@ function setupConfirmAll() {
     const shut = setInterval(() => { if (w.closed) { clearInterval(shut); window.removeEventListener('message', onMsg); } }, 800);
 }
 
+/** What a row was when a change to it was prepared: a change made for another state of the row is not approved. */
+function setupSeen(row) {
+    return JSON.stringify([row.state, !!row.set, row.hint || null, row.set_at || null, row.value === undefined ? null : row.value, row.version || null]);
+}
+
+/**
+ * A prepared change is the owner's yes to that change, as the row was then, for a while (plan new 381: "an old prepared
+ * console step must not be treated as permission to retry"). Setup is read again right before the pass: a change whose
+ * row has changed since, gone, or that waited over 30 minutes is dropped, never saved; a row whose service did not
+ * answer cannot be checked and stays waiting. If Setup cannot be read, nothing is saved.
+ */
+const SETUP_QUEUE_MAX_MS = 30 * 60 * 1000;
+let setupSaving = false;
 async function setupSaveQueued() {
-    const items = [...SETUP_QUEUE.entries()];
-    const saved = [], failed = [], waiting = [];
-    for (const [id, q] of items) {
+    if (setupSaving) return;   // a second "signed in" message while a pass runs: one pass only
+    setupSaving = true;
+    try { await setupSaveQueuedOnce(); } finally { setupSaving = false; }
+}
+
+/** Only the row's own value (not its state, which a write to another row of its group can change). */
+function setupValueSeen(row) {
+    return JSON.stringify([!!row.set, row.hint || null, row.set_at || null, row.value === undefined ? null : row.value, row.version || null]);
+}
+
+async function setupReadAgain() {
+    try {
+        const now = await api('/api/admin/setup');
+        return now && Array.isArray(now.rows) ? now : null;
+    } catch { return null; }
+}
+
+async function setupSaveQueuedOnce() {
+    // What the owner confirmed is what waited when they confirmed: a change prepared while Setup is read again is not part
+    // of this yes (12-28 review: confirming A also wrote B, which joined the queue during the read). It waits for the next.
+    const confirmed = [...SETUP_QUEUE.entries()];
+    let now = await setupReadAgain();
+    if (!now) {
+        toast('Setup could not be read again, so nothing was saved. Confirm again in a moment.', 'error');
+        setupQueueShow(false);
+        return;
+    }
+    const downIn = (data) => new Set((data.services || []).filter((s) => !s.answered).map((s) => s.service));
+    // A row its service gave last time (kept_at, main's ?kept=1 rule) is an old answer, not the row now: it cannot be checked.
+    const cannotCheck = (row, q, data) => (row ? !!row.kept_at : downIn(data).has(q.row.service));
+    const current = new Map(now.rows.map((r) => [r.id, r]));
+    const saved = [], failed = [], waiting = [], stale = [], unchecked = [], unread = [];
+    // a dropped entry is deleted only while it is still the one checked: a newer one the owner made meanwhile stands
+    const drop = (id, q) => { if (SETUP_QUEUE.get(id) === q) SETUP_QUEUE.delete(id); };
+    // its age by the wall clock, which a sleeping laptop keeps; a clock set back makes it unknown, and so too old
+    const fresh = (q) => { const age = Date.now() - q.at; return age >= 0 && age <= SETUP_QUEUE_MAX_MS; };
+    const items = [];
+    for (const [id, q] of confirmed) {
+        if (SETUP_QUEUE.get(id) !== q) continue;   // saved or prepared again during the read: no longer this change
+        const row = current.get(id);
+        if (cannotCheck(row, q, now)) { unchecked.push(q.row.title); continue; }
+        if (!row || setupSeen(row) !== q.seen || !fresh(q)) { drop(id, q); stale.push(q.row.title); continue; }
+        items.push([id, q, setupValueSeen(row)]);
+    }
+    // Each write is checked right before it is sent (12-22: "check again right before each write"): after a write,
+    // Setup is read again, and a row whose value changed since the check (the agent or another tab saved it during
+    // this pass) is dropped. A change the owner saved or prepared again meanwhile is no longer this one, and is skipped.
+    let wrote = false;
+    for (const [id, q, value] of items) {
+        if (SETUP_QUEUE.get(id) !== q) continue;
+        if (wrote) {
+            const again = await setupReadAgain();
+            if (SETUP_QUEUE.get(id) !== q) continue;
+            if (!again) { unread.push(q.row.title); continue; }
+            const row = again.rows.find((r) => r.id === id);
+            if (cannotCheck(row, q, again)) { unchecked.push(q.row.title); continue; }
+            if (!row || setupValueSeen(row) !== value || !fresh(q)) { drop(id, q); stale.push(q.row.title); continue; }
+        }
+        wrote = true;
         try {
             if (q.secret !== undefined) await api(setupConfigPath(q.row) + '/secrets/' + encodeURIComponent(q.row.key), { method: 'PUT', body: { value: q.secret, reason: 'Entered on Setup (confirmed in one pass)' } });
             else await api(setupConfigPath(q.row), { method: 'POST', body: q.body });
-            SETUP_QUEUE.delete(id);
+            drop(id, q);
             saved.push(q.row.title);
         } catch (err) {
             // this one was refused as not fresh: it stays waiting for the next confirmation, and the rest still go
             // (2026-12-06: one refused row first in the queue stopped the whole pass, and nothing said so)
             if (err && err.body && err.body.code === 'config.fresh_required') { waiting.push(q.row.title); continue; }
-            SETUP_QUEUE.delete(id);
+            drop(id, q);
             failed.push(q.row.title + ' (' + (err.message || 'not saved') + ')');
         }
     }
     if (saved.length) toast((saved.length === 1 ? saved[0] + ' saved' : saved.length + ' saved') + (failed.length ? '' : ''), 'success');
     if (failed.length) toast('Not saved: ' + failed.join('; '), 'error');
+    if (stale.length) toast('Not saved, because it changed or waited too long since you entered it: ' + stale.join(', ') + '. Enter it again.', 'error');
     if (waiting.length) toast('Still waiting for you to confirm: ' + waiting.join(', '), 'error');
+    if (unchecked.length) toast('Not saved yet, because its service did not answer: ' + unchecked.join(', ') + '. It still waits.', 'error');
+    if (unread.length) toast('Not saved yet, because Setup could not be read again: ' + unread.join(', ') + '. It still waits.', 'error');
     await loadSetup();
-    if (waiting.length) setupQueueShow(false);
+    if (waiting.length || unchecked.length || unread.length || SETUP_QUEUE.size) setupQueueShow(false);
 }
 
 function setupShowResult(li, text, tone) {
@@ -542,6 +1023,8 @@ async function setupSave(li, row, input, button) {
         const ok = await paiConfirm('Save ' + row.title + '?', [(row.unlocks || row.description || 'This takes effect at once.'), 'It takes effect at once. To undo it, change it back here or roll back its version on the AI tab.']);
         if (!ok) { if (isSecret) input.value = ''; return; }
     }
+    // The owner saves this row again: what waited for it is no longer the owner's yes, and is never sent after this one.
+    if (SETUP_QUEUE.delete(row.id)) setupQueueShow(false);
     button.disabled = true;
     const was = button.textContent;
     button.textContent = 'Saving…';
@@ -559,7 +1042,7 @@ async function setupSave(li, row, input, button) {
     } catch (err) {
         if (setupFresh(err)) {
             // ready, waiting for the owner's one confirmation (memory only)
-            SETUP_QUEUE.set(row.id, isSecret ? { row, secret: value } : { row, body });
+            SETUP_QUEUE.set(row.id, { row, ...(isSecret ? { secret: value } : { body }), at: Date.now(), seen: setupSeen(row) });
             setupQueueShow(true);
             setupShowResult(li, 'Ready. It saves when you confirm it\'s you (the bar at the top).', 'muted');
         } else setupShowResult(li, err.message || 'It was not saved.', 'bad');
@@ -574,6 +1057,8 @@ async function setupSave(li, row, input, button) {
 async function setupClick(ev) {
     const button = ev.target.closest('button[data-act]');
     if (!button || button.type === 'submit') return;
+    if (button.dataset.act === 'signin-check') return setupSigninCheck(button);
+    if (button.dataset.act === 'retry') return setupRetry(button, button.dataset.service);
     const { li, row } = setupRowOf(button);
     if (!row) return;
     const act = button.dataset.act;
@@ -581,6 +1066,8 @@ async function setupClick(ev) {
     if (act === 'remove') return setupRemove(li, row, button);
     if (act === 'done' || act === 'undo') return setupTask(li, row, button, act === 'done');
     if (act === 'agent') return setupAgent(li, row, button);
+    if (act === 'problem') return setupProblemForm(li, row);
+    if (act === 'problem-clear') return setupProblemSave(li, row, null, '', button);
 }
 
 async function setupTest(li, row, button) {
@@ -589,12 +1076,16 @@ async function setupTest(li, row, button) {
     setupShowResult(li, 'Asking ' + row.service_name + ' to try it…', 'muted');
     try {
         const r = await api(setupConfigPath(row) + '/test/' + encodeURIComponent(row.key), { method: 'POST', body: {} });
-        setupShowResult(li, (r.passed ? 'It works: ' : 'It did not work: ') + r.message, r.passed ? 'ok' : 'bad');
-        // Keep the answer on screen while the row's state catches up.
-        const keep = li.querySelector('[data-setup-result]').textContent;
-        await loadSetup();
-        const again = document.querySelector('[data-setup-row][data-id="' + CSS.escape(row.id) + '"]');
-        if (again) setupShowResult(again, keep, r.passed ? 'ok' : 'bad');
+        // The answer is shown against the checklist read after it (plan 332): success only when the row now holds this
+        // very test as the result for the value set now, never for a key replaced meanwhile or a result a newer test retired.
+        setupShowResult(li, 'Checking the result…', 'muted');
+        if (document.getElementById('setup-content')) await loadSetup();
+        else { const mine = ++SETUP.seq; try { setupTake(mine, await api(SETUP_URL)); } catch { /* the verdict says it could not be checked */ } }
+        const now = SETUP.data && (SETUP.data.rows || []).find((x) => x.id === row.id);
+        const verdict = setupTestVerdict(r, now);
+        const again = document.querySelector('[data-setup-row][data-id="' + CSS.escape(row.id) + '"]') || li;
+        setupShowResult(again, verdict.text, verdict.tone);
+        if (again === li) { button.disabled = false; button.textContent = 'Test'; }
     } catch (err) {
         const msg = err && err.body && err.body.code === 'config.test_not_available'
             ? row.service_name + ' cannot test this yet.'
@@ -603,6 +1094,21 @@ async function setupTest(li, row, button) {
         button.disabled = false;
         button.textContent = 'Test';
     }
+}
+
+/**
+ * The line a Test leaves on its row (plan 332), from the test's answer and the row as read after it. It works only when
+ * the test ran against the value set now (current) and the row's latest result is this test, passed.
+ */
+function setupTestVerdict(r, now) {
+    const msg = r && r.message ? r.message : '';
+    if (!r || r.current !== true) return { text: 'The key changed while it was being tested, so this answer is not about the key saved now. Press Test again.', tone: 'muted' };
+    if (r.outcome === 'unverified') return { text: 'The test could not tell whether it works: ' + msg + ' Press Test again.', tone: 'muted' };
+    const mine = !!(now && now.last_test && now.last_test.at === r.tested_at);
+    if (!mine) return { text: 'Setup does not show this test as the key\'s latest result. Press Test again to be sure.', tone: 'muted' };
+    if (r.outcome === 'failed' && now.state === 'not_working') return { text: 'It did not work: ' + msg, tone: 'bad' };
+    if (r.outcome === 'passed' && r.passed === true && now.state === 'connected' && now.last_test.passed === true) return { text: 'It works: ' + msg, tone: 'ok' };
+    return { text: 'Setup does not show this test as the key\'s latest result. Press Test again to be sure.', tone: 'muted' };
 }
 
 async function setupRemove(li, row, button) {
@@ -621,10 +1127,11 @@ async function setupRemove(li, row, button) {
     }
 }
 
-async function setupTask(li, row, button, done) {
+async function setupTask(li, row, button, done, evidence) {
+    if (done && row.proof_needed && !evidence) { setupShowResult(li, 'Add the proof first: a link or a short note.', 'bad'); return; }
     button.disabled = true;
     try {
-        await api('/api/admin/setup/tasks/' + encodeURIComponent(row.key), { method: 'POST', body: { done } });
+        await api('/api/admin/setup/tasks/' + encodeURIComponent(row.key), { method: 'POST', body: evidence ? { done, evidence } : { done } });
         toast(done ? row.title + ': done' : row.title + ': not done', 'success');
         await loadSetup();
     } catch (err) {

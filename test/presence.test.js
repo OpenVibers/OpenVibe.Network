@@ -1,10 +1,14 @@
 'use strict';
 // Presence (plan 2026-10-22 track X item 9; Contracts 0.318.0): Network owns a person's chosen online status.
-//   - who may see: themselves, people they follow, people they share a DM with; never a stranger;
+//   - who may see: themselves, and the people the seen person follows or is mutual friends with; never a
+//     stranger: following someone does not let you see them, nor does a DM conversation (anyone can open
+//     one with anyone, so Chat is never asked);
 //   - invisible and the "Show my status" switch are never disclosed to anyone else;
 //   - online under 2 minutes after a heartbeat, away after 10 minutes without input, offline after 3
 //     minutes without a heartbeat (a fake clock, and an idle heartbeat leaves last_active_at alone);
-//   - a Live stream makes live true (Live's public list over loopback, cached);
+//   - a Live stream makes live true (Live's public list over loopback, cached 30 s, also after an error, one
+//     read shared by callers at the same moment);
+//   - a block between two people, whoever made it, hides each from the other;
 //   - network.presence.changed is a real change, debounced 30 s, public view only;
 //   - PUT validates state, status line, one emoji and show_status; GET /internal/presence needs
 //     network.presence.read and answers for one person.
@@ -30,23 +34,28 @@ console.log = log;
 await require('../server/identity/principals').ensureSchema(db);
 await db.prepare(`INSERT INTO users (id, username, display_name, password_hash, subject_id, role) VALUES
     (1, 'ann', 'Ann', 'x', ?, 'user'), (2, 'bob', 'Bob', 'x', ?, 'streamer'), (3, 'cat', 'Cat', 'x', ?, 'user'), (4, 'dan', 'Dan', 'x', ?, 'user')`).run(ANN, BOB, CAT, DAN);
-// Ann follows Bob (the follow rule is Network's own graph; Chat supplies the DM rule below).
-await db.prepare(`INSERT INTO user_follows (follower_subject, target_type, target_id, active) VALUES (?, 'channel', ?, 1)`).run(ANN, BOB);
+// Bob follows Ann, so Ann may see Bob (the follow rule is Network's own graph; Chat supplies the DM rule below).
+// Dan follows Bob, and Bob does not follow him back: a stranger who follows sees nothing.
+const follow = (from, to) => db.prepare(`INSERT INTO user_follows (follower_subject, target_type, target_id, active) VALUES (?, 'channel', ?, 1)`).run(from, to);
+await follow(BOB, ANN);
+await follow(DAN, BOB);
 // Live user 2 is Bob (identity_legacy_map is what Network uses to map Live's stream rows to subjects).
 await db.prepare(`INSERT INTO identity_legacy_map (source_system, source_type, source_id, subject_id, verified_at)
     VALUES ('live', 'user', '2', ?, ov_now_iso())`).run(BOB);
 
-// A fake first-party edge for Live's public list and Chat's DM peer read.
+// A fake first-party edge for Live's public list, and a Chat that would answer its DM peer read: Ann and Cat
+// share an old conversation, and Dan opened an empty DM with Bob (Chat lets anyone start one with anyone).
 let liveRows = [{ user_id: 2, is_live: 1, username: 'bob' }];
 const edge = express();
 edge.use(express.json());
 const dmCalls = [];
 edge.get('/api/streams', (req, res) => res.json({ streams: liveRows }));
 edge.post('/internal/chat/dm/peers', (req, res) => {
-    if (String(req.headers.authorization || '') !== 'Bearer svc-token') return res.status(401).json({ error: 'token.missing' });
     const b = req.body || {};
     dmCalls.push(b);
-    const peers = b.subject === ANN ? (Array.isArray(b.candidates) ? b.candidates : []).filter((s) => s === CAT) : [];
+    const pairs = [[ANN, CAT], [DAN, BOB]];
+    const mine = pairs.filter((pair) => pair.includes(b.subject)).map((pair) => pair.find((s) => s !== b.subject));
+    const peers = (Array.isArray(b.candidates) ? b.candidates : []).filter((s) => mine.includes(s));
     res.json({ subject: b.subject, peers });
 });
 const edgeServer = http.createServer(edge);
@@ -59,7 +68,7 @@ const principals = require('../server/identity/principals');
 const { createPresence } = require('../server/presence');
 let NOW = T0;
 const presence = createPresence({
-    db, requireAuth, guard: principals.guard, selfToken: () => 'svc-token', config, now: () => NOW,
+    db, requireAuth, guard: principals.guard, config, now: () => NOW,
 });
 const app = express();
 app.use(express.json());
@@ -125,21 +134,76 @@ const serviceToken = (cap = 'network.presence.read') => {
         seenStore.reset();
     }
 
-    // ── The people who may see: self, a follow, a DM peer; a stranger never ──
+    // ── The people who may see: self and the people who follow you; a stranger never ──
     for (const id of [1, 2, 3, 4]) { const hb = await heartbeat(id); assert.strictEqual(hb.status, 200, `heartbeat ${id}: ${JSON.stringify(hb.body)}`); }
     let r = await get(1, [ANN, BOB, CAT, DAN]);
     assert.strictEqual(r.status, 200);
     let seen = bySubject(r.body);
-    assert.deepStrictEqual(Object.keys(seen).sort(), [ANN, BOB, CAT].sort(), 'self, follow and DM peer; never the stranger');
+    assert.deepStrictEqual(Object.keys(seen).sort(), [ANN, BOB].sort(), 'self and Bob, who follows Ann; never the stranger');
     assert.strictEqual(seen[BOB].state, 'online');
     assert.strictEqual(seen[BOB].live, true, 'Live makes live true');
-    assert.strictEqual(seen[CAT].state, 'online');
+    assert.ok(!seen[CAT], 'a shared DM conversation alone is not Cat choosing Ann');
     assert.ok(r.cache.includes('private'), 'private cache');
     assert.ok((await events()).every(validEvent), 'every event validates');
-    assert.strictEqual(dmCalls.at(-1).subject, ANN, 'the DM half is read as Ann');
-    assert.ok(dmCalls.at(-1).candidates.includes(CAT), 'Chat is asked about the DM candidate');
     r = await get(4, [ANN, BOB, CAT]);
-    assert.deepStrictEqual(r.body.presence, [], 'Dan follows and DMs nobody');
+    assert.deepStrictEqual(r.body.presence, [], 'Dan follows Bob and opened an empty DM with him; Bob chose neither: no status');
+    r = await call('GET', `/internal/presence?for=${DAN}&subjects=${BOB}`, { headers: { authorization: `Bearer ${serviceToken()}` } });
+    assert.deepStrictEqual(r.body.presence, [], 'Chat gets nothing for him either');
+    assert.strictEqual(dmCalls.length, 0, 'Chat is never asked: a conversation anyone can open grants nothing');
+    seen = bySubject((await get(2, [ANN])).body);
+    assert.deepStrictEqual(Object.keys(seen), [], 'Bob follows Ann; that does not show Bob her status');
+    seen = bySubject((await get(2, [DAN])).body);
+    assert.strictEqual(seen[DAN].state, 'online', 'Dan follows Bob, so Dan shares his status with Bob');
+
+    // ── Mutual friends see each other; a friend request one way does not ──
+    const friend = (a, b, active = 1) => db.prepare(`INSERT INTO user_friends (user_subject, friend_subject, active) VALUES (?, ?, ?)
+        ON CONFLICT (user_subject, friend_subject) DO UPDATE SET active = excluded.active`).run(a, b, active);
+    await friend(DAN, CAT);
+    assert.deepStrictEqual((await get(4, [CAT])).body.presence, [], 'Dan asked Cat; a request is not a friendship');
+    assert.deepStrictEqual((await get(3, [DAN])).body.presence, [], 'nor the other way');
+    await friend(CAT, DAN);
+    assert.strictEqual(bySubject((await get(4, [CAT])).body)[CAT].state, 'online', 'mutual friends see each other');
+    assert.strictEqual(bySubject((await get(3, [DAN])).body)[DAN].state, 'online');
+    await friend(CAT, DAN, 0);
+    assert.deepStrictEqual((await get(4, [CAT])).body.presence, [], 'unfriending ends it');
+
+    // ── A block hides you from the person you blocked, whatever else connects you ──
+    // A block ends the follows and the friendship (identity/blocks.js), and each path here checks the block itself.
+    const blocks = require('../server/identity/blocks');
+    const followsMod = require('../server/identity/follows');
+    const followActive = async (from, to) => !!(await db.prepare(`SELECT active FROM user_follows WHERE follower_subject = ? AND target_type = 'channel' AND target_id = ?`).get(from, to) || {}).active;
+    await blocks.setBlock(db, BOB, ANN, true);
+    assert.strictEqual(await followActive(BOB, ANN), false, 'the block ended Bob\'s follow of Ann');
+    assert.deepStrictEqual((await get(1, [BOB])).body.presence, [], 'Bob follows Ann, then blocks her: she no longer sees him');
+    r = await call('GET', `/internal/presence?for=${ANN}&subjects=${BOB}`, { headers: { authorization: `Bearer ${serviceToken()}` } });
+    assert.deepStrictEqual(r.body.presence, [], 'nor does Chat on her behalf');
+    await db.prepare(`UPDATE user_follows SET active = 1 WHERE follower_subject = ? AND target_type = 'channel' AND target_id = ?`).run(BOB, ANN);
+    assert.deepStrictEqual((await get(1, [BOB])).body.presence, [], 'a follow row left beside a block shows nothing');
+    await db.prepare(`UPDATE user_follows SET active = 0 WHERE follower_subject = ? AND target_type = 'channel' AND target_id = ?`).run(BOB, ANN);
+    await follow(CAT, ANN);
+    assert.strictEqual(bySubject((await get(1, [CAT])).body)[CAT].state, 'online', 'Cat follows Ann: Ann sees her');
+    await blocks.setBlock(db, CAT, ANN, true);
+    seen = bySubject((await get(1, [ANN, BOB, CAT])).body);
+    assert.deepStrictEqual(Object.keys(seen), [ANN], 'Cat follows Ann and blocked her: only Ann herself');
+    await friend(CAT, DAN); await friend(DAN, CAT);
+    await db.prepare(`INSERT INTO user_blocks (blocker_subject, blocked_subject, active) VALUES (?, ?, 1)`).run(CAT, DAN);
+    assert.deepStrictEqual((await get(4, [CAT])).body.presence, [], 'a friendship row left beside a block shows nothing');
+    assert.deepStrictEqual((await get(3, [DAN])).body.presence, [], 'Cat blocked Dan: she does not see him either, friendship row or not');
+    r = await call('GET', `/internal/presence?for=${CAT}&subjects=${DAN}`, { headers: { authorization: `Bearer ${serviceToken()}` } });
+    assert.deepStrictEqual(r.body.presence, [], 'nor does Chat on her behalf');
+    await follow(DAN, CAT);
+    assert.deepStrictEqual((await get(3, [DAN])).body.presence, [], 'Dan follows the person who blocked him: she still does not see him');
+    await db.prepare(`UPDATE user_follows SET active = 0 WHERE follower_subject = ? AND target_type = 'channel' AND target_id = ?`).run(DAN, CAT);
+    await db.prepare(`DELETE FROM user_blocks WHERE blocker_subject = ? AND blocked_subject = ?`).run(CAT, DAN);
+    await friend(CAT, DAN, 0); await friend(DAN, CAT, 0);
+    await blocks.setBlock(db, BOB, ANN, false);
+    await blocks.setBlock(db, CAT, ANN, false);
+    seen = bySubject((await get(1, [ANN, BOB, CAT])).body);
+    assert.deepStrictEqual(Object.keys(seen), [ANN], 'unblocking does not bring the ended follows back');
+    await followsMod.setFollow(db, BOB, 'channel', ANN, true, { emit: false });
+    await followsMod.setFollow(db, CAT, 'channel', ANN, true, { emit: false });
+    seen = bySubject((await get(1, [ANN, BOB, CAT])).body);
+    assert.deepStrictEqual(Object.keys(seen).sort(), [ANN, BOB, CAT].sort(), 'once they follow Ann again, she sees them');
 
     // ── Away after 10 minutes without input, offline after 3 minutes without a heartbeat ──
     NOW = T0 + 10 * MIN + 1000;
@@ -167,7 +231,7 @@ const serviceToken = (cap = 'network.presence.read') => {
     assert.strictEqual(r.body.state, 'invisible', 'the owner still sees the chosen state');
     assert.strictEqual(r.body.status_text, 'Hidden');
     seen = bySubject((await get(1, [CAT])).body);
-    assert.deepStrictEqual(seen, {}, 'invisible is not disclosed to a DM peer');
+    assert.deepStrictEqual(seen, {}, 'invisible is not disclosed to a person Cat follows');
     seen = bySubject((await get(3, [CAT])).body);
     assert.strictEqual(seen[CAT].state, 'invisible');
     const catEvents = await events(CAT);
@@ -234,6 +298,58 @@ const serviceToken = (cap = 'network.presence.read') => {
     assert.strictEqual(r.status, 400);
     r = await call('GET', `/api/v1/presence?subjects=${Array.from({ length: 101 }, (_, i) => BOB.replace(/.$/, String.fromCharCode(65 + (i % 26)))).join(',')}`, { headers: await as(1) });
     assert.strictEqual(r.status, 400);
+
+    // ── While Live is down, its list is asked at most once in 30 s, and callers at the same moment share one read ──
+    {
+        let liveCalls = 0;
+        let answer = 'ok';
+        let release = null;
+        const stubFetch = async () => {
+            liveCalls++;
+            if (release) await new Promise((r) => { const go = release; release = null; go(r); });
+            if (answer === 'throw') throw new Error('connect ECONNREFUSED');
+            if (answer === 'error') return { ok: false, status: 502, json: async () => ({}) };
+            return { ok: true, status: 200, json: async () => ({ streams: answer === 'ok' ? [{ user_id: 2, is_live: 1 }] : [] }) };
+        };
+        let clock = T0;
+        const source = createPresence({ db, requireAuth, guard: principals.guard, config, fetchImpl: stubFetch, now: () => clock }).streamingSubjects;
+        assert.ok((await source()).has(BOB), 'Live answers: Bob is live');
+        assert.strictEqual(liveCalls, 1);
+        assert.ok((await source()).has(BOB));
+        assert.strictEqual(liveCalls, 1, 'inside 30 s the cached list answers');
+
+        clock += 31 * 1000; answer = 'error';
+        assert.ok((await source()).has(BOB), 'Live answers an error: the last list stays');
+        assert.strictEqual(liveCalls, 2);
+        clock += 1000;
+        assert.ok((await source()).has(BOB));
+        assert.strictEqual(liveCalls, 2, 'after an error Live is not asked again within 30 s');
+
+        clock += 31 * 1000; answer = 'throw';
+        const many = await Promise.all([source(), source(), source()]);
+        assert.ok(many.every((set) => set.has(BOB)), 'Live does not answer: the last list stays');
+        assert.strictEqual(liveCalls, 3, 'three callers at once share one read');
+        clock += 1000;
+        await source();
+        assert.strictEqual(liveCalls, 3, 'after no answer Live is not asked again within 30 s');
+
+        // A read that waits: callers who come while it is under way get its answer, not one of their own.
+        clock += 31 * 1000; answer = 'none';
+        let opened;
+        const gate = new Promise((r) => { opened = r; });
+        release = (r) => gate.then(r);
+        const first = source();
+        const second = source();
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(liveCalls, 4, 'one read under way');
+        opened();
+        const [a, b] = await Promise.all([first, second]);
+        assert.strictEqual(liveCalls, 4, 'the second caller waited for the same read');
+        assert.ok(!a.has(BOB) && !b.has(BOB), 'Live answers again: the new list is used');
+        clock += 31 * 1000; answer = 'ok';
+        assert.ok((await source()).has(BOB), 'after 30 s Live is asked again');
+        assert.strictEqual(liveCalls, 5);
+    }
 
     console.log('presence: all checks passed');
 })().finally(async () => {

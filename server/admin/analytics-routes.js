@@ -11,7 +11,7 @@
 const express = require('express');
 const router = express.Router();
 
-module.exports = function createAnalyticsRoutes(analytics, requireAuth, config, { selfToken = () => null } = {}) {
+module.exports = function createAnalyticsRoutes(analytics, requireAuth, config, { selfToken = () => null, rollups = () => null } = {}) {
 
     // Tools is asked with a Network service token (tools.analytics.read).
 
@@ -221,6 +221,20 @@ module.exports = function createAnalyticsRoutes(analytics, requireAuth, config, 
             }
             const dailyTrend = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
 
+            // Days of the range whose OpenVibe.Network visitors are not known (rebuilt after their private visitor
+            // hashes were deleted: server/analytics/rollup-check.js). Kept in the database, so they stay marked
+            // across checks, restarts and script repairs; the chart shows a gap there instead of a count.
+            let visitorsUnknown = null;
+            try {
+                const nowMs = typeof analytics._now === 'function' ? analytics._now() : Date.now();
+                const from = new Date(nowMs - (hours ? hours * 3600000 : days * 86400000)).toISOString().slice(0, 10);
+                visitorsUnknown = await require('../analytics/rollup-check').visitorsUnknown(analytics.db, analytics.service, { from });
+            } catch (err) {
+                console.error('[Analytics] Visitors-unknown read error:', err.message);
+            }
+            const unknownDays = new Set(visitorsUnknown || []);
+            for (const d of dailyTrend) if (unknownDays.has(d.date)) d.visitors_unknown = true;
+
             // Realtime across services
             const realtimeTotal = {
                 requests: services.reduce((s, v) => s + (v.realtime?.requests || 0), 0),
@@ -296,6 +310,10 @@ module.exports = function createAnalyticsRoutes(analytics, requireAuth, config, 
                     sessionCount: totalSessions,
                     authTrend,
                     perServiceTrend,
+                    // OpenVibe.Network's own rollups against their raw requests (server/analytics/rollup-check.js).
+                    rollups: rollups(),
+                    // ['YYYY-MM-DD'] in the range, or null when it could not be read.
+                    visitors_unknown: visitorsUnknown,
                 },
             });
         } catch (err) {

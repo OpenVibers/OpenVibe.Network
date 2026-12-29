@@ -255,6 +255,18 @@ const feedStore = require('../server/feed/store');
     await apply(db, eventToItems(event(siteRestored.id, { at: siteRestored.at, envelopeAt: ENVELOPE, title: 'Delayed restore event' })));
     await after304('"r2"', restoredOrder);
 
+    // An ordinary list without explicit withdrawal is not a retirement receipt for Video.
+    // Neither the generic partial cutoff nor an otherwise complete empty list may erase
+    // the existing Video projection when its own receipt is unchanged.
+    clockState.respond = async () => response({ site: 'media-hub', site_name: 'Video', items: [newer] }, '"r3"');
+    t += 5 * 60 * 1000;
+    await clockFeeds.run();
+    assert.deepEqual(await publicOrder(), restoredOrder, 'plain partial Video list does not infer retirement');
+    clockState.respond = async () => response({ site: 'media-hub', site_name: 'Video', items: [], complete: true, total: 0 }, '"r4"');
+    t += 5 * 60 * 1000;
+    await clockFeeds.run();
+    assert.deepEqual(await publicOrder(), restoredOrder, 'generic complete empty list does not replace explicit Video receipt');
+
     console.log('feed-video-events: event-only cards reconcile through HTTP withdrawals and delayed events cannot resurrect them');
     process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });

@@ -86,7 +86,10 @@ const AUDIT_TOPICS = require('../admin/moderation-audit').TOPICS;
 // (server/sharing/events.js); owning services send the notifications.
 const SHARE_TOPICS = require('../sharing/events').TOPICS;
 const USAGE_TOPICS = require('../developer/usage').TOPICS;
-const TOPICS = Object.freeze(['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.updated', 'today.event.cancelled', 'views.milestone', ...SHARE_TOPICS, ...AUDIT_TOPICS, ...USAGE_TOPICS]);
+const { createAiActivityHandler, TOPIC: AI_ACTIVITY_TOPIC } = require('../ai-activity-consumer');
+// Achievement cards (feed/achievement-contract.js): quest.completed and community.comment.created join only once the
+// pinned Contracts declare Network consumes them (and define quest.completed@1); before that nothing subscribes to them.
+const TOPICS = Object.freeze([...require('../feed/achievement-contract').achievementTopics(), 'deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.updated', 'today.event.cancelled', 'views.milestone', ...SHARE_TOPICS, ...AUDIT_TOPICS, ...USAGE_TOPICS, AI_ACTIVITY_TOPIC]);
 const LIVE_STARTED_MAX_AGE_MS = 30 * 60 * 1000;
 const SCHEDULED_PER_DAY = 3;
 const SCHEDULE_AHEAD_MIN_MS = 15 * 60 * 1000;
@@ -262,11 +265,19 @@ function liveStarted(event, { now, maxAgeMs }) {
  * @param {{ record(event: object): string }} [o.projectUsage]  ../developer/usage.js createProjectUsage()
  * @param {{ apply(event: object): Promise<{outcome: string, detail?: object}> }} [o.sharing]  ../sharing/events.js
  */
-async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console,
+async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, aiActivity = null, aiActivityEnabled = false, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console,
     liveUrl = (require('../config').services && require('../config').services.live && require('../config').services.live.internalUrl) || 'http://127.0.0.1:3000',
     liveFetch = globalThis.fetch }) {
     const keys = Array.isArray(secrets) ? secrets.filter((s) => typeof s === 'string' && s.length >= 32) : secretsFrom(secrets);
     const inbox = createPgInbox(db, { table: INBOX_TABLE, now });
+    // AI activity rollups (plan-ai-activity-1217): verified-public counts only, never anyone's inbox.
+    // Injected in tests; in production it writes ai_activity_rollups through the store. Off unless
+    // aiActivityEnabled (config.aiActivity, NETWORK_AI_ACTIVITY): while off, a delivery records nothing.
+    const aiOn = aiActivityEnabled === true;
+    const aiActivityHandler = aiActivity || createAiActivityHandler({
+        enabled: aiOn,
+        store: require('../ai-activity-rollups').createRollupStore({ db, now, enabled: aiOn }),
+    });
     const userBySubject = db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_anon, 0) = 0');
     const feedItemOf = db.prepare('SELECT title, url FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? LIMIT 1');
     const streamerBySubject = db.prepare('SELECT id, username, display_name, avatar_url FROM users WHERE subject_id = ? AND deleted_at IS NULL');
@@ -279,6 +290,10 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     // A streamer and a follower with a block between them, either way: no schedule notice, and no edit of one.
     const blockedEitherWay = db.prepare(`SELECT 1 AS blocked FROM user_blocks WHERE active = 1
         AND ((blocker_subject = ? AND blocked_subject = ?) OR (blocker_subject = ? AND blocked_subject = ?)) LIMIT 1`);
+    // The same for a person named by Network user id (the every-go-live subscribers); one without a subject has no block.
+    const blockedByIdEitherWay = db.prepare(`SELECT 1 AS blocked FROM users u JOIN user_blocks b ON b.active = 1
+        AND ((b.blocker_subject = u.subject_id AND b.blocked_subject = ?) OR (b.blocker_subject = ? AND b.blocked_subject = u.subject_id))
+        WHERE u.id = ? LIMIT 1`);
 
     // The latest version of each Today stream (migrations/0132): Events may deliver a stream's schedule after its edit or
     // its cancellation, and a failed delivery comes back later. The row keeps the highest seq and a cancellation for
@@ -500,11 +515,17 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         const followers = await followersOf.all(v.subject);
         const targets = new Set();
         let unresolved = 0;
+        // A block either way keeps the go-live away (bell, push and email), as for a schedule: a follow that outlived
+        // a block, or a person who asked for every go-live.
         for (const f of followers) {
             const u = await userBySubject.get(f.follower_subject);
-            if (u) targets.add(u.id); else unresolved++;
+            if (!u) { unresolved++; continue; }
+            if (!await blockedEitherWay.get(f.follower_subject, v.subject, v.subject, f.follower_subject)) targets.add(u.id);
         }
-        for (const uid of await streamLive.allLiveSubscribers(db)) targets.add(uid);
+        for (const uid of await streamLive.allLiveSubscribers(db)) {
+            if (targets.has(uid)) continue;
+            if (!await blockedByIdEitherWay.get(v.subject, v.subject, uid)) targets.add(uid);
+        }
         targets.delete(streamer.id);   // never tell streamers about themselves
         const notification = streamLive.streamLiveNotification({
             username: v.username, displayName: v.displayName, avatarUrl: streamer.avatar_url, senderId: streamer.id,
@@ -603,10 +624,16 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     async function apply(event) {
         let after = null;
         const r = await inbox.once(CONSUMER, event.event_id, async () => {
+            if (event.event_type === 'quest.completed' && TOPICS.includes('quest.completed')) {
+                const feed = require('../feed/events');
+                return await feed.apply(db, feed.eventToItems(event)) ? 'updated:achievement' : 'ignored:achievement';
+            }
+            if (event.event_type === 'community.comment.created' && TOPICS.includes('community.comment.created')) return require('./achievement-replies').achievementReply(db, notifications, event);
             // Staff actions go to the moderation audit log (ADR-022), never to anyone's inbox.
             if (AUDIT_TOPICS.includes(event.event_type)) return moderationAudit ? moderationAudit.record(event) : 'ignored:audit_off';
             // Developer projects' usage rollups go to their dashboards (WS-N task 4), never to an inbox.
             if (USAGE_TOPICS.includes(event.event_type)) return projectUsage ? projectUsage.record(event) : 'ignored:usage_off';
+            if (event.event_type === AI_ACTIVITY_TOPIC) return aiActivityHandler(event);
             // Creator analytics (WS-E task 6): each ended stream's totals, counts only; then its go-live notices open the replay.
             if (event.event_type === 'live.stream.ended') {
                 const analytics = await require('../analytics/creators').record(db, event);

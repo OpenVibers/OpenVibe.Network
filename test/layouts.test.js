@@ -177,7 +177,7 @@ try {
     assert.strictEqual(r.status, 404);
 
     // Activate swaps which one is active; reset returns to the product's default and keeps the saved row.
-    r = await call('POST', `/api/v1/me/layouts/${savedId}/activate`);
+    r = await call('POST', `/api/v1/me/layouts/${savedId}/activate`, { catalog: catalog() });
     assert.strictEqual(r.status, 200);
     assert.strictEqual(r.body.active, true);
     let list = (await call('GET', '/api/v1/me/layouts')).body.layouts;
@@ -195,9 +195,10 @@ try {
     assert.strictEqual(r.status, 200);
     assert.strictEqual(r.body.layout.sharing, 'link');
     assert.match(r.body.token, /^[A-Za-z0-9_-]{24,64}$/);
-    assert.strictEqual(r.body.url, `/api/v1/layouts/shared/${r.body.token}`);
+    assert.strictEqual(r.body.url, `/layouts/s/${r.body.token}`, 'the link a person opens is the page');
+    assert.strictEqual(r.body.api_url, `/api/v1/layouts/shared/${r.body.token}`);
     const shareToken = r.body.token;
-    const shared = await call('GET', r.body.url, undefined, { token: null });
+    const shared = await call('GET', r.body.api_url, undefined, { token: null });
     assert.strictEqual(shared.status, 200);
     assert.strictEqual(shared.body.layout.author.name, 'layoutana');
     assert.strictEqual(shared.body.layout.author.subject, undefined, 'no account in a share link');
@@ -233,6 +234,46 @@ try {
     r = await call('POST', '/api/v1/layouts/gallery/nope/copy', undefined, { token: tokenOf(bob) });
     assert.strictEqual(r.status, 400, 'a gallery id has a shape');
     assert.strictEqual(typeof bobCopy, 'string');
+
+    // Activating is a review: the stored layout is checked against the product's catalog first.
+    // A gallery layout made against a forged catalog (Stop not required, then hidden) can be copied,
+    // but it never becomes the copier's active controls.
+    const forgedCatalog = catalog(); forgedCatalog.parts[0].required = false;
+    const noStop = layout('No Stop'); noStop.parts[0].visible = false;
+    r = await call('POST', '/api/v1/me/layouts', { catalog: forgedCatalog, layout: noStop });
+    assert.strictEqual(r.status, 201, JSON.stringify(r.body));
+    const forgedId = r.body.id;
+    assert.strictEqual((await call('POST', `/api/v1/me/layouts/${forgedId}/publish`)).status, 200);
+    r = await call('POST', `/api/v1/layouts/gallery/${forgedId}/copy`, undefined, { token: tokenOf(bob) });
+    assert.strictEqual(r.status, 201);
+    const bobForged = r.body.id;
+    await clearOutbox();
+    r = await call('POST', `/api/v1/me/layouts/${bobForged}/activate`, undefined, { token: tokenOf(bob) });
+    assert.strictEqual(r.status, 400, 'activation needs the catalog');
+    assert.strictEqual(r.body.code, 'layout.catalog_required');
+    r = await call('POST', `/api/v1/me/layouts/${bobForged}/activate`, { catalog: catalog() }, { token: tokenOf(bob) });
+    assert.strictEqual(r.status, 422, JSON.stringify(r.body));
+    assert.strictEqual(r.body.code, 'layout.invalid');
+    assert.ok(r.body.reasons.includes('Stop has to stay visible.'), JSON.stringify(r.body.reasons));
+    assert.strictEqual((await call('GET', active, undefined, { token: tokenOf(bob) })).status, 404, 'the refused copy is not active');
+    assert.strictEqual((await outbox()).length, 0, 'a refused activation queues no change');
+    // A catalog that gained a required Mute in version 2: an older saved layout cannot come back.
+    const withMute = catalog(); withMute.version = 2;
+    withMute.parts.push({ id: 'mute', name: 'Mute', kind: 'button', required: true, pressed: true, min: { w: 1, h: 1 },
+        styles: { tints: ['surface'], shapes: ['round'], opacity: { min: 0.7, max: 1 }, label: true }, bindings: { keys: ['M'], gamepad: [] }, never_covers: [] });
+    r = await call('POST', `/api/v1/me/layouts/${bobCopy}/activate`, { catalog: withMute }, { token: tokenOf(bob) });
+    assert.strictEqual(r.status, 422);
+    assert.strictEqual(r.body.code, 'layout.version_mismatch');
+    assert.strictEqual((await call('GET', active, undefined, { token: tokenOf(bob) })).status, 404);
+    // The good copy passes; activating twice at once leaves one active row and one change.
+    const twice = await Promise.all([1, 2].map(() => call('POST', `/api/v1/me/layouts/${bobCopy}/activate`, { catalog: catalog() }, { token: tokenOf(bob) })));
+    assert.deepStrictEqual(twice.map((x) => x.status), [200, 200], JSON.stringify(twice.map((x) => x.body)));
+    assert.strictEqual((await call('GET', active, undefined, { token: tokenOf(bob) })).body.id, bobCopy);
+    assert.strictEqual((await outbox()).filter((e) => e.payload.change === 'active').length, 1, 'the second activation changes nothing');
+    // Once active, a re-activation is still checked: it never answers 200 for a layout that fails now.
+    r = await call('POST', `/api/v1/me/layouts/${bobCopy}/activate`, { catalog: withMute }, { token: tokenOf(bob) });
+    assert.strictEqual(r.status, 422);
+    assert.strictEqual((await call('DELETE', `/api/v1/me/layouts/${forgedId}/publish`)).status, 200);
 
     // Make the first layout active again for the product read.
     r = await call('PUT', active, { catalog: catalog(), layout: layout() });

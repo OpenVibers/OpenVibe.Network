@@ -1,36 +1,35 @@
-# AI at work: the public page and what remains
+# AI at work
 
-`/ai` is an independent read-only consumer of the merged
-[`network.ai-activity-summary@1`](https://github.com/OpenVibers/OpenVibe.Contracts/blob/29021d30665c62e3ce7f1db8ccf3e03480b99b4b/contracts/network/ai-activity-summary.v1.json).
-It shows only published counts per site, action kind and completed UTC hour. No totals over suppressed
-rows, profiles, rankings, raw events, or client tracking are added. Requests omit credentials. A valid
-empty response is not an outage or a zero. A missing or invalid JSON response displays an unavailable
-state and does not retain previously displayed rows. While SSE is unavailable, a valid GET can be
-refreshed with bounded polling; the page suspends requests when hidden or left. This page is not
-indexed before there is a verified data source. It does not change `/api/v1/ai/activity` or install one.
+`/ai` shows the last 24 completed hours of successful service work, with comparisons to the preceding day and the same window a week earlier. The chart and work cards can show 24 hours, 7 days or 30 days. Longer charts use consecutive 24-hour bins ending at the snapshot's UTC hour; they are not local calendar days. Counts are workflow steps, not publications. Small fixed workflow/hour cells are omitted by AI before any totals are made.
 
-## Separate rollup and consent work (not implemented here)
+The page is server-rendered, up to 1280 px wide. Shared `OVMetrics.stacked` adds a scale, exact hover/tap details and arrow/Home/End keyboard selection. Previous/next buttons are 44 px. The HTML keeps an exact table without JavaScript. Cards use Shared site marks, metric figure styles and spark curves, with equal heights within each grid row. Motion is opt-in through `html[data-ov-motion=full]`.
 
-1. Keep ingestion off until supported first-party producers can prove both **the source** of a bucket
-   contribution and that it is publicly visible. The v1 public-only event's `actor` is optional naming
-   consent, not a visibility proof or a way to count distinct people. It also has no source handle
-   for later visibility changes. Do not derive proof from past activity, trust caller-provided booleans,
-   or count private channels/posts, DMs, unlisted media, or unverified sources. Before making anything
-   public, choose a producer-owned verification and invalidation contract that works after restarts.
-2. The smallest safe rollup foundation is an inert writer/reader with no mount or subscription: exact
-   dedupe for authenticated, positively verified contributions, a unique site/kind/UTC-hour publication
-   row, one atomic finalization per closed hour, and an irreversible whole-bucket withdrawal marker.
-   Reject late events from modifying any finalized count. Unknown current eligibility or missing
-   provenance fails closed; never publish a new number for a previously published bucket. Keep the public
-   projection to the read boundary's 24-hour closed window. Document and test expiry of private
-   dedupe/provenance records only after the replay and withdrawal windows are bounded; never keep raw
-   event content. The plan caps future public cards at 200; this page does not store cards.
-3. Network's existing self-service consent registry needs two new account-only purposes, off by
-   default, with Contracts validators, database constraints and withdrawal support. No app permission,
-   lending enablement, or general data sharing substitutes for either switch. Before any name is
-   shown, reread active consent; lenders need both switches. Do not attach names to aggregate rows.
-   The named highlight feed and private weekly view are separate work.
-4. Keep the v1 rule: fewer than three in a site/kind/hour displays “a few”; publish no unmasked
-   sub-hour counts or totals. If the floor must also count distinct people rather than activity
-   counts, the upstream source must verify a safe distinct-contributor threshold without exposing
-   identifiers. A v1 anonymous event with `actions: 3` does not establish three contributors.
+The earlier agent-page middleware lets `/ai` reach this handler. Its automatic Markdown twin reads the same HTML, preserving range queries and public examples instead of rendering a separate snapshot.
+
+Network reads AI's `/api/v1/work-day` once per five minutes, shares concurrent requests and retains the last good snapshot for at most 24 hours. Its cutoff is always printed. A failed initial read is unavailable, not zero. Recorded duration and execution-location coverage are shown only when AI supplies them; language counts are not recorded and are omitted.
+
+## Public examples
+
+`server/ai-work-examples.js` reads existing anonymous lists, projects only title/link/publication time/image, and keeps results for one minute. It sends no identity, rejects redirects, bounds response size and time, and drops examples on refresh failure. No detail page is fetched. No user-requested outputs or private source APIs are used.
+
+- Live: `/api/content/moments?type=clips&sort=new&limit=2`, only `kind: clip, ai: true`, never personal captures; links go to the clip's OpenVibe.Video page (`/c/<id>` or `/watch?v=<watch id>`) the feed names, and a clip without one is left out; its source feed checks public stream visibility.
+- The Rundown: `/api/rundown/topics?sort=recent&limit=2`, anonymous topics already restricted to public live segments.
+- Food: `/recipes/library`, newest published AI library dishes, not personal recipe suggestions.
+- Blog: `/desks`, the newest approved published desk results, excluding satire.
+- Trade: `/`, the reviewed daily `/market/YYYY-MM-DD` brief in the published brief section, not the unreviewed teaser. Reader-requested company briefs are excluded.
+- Tours: no examples yet. Current public city/place lists do not identify published AI summaries; fetching a place detail can generate a summary. No discovery/generation is triggered to fill this card.
+
+Empty lists produce no examples section. These lists are independent of the selected count period. The latest dated item across them is the feed highlight; undated Food items are still shown in their card but cannot outrank a dated result.
+
+`GET /api/v1/ai/work` exposes the same snapshot's daily total, prior-day and prior-week totals, cutoff and latest public example. It is anonymous, CORS-readable by the existing first-party allow-list, cached for 60 seconds and returns 503 when counts are unavailable. Shared's For you feed reads it without credentials. Search, filtered, glimpse and disabled highlights do not initiate this read. Neither endpoint exposes run records or internal execution details.
+
+## Release order
+
+1. Deploy the OpenVibe.AI aggregate extension (compatible top-level daily fields, stronger hourly suppression).
+2. Merge and release the Shared chart/feed changes as a new library tag. This work does not bump a library version.
+3. Pin that released Shared tag in Network in the normal pin round, then deploy this Network change. Its current unchanged pin has a readable HTML/table fallback but does not supply the new interactive chart.
+4. Pin the same Shared release in other feed hosts to activate their daily highlight. Their totals come from Network, not independent AI calls.
+
+Public addresses: `https://openvibe.network/ai`, `https://openvibe.network/ai?range=7d`, `https://openvibe.network/ai?range=30d`, `https://openvibe.network/api/v1/ai/work`.
+
+Checks: `ov test test/ai-activity-page.test.js test/ai-work-examples-public-lists.test.js`; combined real-Chrome review uses the unreleased Shared worktree at 390 and 1280 px in dark/light. Shared owns the chart interaction and feed integration tests. No production deployment is part of these changes.

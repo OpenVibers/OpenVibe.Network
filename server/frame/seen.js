@@ -38,10 +38,12 @@ const dayGuests = new Set();
 let dayOver = { members: 0, guests: 0 };
 
 /** A new key at UTC midnight: yesterday's hashes cannot be recomputed from today's, so the guest entries
- *  they named go with it (the count starts again rather than mixing two days under one read). */
+ *  they named go with it (the count starts again rather than mixing two days under one read). The day only moves
+ *  forward: a caller that still carries a time from before midnight (a read that waited on the database) must not
+ *  take the store back to yesterday and erase today's guests. */
 function rotate(now) {
     const d = new Date(now).toISOString().slice(0, 10);
-    if (d !== day) {
+    if (d > day) {
         day = d;
         dayKey = crypto.randomBytes(32);
         guests.clear();
@@ -89,6 +91,18 @@ function seenMember(subject, site = null, now = Date.now()) {
     return true;
 }
 
+/** A guest whose anon number was shown and may not be any more (they opted out, or signed in): answers made from an older reading are made again. */
+const labelTaken = (entry) => { if (entry && entry.anon !== null) choicesChanged(); };
+
+// A listed guest → the browser's entry it was read from. Beside the list, never in it: nothing that points at a browser leaves here.
+const listedFrom = new WeakMap();
+/** May this listed guest (an item of snapshot().guestList) still be shown by its anon number? Its own browser decides: another
+ *  browser on the same address keeping the number does not speak for the one that opted out. */
+function labelStands(item) {
+    const from = listedFrom.get(item);
+    return !!from && item.anon !== null && guests.get(from.key) === from.entry && from.entry.anon === item.anon;
+}
+
 /** Observe the guest at beacon arrival. A read-only lookup may decorate only that still-current presence entry. */
 function seenGuest(ip, ua, now = Date.now(), site = null, readAnon = null) {
     if (isBot(ua)) return false;
@@ -97,8 +111,10 @@ function seenGuest(ip, ua, now = Date.now(), site = null, readAnon = null) {
     let entry = guests.get(k);
     if (!entry || entry.mayLabel !== mayLabel) {
         // An opt-out or sign-in must invalidate any in-flight decoration, even if the same browser returns.
+        const was = entry;
         entry = { mayLabel, anon: null, pending: false, nextLookupAt: -Infinity };
         guests.set(k, entry);
+        labelTaken(was);
     }
     entry.at = now;
     entry.order = ++guestOrder;
@@ -132,11 +148,14 @@ function siteOfOrigin(origin) {
 /** A signed-in beacon: this browser is not a guest, and any guest entry it left is forgotten. */
 function forgetGuest(ip, ua, now = Date.now()) {
     const k = guestKey(ip, ua, now);
+    const was = guests.get(k);
     guests.delete(k);
+    labelTaken(was);
     dayGuests.delete(k);   // the same browser, signed in: counted once, as a member
 }
 
-/** The UTC day's distinct people so far: { day, members, guests } (counts only). */
+/** The UTC day's distinct people so far: { day, members, guests } (counts only). `day` is the store's day, which is
+ *  later than the asked time's when that time is from a day already over. */
 function today(now = Date.now()) {
     rotate(now);
     return { day, members: dayMembers.size + dayOver.members, guests: dayGuests.size + dayOver.guests };
@@ -154,12 +173,14 @@ function snapshot(now = Date.now()) {
     // site for each named guest; the browser-based totals above are deliberately unchanged.
     const named = new Set();
     const guestList = [];
-    for (const e of [...guests.values()].sort((a, b) => b.at - a.at || b.order - a.order)) {
+    for (const [key, e] of [...guests.entries()].sort(([, a], [, b]) => b.at - a.at || b.order - a.order)) {
         if (e.anon !== null) {
             if (named.has(e.anon)) continue;
             named.add(e.anon);
         }
-        guestList.push({ anon: e.anon, site: e.site, at: e.at });
+        const item = { anon: e.anon, site: e.site, at: e.at };
+        listedFrom.set(item, { key, entry: e });
+        guestList.push(item);
         if (guestList.length === 60) break;
     }
     return { members: out, guests: guests.size, guestSites, guestList, at: now };
@@ -182,4 +203,10 @@ function reset() {
     guestOrder = 0;
 }
 
-module.exports = { WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, today, state, reset };
+// Bumped when someone changes who may see them (the footer opt-in, "Show my status", Invisible): the footer's cached
+// list (server/frame/service.js) is not reused across a bump, so a person who stops being listed is not named again.
+let choices = 0;
+function choicesChanged() { choices++; }
+function choicesVersion() { return choices; }
+
+module.exports = { labelStands, choicesChanged, choicesVersion, WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, today, state, reset };

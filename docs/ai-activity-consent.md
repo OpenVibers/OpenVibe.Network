@@ -54,9 +54,11 @@ Rules:
 
 - At most 500 subjects per call; duplicates collapse. Invalid bodies are `422`
   with `consent.invalid` (`consent.too_many_subjects` above the limit).
-- Unknown, malformed, deleted or merged-away subjects answer both choices `false`
-  exactly like someone who never chose; the answer never says whether an account
-  exists. Malformed subject strings are never sent to the database, and every
+- Unknown, malformed, deleted, merged-away or banned subjects answer both choices
+  `false` exactly like someone who never chose; the answer never says whether an
+  account exists or is banned. A banned person is never named, whatever they chose.
+  Their stored choices are kept, so lifting the ban answers them again on the next
+  check. Malformed subject strings are never sent to the database, and every
   requested key receives a safe default (including keys such as `__proto__`).
 - Only the exact boolean `true` in `site_prefs.ai_activity` turns a choice on.
   Missing rows, malformed JSON or wrong value types are off.
