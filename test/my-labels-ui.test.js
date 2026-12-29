@@ -12,7 +12,7 @@ const profile = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my',
 assert.ok(html.includes('<div class="card" id="labels-card">') && html.includes('What you see'), 'the card');
 assert.ok(html.indexOf('id="consent-card"') < html.indexOf('id="labels-card"'), 'beside Your data choices');
 assert.ok(html.includes('<script src="/js/my/labels.js" defer></script>'), 'its script');
-assert.ok(profile.includes('loadLabelPrefs();'), 'started with the page');
+assert.match(profile, /myPageReads = Promise\.allSettled\(\[[^\]]*\bloadLabelPrefs\(\),[^\]]*\]\);/, 'started with the page');
 
 for (const id of ['nudity', 'language', 'graphic', '18+', 'flashing', 'spoilers']) assert.ok(js.includes(`['${id}', `), id);
 assert.ok(js.includes("[['show', 'Show'], ['blur', 'Blur'], ['hide', 'Hide']]"), 'three equal choices');

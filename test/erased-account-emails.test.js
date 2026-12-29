@@ -2,7 +2,7 @@
 // A deleted account keeps no email address (audit 12-24). Erasure removes the account's addresses and the apps they
 // were shared with; the verified-address check answers false for the erased subject; the person can sign up again
 // with a provider using the same address, or verify it on another account. An account erased before this rule is
-// answered false at once and cleaned by migrations/0174_erased_account_emails.sql.
+// answered false at once and cleaned by migrations/0177_erased_account_emails.sql.
 //   node test/erased-account-emails.test.js
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -91,7 +91,7 @@ const providers = require('../server/auth/providers/routes');
             await address(keeper, kept, true);
             assert.equal(await check(carol.subject_id, old), false);
 
-            await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0174_erased_account_emails.sql'), 'utf8'));
+            await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0177_erased_account_emails.sql'), 'utf8'));
             assert.deepEqual(await rows(carol), { emails: 0, grants: 0 });
             assert.equal(await check(keeper.subject_id, kept), true, "a live account's address stays");
             const dave = await person(`dave_${tag}`, null);
@@ -99,7 +99,7 @@ const providers = require('../server/auth/providers/routes');
             assert.equal(await check(dave.subject_id, old), true);
         });
         await run('a tombstone a rolled-back release left after the migration ran blocks no sign-up and no verify link', async () => {
-            // A release without the erasure step (rolled back to after 0174 ran) erases three people and keeps their
+            // A release without the erasure step (rolled back to after 0177 ran) erases three people and keeps their
             // verified rows; the migration has run already and will not run again.
             const tombstone = async (name, email) => {
                 const u = await person(`${name}_${tag}`, email);

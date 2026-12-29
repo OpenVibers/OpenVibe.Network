@@ -11,6 +11,8 @@ const A = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7W';
 function fakeFetch(routes) {
     return async (url) => {
         const u = String(url);
+        // Live shows every ended stream here (which it hides: feed-ended-streams.test.js).
+        if (u.includes('/api/streams/shown?ids=') && !routes['/api/streams/shown']) return { ok: true, status: 200, async json() { return { shown: new URL(u).searchParams.get('ids').split(',').map(Number), hidden: [], unknown: [] }; } };
         for (const [needle, body] of Object.entries(routes)) {
             if (u.includes(needle)) return { ok: true, status: 200, async json() { return typeof body === 'function' ? body(u) : body; },
                 async text() { return typeof body === 'function' ? body(u) : (typeof body === 'string' ? body : JSON.stringify(body)); } };

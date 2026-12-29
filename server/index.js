@@ -1471,6 +1471,8 @@ require('./auth/app-links').mount(app);
 
 // Silent cross-site session check (hidden iframe from any OpenVibe site) — see server/auth/sso-check.js
 app.get('/sso/check', require('./auth/sso-check').createSsoCheckRoute(() => ({ db, publicKey, config })));
+// The httpOnly ov_sso cookie follows the page cookie (the account chooser's switch) — see server/auth/sso-check.js
+app.post('/sso/sync', require('./auth/sso-check').createSsoSyncRoute(() => ({ db, publicKey, config })));
 
 // Sign-in / sign-out everywhere: the redirect chain through every first-party site.
 app.get(['/sso/fanout', '/sso/fanout.html'], (req, res) => {
@@ -1671,6 +1673,9 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
         try { const n = await consent.sweep(); if (n) console.log(`[Consent] expired ${n} choice(s)`); } catch (e) { console.warn('[Consent] expiry sweep failed:', e.message); }
     };
     timers.push(setTimeout(sweepConsent, 30 * 1000), setInterval(sweepConsent, 15 * 60 * 1000));
+    // Plan 167: verified mesh domains are looked up again once a day; a record gone for NETWORK_MESH_DOMAIN_LAPSE_DAYS days ends the
+    // proof. Runs only with NETWORK_MESH_DOMAINS on, the same switch as the routes.
+    require('./link/mesh-domains').startRecheck(db, timers);
 
     // Sign-in-on-your-phone transfers live 120 s. A sweep every minute deletes the expired rows
     // (the audit_log keeps the outcome); checks also compare expires_at, so a late sweep never matters.

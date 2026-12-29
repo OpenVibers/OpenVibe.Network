@@ -14,7 +14,7 @@ function needsFreshSignIn(req, res) {
     return res.status(401).json({ ok: false, error: 'auth.sign_in_again', detail: 'Sign in again within the last 10 minutes to change email addresses.', reauth_url: '/login?reauth=1&return=%2Fmy%23emails' });
 }
 
-/** An erased account holds no address. A release without the erasure step (one rolled back to after migrations/0174
+/** An erased account holds no address. A release without the erasure step (one rolled back to after migrations/0177
  *  ran) can still leave a tombstone's verified row, which the unique index would hold against everyone: every path that
  *  marks an address verified drops such a row first, in its own transaction. */
 async function freeErased(db, email) {
@@ -156,7 +156,7 @@ function verifiedCheckRouter(principals, { capabilityAvailable = null } = {}) {
         if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject) || email.length > 254 || !EMAIL.test(email)) {
             return res.status(200).json({ verified: false });
         }
-        // An erased account owns no address, even one whose rows an older release kept (migrations/0174).
+        // An erased account owns no address, even one whose rows an older release kept (migrations/0177).
         const user = await req.app.locals.db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL').get(subject);
         const verified = user ? await req.app.locals.db.prepare('SELECT 1 AS yes FROM account_emails WHERE user_id = ? AND verified = 1 AND LOWER(email) = LOWER(?)').get(user.id, email) : null;
         res.json({ verified: !!verified });
