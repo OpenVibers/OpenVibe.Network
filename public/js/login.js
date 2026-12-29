@@ -204,8 +204,8 @@ function setSsoMarkCookie() {
 function clearSsoMarkCookie() {
     document.cookie = `ov_sso_unsettled=;path=/;max-age=0${ssoMarkSameSite()}`;
 }
-// Any value is a mark: '1' is this page's, and the server sets one bound to the ov_sso it wrote or found stale (the
-// answer of POST /sso/sync, a page load that found ov_sso without the page cookie). The page only ever clears it once
+// Any value is a mark: '1' is this page's, and the server sets one bound to the ov_sso it wrote (the answer of POST
+// /sso/sync) or 'stale', for whatever ov_sso is (a page load that found ov_sso without the page cookie). The page only ever clears it once
 // an answer showed ov_sso follows the page cookie, so a request that got no answer never takes the server's away.
 function ssoMarkCookie() {
     try { return /(?:^|; )ov_sso_unsettled=[^;]+/.test(String(document.cookie || '')); } catch { return false; }
@@ -992,7 +992,10 @@ async function mirrorSsoCookie() {
     // signs no one in until it is asked again.
     const mark = ssoMarkValue();
     const expected = body && typeof body.mark === 'string' && body.mark ? body.mark : null;
-    const settled = !!body && pageCookieToken() === sent && (expected ? mark === expected : !/^[A-Za-z0-9_-]{43}$/.test(String(mark)));
+    // When it cleared ov_sso it cleared the mark the request carried too: a bound mark or the server's 'stale' one (a
+    // page load's refusal, server/auth/session.js SSO_STALE_MARK) seen now came after, maybe over a late answer's
+    // ov_sso, and stays until an answer clears it.
+    const settled = !!body && pageCookieToken() === sent && (expected ? mark === expected : !/^[A-Za-z0-9_-]{43}$/.test(String(mark)) && mark !== 'stale');
     if (settled) {
         clearSsoMarkCookie();
         try { localStorage.removeItem(SSO_UNSETTLED); } catch { /* private mode */ }

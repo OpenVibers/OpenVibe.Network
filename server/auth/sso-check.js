@@ -81,7 +81,7 @@ function createSsoSyncRoute(getCtx) {
     return async function ssoSync(req, res) {
         res.setHeader('Cache-Control', 'no-store');
         if (!sameOriginWrite(req)) return res.status(403).json({ error: 'Same-origin request required' });
-        const { verifySession, SSO_COOKIE, markSsoUnsettled, ssoMarkFor } = require('./session');
+        const { verifySession, SSO_COOKIE, markSsoUnsettled, clearSsoMark, ssoMarkFor } = require('./session');
         const token = (req.cookies && req.cookies.ov_token) || null;
         let user = null;
         if (token) {
@@ -99,6 +99,9 @@ function createSsoSyncRoute(getCtx) {
             res.set('Set-Login', 'logged-in');
         } else {
             res.clearCookie('ov_sso', { path: '/', sameSite: 'None', secure: true, httpOnly: true });
+            // With no ov_sso left, no mark is needed beside it: the server's unbound one (a page load's refusal) goes
+            // too, so the page can settle. Written with the clear, it never leaves another ov_sso unmarked.
+            clearSsoMark(res);
             res.set('Set-Login', 'logged-out');
         }
         // `mark`: the mark this answer left beside the ov_sso it wrote (null when it cleared ov_sso). The page takes the
