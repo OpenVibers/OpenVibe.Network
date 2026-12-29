@@ -636,16 +636,6 @@ function searchMatches(card, query, { now = Date.now(), terms = true } = {}) {
         .some((v) => String(v || '').toLowerCase().includes(words));
 }
 
-/** The "Try" words under the search box. */
-function searchExamples(cards) {
-    const examples = [];
-    const add = (text, reason) => { if (text && !examples.some((x) => x.text === text)) examples.push({ text, reason }); };
-    for (const c of cards) if (c.actor && c.actor.name) add(c.actor.name, 'person');
-    for (const kind of new Set(cards.map((c) => c.kind))) add(`new ${kind === 'pic' ? 'photos' : `${kind}s`}`, 'kind');
-    if (cards.some((c) => String(c.at || '').slice(0, 10) === new Date().toISOString().slice(0, 10))) add('from today', 'date');
-    return examples.slice(0, 8);
-}
-
 /** A feed card as the menu's older wall item (GET /api/v1/pulse shape): the same ids, another drawing. */
 function wallItem(card) {
     return {
@@ -662,4 +652,4 @@ function wallItem(card) {
     };
 }
 
-module.exports = { bulkId, couponsRun, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };
+module.exports = { bulkId, couponsRun, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, wallItem, titleKey, clean, https };
