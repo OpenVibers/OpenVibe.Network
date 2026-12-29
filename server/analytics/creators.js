@@ -8,7 +8,10 @@ const cache = require('openvibe-shared/cache-policy');
  * server/notifications/events-consumer.js) becomes one creator_streams row, keyed by the stream id, so a
  * redelivery replaces rather than adds. Only counts are kept, per stream and per creator subject: never who
  * watched or chatted, no IP address, no viewer or chatter id (ADR-021; test/creator-analytics.test.js checks
- * the columns). Rows older than 400 days are pruned.
+ * the columns). Rows older than 400 days are pruned. An erased account's rows go in its erasure transaction
+ * (server/identity/account-data.js); an event that arrives after it keeps nothing (the users row is locked FOR SHARE
+ * first, as the Today handlers do), and any row an older release left for a tombstone goes with the next prune.
+ * An erased or merged account's analytics answer 404.
  *
  *   GET /api/v1/creators/:creator/analytics?days=1-365   (:creator = usr_ subject or username)
  *       everyone: streams, stream seconds and peak viewers, daily and per stream (the last 100)
@@ -38,6 +41,10 @@ async function record(db, event, { now = new Date().toISOString() } = {}) {
     if (!SUBJECT_RE.test(String(creator || '')) || !Number.isSafeInteger(streamId) || streamId < 1) return 'ignored:payload';
     const started = Date.parse(p.started_at); const ended = Date.parse(p.ended_at);
     if (!Number.isFinite(started) || !Number.isFinite(ended) || ended < started) return 'ignored:times';
+    // The erasure fence: erasure locks the users row FOR UPDATE and deletes these rows, so a late event either commits
+    // first (and is erased with them) or waits here, sees the tombstone and keeps nothing.
+    const owner = await db.prepare('SELECT deleted_at FROM users WHERE subject_id = ? FOR SHARE').get(creator);
+    if (owner && owner.deleted_at) return 'ignored:erased';
     const s = p.stats && typeof p.stats === 'object' ? p.stats : {};
     await db.prepare(`INSERT INTO creator_streams (stream_id, creator_subject, title, category, started_at, ended_at, duration_seconds, peak_viewers, avg_viewers, unique_chatters, messages, watch_minutes, received_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -49,7 +56,8 @@ async function record(db, event, { now = new Date().toISOString() } = {}) {
             new Date(started).toISOString(), new Date(ended).toISOString(), int(p.duration_seconds) ?? Math.round((ended - started) / 1000),
             int(s.peak_viewers), Number.isFinite(Number(s.avg_viewers)) && Number(s.avg_viewers) >= 0 ? Math.round(Number(s.avg_viewers) * 10) / 10 : null,
             int(s.unique_chatters), int(s.messages), int(s.watch_minutes), now);
-    await db.prepare('DELETE FROM creator_streams WHERE ended_at < ?').run(new Date(Date.parse(now) - KEEP_DAYS * 86400000).toISOString());
+    await db.prepare(`DELETE FROM creator_streams c WHERE c.ended_at < ?
+        OR EXISTS (SELECT 1 FROM users u WHERE u.subject_id = c.creator_subject AND u.deleted_at IS NOT NULL)`).run(new Date(Date.parse(now) - KEEP_DAYS * 86400000).toISOString());
     return 'analytics:recorded';
 }
 
@@ -105,7 +113,7 @@ function router({ fullGuard }) {
     r.get('/:creator/analytics', async (req, res, next) => {
         const db = req.app.locals.db;
         const key = String(req.params.creator || '');
-        const u = SUBJECT_RE.test(key) ? await db.prepare('SELECT subject_id, is_anon FROM users WHERE subject_id = ?').get(key)
+        const u = SUBJECT_RE.test(key) ? await db.prepare('SELECT subject_id, is_anon FROM users WHERE subject_id = ? AND merged_into IS NULL AND deleted_at IS NULL').get(key)
             : canonical(key) ? await db.prepare('SELECT subject_id, is_anon FROM users WHERE lower(username) = lower(?) AND merged_into IS NULL AND deleted_at IS NULL').get(key) : null;
         if (!u || u.is_anon || !SUBJECT_RE.test(String(u.subject_id || ''))) return http.sendProblem(res, 404, 'analytics.unknown_creator', { detail: 'no such creator', ctx: req.ov });
         const answer = async (full) => res.set('Cache-Control', full || !SUBJECT_RE.test(key) ? cache.htmlHeaders({ private: true }) : 'public, max-age=60').json(await query(db, u.subject_id, { days: req.query.days, full }));

@@ -12,7 +12,7 @@ for (const [, body] of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) as
 
 const files = fs.readdirSync(path.join(pub, 'js', 'my')).filter((f) => f.endsWith('.js')).sort();
 // The module map, in load order (public/js/my/…).
-const modules = ['core.js', 'tools.js', 'today.js', 'machines.js', 'spare.js', 'access.js', 'themes.js', 'profile.js', 'username.js', 'emails.js', 'consent.js', 'labels.js', 'security.js', 'passkeys.js', 'mfa.js', 'approvals.js', 'apps.js', 'receipts.js', 'boot.js'];
+const modules = ['core.js', 'tools.js', 'today.js', 'machines.js', 'spare.js', 'access.js', 'themes.js', 'export-status.js', 'profile.js', 'username.js', 'standing.js', 'emails.js', 'ai-training.js', 'consent.js', 'labels.js', 'security.js', 'passkeys.js', 'mfa.js', 'approvals.js', 'apps.js', 'receipts.js', 'boot.js'];
 assert.deepStrictEqual(files, [...modules].sort(), 'each module file exists and there is no other');
 const tags = [...html.matchAll(/<script\b([^>]*)\bsrc="\/js\/my\/([^"]+)"([^>]*)><\/script>/g)];
 const loaded = tags.map((m) => m[2]);
@@ -51,8 +51,12 @@ for (const name of ['loadApprovals', 'decideApproval', 'refreshApprovalsBadge'])
 const bootSrc = fs.readFileSync(path.join(pub, 'js', 'my', 'boot.js'), 'utf8');
 assert.ok(bootSrc.includes('refreshApprovalsBadge()'), 'boot.js shows the waiting count on the tab');
 // Signed out (loadUser() redirects to /login), no section loads and no badge is asked for: each would answer 401.
-assert.match(bootSrc, /if \(_signedIn\) \{\s*loadToday\(\);\s*loadReceipts\(\);\s*openInitialSection\(\);\s*refreshApprovalsBadge\(\);\s*\}/, 'signed out, boot.js asks no API (You, today and Receipts included)');
+// The App access card's read (GET /admin/review/count?only=grants) is one of them, and boot.js asks it nowhere else.
+assert.match(bootSrc, /if \(_signedIn\) \{\s*loadToday\(\);\s*loadReceipts\(\);\s*openInitialSection\(\);\s*refreshApprovalsBadge\(\);\s*refreshAppAccess\(\);\s*\}/, 'signed out, boot.js asks no API (You, today, Receipts and App access included)');
+assert.strictEqual(bootSrc.split('refreshAppAccess(').length - 1, 1, 'boot.js reads the App access count only when signed in');
+assert.strictEqual(owner.get('refreshAppAccess'), 'approvals.js', 'the App access card lives in approvals.js');
 assert.strictEqual(owner.get('loadReceipts'), 'receipts.js', 'the Receipts card lives in receipts.js');
+assert.strictEqual(owner.get('exportStatusLines'), 'export-status.js', "the data export's missing/cut/complete lines live in export-status.js, loaded before profile.js uses them");
 // The host is a SubjectRef object: the row names its id, never "[object Object]"; an anonymous session calls no API.
 {
     const vm = require('vm');

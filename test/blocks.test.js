@@ -181,7 +181,7 @@ const valid = (e) => {
     const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'my.html'), 'utf8');
     assert.ok(page.includes('id="blocks-list"'));
     const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'security.js'), 'utf8');
-    assert.ok(js.includes('async function loadBlocks()') && js.includes("'/api/v1/me/blocks/' + encodeURIComponent(b.subject), { method: 'DELETE' }"));
+    assert.ok(js.includes('async function loadBlocks()') && js.includes("'/api/v1/me/blocks/' + encodeURIComponent(b.subject), { method: 'DELETE', token }"));
     const fn = js.slice(js.indexOf('async function loadBlocks()'), js.indexOf('async function revokeSession('));
     assert.ok(!fn.includes('innerHTML'), 'no innerHTML in the blocks list');
 

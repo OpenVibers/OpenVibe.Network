@@ -17,10 +17,11 @@
  *   POST /internal/consent/ai-activity/check { subjects: [usr_...] }
  *     → { subjects: { [subject]: { show_ai_activity, show_me_as_lender } }, checked_at }
  *
- * Unknown, malformed, deleted or merged-away subjects answer both false, exactly like someone who
- * never chose, so the answer never tells whether an account exists. Only canonical usr_ subjects are
- * looked up; every requested key (including malformed strings such as __proto__) gets a false default and
- * the response map preserves each key. Only the exact boolean `true` turns a choice on; malformed storage
+ * Unknown, malformed, deleted, merged-away or banned subjects answer both false, exactly like someone who
+ * never chose, so the answer never tells whether an account exists. A banned person is never named on the
+ * public AI at work page, whatever they chose; their stored choices are kept, so lifting the ban brings them back.
+ * Only canonical usr_ subjects are looked up; every requested key (including malformed strings such as
+ * __proto__) gets a false default and the response map preserves each key. Only the exact boolean `true` turns a choice on; malformed storage
  * or a missing row leaves it off. A failed check is a 5xx, so the caller must treat both choices as off and
  * show no name.
  */
@@ -74,7 +75,8 @@ async function check(db, input, { now = () => Date.now() } = {}) {
     const rows = canonical.length
         ? await db.prepare(`SELECT u.subject_id, p.site_prefs
             FROM users u LEFT JOIN user_preferences p ON p.user_id = u.id
-            WHERE u.subject_id = ANY(?) AND u.deleted_at IS NULL AND u.merged_into IS NULL`).all(canonical)
+            WHERE u.subject_id = ANY(?) AND u.deleted_at IS NULL AND u.merged_into IS NULL
+              AND COALESCE(u.is_banned, 0) = 0`).all(canonical)
         : [];
     const out = {};
     const put = (subject, value) => {

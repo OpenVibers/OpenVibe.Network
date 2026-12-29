@@ -26,7 +26,10 @@
     let dataWho;
     const NOBODY = Symbol('nobody');
     let filter = 'all';
-    let transfer = { project: null, key: null, fixed: false };
+    let transfer = { project: null, fixed: false };
+    // Move money's key for each account and project, kept until a move under it is known to be made: closing and opening
+    // the dialog again, or another amount, sends the same key, so a retry after an answer that never came moves once.
+    const transferKeys = new Map();
 
     function randomKey() {
         try { if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID(); } catch { /* older browser */ }
@@ -253,8 +256,11 @@
         }
         const empty = $('w-activity-empty');
         const total = rows.length;
+        // Billing's history could not be read: that is not the empty list of someone with no activity.
+        const unread = !!(DATA && DATA.state && DATA.state.activity === 'unavailable');
         empty.hidden = total > 0;
-        if (total === 0) empty.textContent = (oneCurrency() ? 'No activity yet. Add Vibes and it will show here.' : 'No activity yet. Add money or add Vibes and it will show here.');
+        if (total === 0 && unread) empty.textContent = "Your activity couldn't load right now.";
+        else if (total === 0) empty.textContent = (oneCurrency() ? 'No activity yet. Add Vibes and it will show here.' : 'No activity yet. Add money or add Vibes and it will show here.');
         else if (shown === 0) { empty.hidden = false; empty.textContent = filter === 'balance' ? 'No Balance activity yet.' : 'No Vibes activity yet.'; }
         for (const chip of document.querySelectorAll('.w-chip')) chip.setAttribute('aria-pressed', String(chip.dataset.filter === filter));
     }
@@ -275,7 +281,7 @@
 
     function openTransfer(projectId) {
         const dialog = $('w-transfer-dialog');
-        transfer = { project: projectId || '', key: randomKey(), fixed: !!projectId };
+        transfer = { project: projectId || '', fixed: !!projectId };
         const select = $('w-transfer-project');
         select.replaceChildren();
         for (const p of projects()) {
@@ -318,33 +324,72 @@
         const state = $('w-transfer-state');
         go.disabled = true;
         state.textContent = 'Moving…';
+        const who = W.account();
+        const slot = `${who}\n${projectId}`;
+        if (!transferKeys.has(slot)) transferKeys.set(slot, randomKey());
+        const key = transferKeys.get(slot);
+        const made = () => { if (transferKeys.get(slot) === key) transferKeys.delete(slot); };
+        const name = () => (projects().find((p) => p.id === projectId) || {}).name || 'the project';
         try {
-            const who = W.account();
-            await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: transfer.key } });
+            await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: key } });
+            made();
             $('w-transfer-dialog').close();
-            const name = (projects().find((p) => p.id === projectId) || {}).name || 'the project';
+            const to = name();
             await load();
             // The move and its project are the account's that made it: not said on another account's page.
-            if (W.account() === who) banner(`Moved ${M.money(nano)} to ${name}.`);
+            if (W.account() === who) banner(`Moved ${M.money(nano)} to ${to}.`);
         } catch (e) {
+            // A move under this key was made already (its answer was lost), so this one was not: nothing moved twice.
+            if (e.status === 409 && ((e.body && e.body.code) || e.code) === 'billing.idempotency_key_reused') {
+                made();
+                $('w-transfer-dialog').close();
+                const to = name();
+                await load();
+                if (W.account() === who) banner(`Your last move to ${to} went through.`);
+                return;
+            }
+            const known = e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
             state.textContent = e.status === 402 ? "There isn't enough Balance for that."
                 : e.status === 403 ? "You're not an admin of that project."
                     : e.status === 422 ? 'That amount is not valid.'
-                        : 'The money could not be moved. Try again in a moment.';
+                        : known ? 'The money could not be moved. Try again in a moment.'
+                            : "We couldn't confirm that move. Try again: it won't move twice.";
             go.disabled = false;
         }
     }
 
     // ── Add money ────────────────────────────────────────────
-    function openAddMoney() {
+    /** Payments closed at Billing (or Billing not answering): its words in place of the form, the same as Add Vibes. */
+    function addClosed(words) {
+        const dialog = $('w-add-dialog');
+        for (const f of dialog.querySelectorAll('.w-field')) f.hidden = !!words;
+        $('w-add-go').hidden = !!words;
+        dialog.querySelector('.w-sheet-lede').textContent = words ? words.title
+            : "You go to the provider's own secure checkout. Your Balance is credited when the payment confirms.";
+        if (words) $('w-add-state').textContent = words.message;
+        return !!words;
+    }
+
+    // Each open of Add money counts: a payments read answered after a later open (or another account) is dropped.
+    let addOpens = 0;
+    async function openAddMoney() {
         const dialog = $('w-add-dialog');
         const state = $('w-add-state');
+        const who = W.account();
+        const mine = ++addOpens;
+        // The page's rates are as old as its load: payments are read again (and Billing's refusal kept) on each open.
+        const check = await S.payments(DATA && DATA.rates);
+        if (mine !== addOpens || W.account() !== who || !DATA) return;
+        if (addClosed(check.words)) {
+            if (!dialog.open) dialog.showModal();
+            return;
+        }
         state.textContent = balanceOpen() ? '' : "Balance isn't open yet.";
         $('w-add-amount').value = '';
         $('w-add-go').disabled = !balanceOpen();
         // Only the providers that answer with a hosted checkout are offered here; PowerChat is finished in the
         // product that started the tip, not in a wallet dialog.
-        const providers = DATA && DATA.rates && DATA.rates.providers ? DATA.rates.providers : null;
+        const providers = check.rates && check.rates.providers ? check.rates.providers : null;
         const labels = { stripe: 'A card (Stripe)', paypal: 'PayPal', nowpayments: 'Crypto (NOWPayments)' };
         const select = $('w-add-provider');
         select.replaceChildren();
@@ -389,6 +434,11 @@
             state.textContent = 'The checkout did not open. Try again, or add money from OpenVibe.Live.';
             go.disabled = false;
         } catch (e) {
+            if (e.status === 409 && e.body && e.body.code === 'billing.payments_closed') {
+                // Billing's word: kept for this dialog and the Add Vibes sheet until a fresh read says open.
+                addClosed(S.refuse(e.body.details && e.body.details.payments));
+                return;
+            }
             state.textContent = e.status === 422 ? "That amount isn't offered right now. Try another."
                 : e.status === 409 ? 'That payment provider is not open right now.'
                     : e.status === 404 || e.status === 503 ? "Adding money isn't open yet."
@@ -453,7 +503,10 @@
     function openVibes() {
         const rates = DATA && DATA.rates ? DATA.rates : null;
         const personal = DATA && DATA.balance && DATA.balance.personal;
+        const who = W.account();
         S.openVibes({
+            // The sheet reads payments again before it opens: by then this must still be the account it is for.
+            still: () => W.account() === who && dataWho === who,
             rates,
             bitsPerUsd: DATA && DATA.vibes && DATA.vibes.bits_per_usd ? DATA.vibes.bits_per_usd : (rates && rates.bits_per_usd),
             balanceNano: personal ? String(personal.available_nano_usd) : null,
@@ -486,6 +539,9 @@
         renderActions();
         $('w-activity-empty').hidden = true;
         for (const d of document.querySelectorAll('#w-transfer-dialog, #w-add-dialog, dialog.w-vibes-sheet')) if (d.open) d.close();
+        // A sheet still reading payments for the other account does not open either.
+        addOpens += 1;
+        S.close();
         return true;
     }
 
@@ -512,6 +568,15 @@
                         if (!DATA) { DATA = fresh; dataWho = who; render(); renderActions(); note('w-vibes-note', 'Checking your Vibes again…', 'quiet'); }
                         retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]);
                         return;
+                    }
+                    // A history read that failed keeps the list already on screen (this account's own: another's
+                    // went in forOther), never an empty one in its place. An earlier empty answer is not kept: it
+                    // would say "No activity yet" over a history this read could not get (Vibes just added, say).
+                    if (fresh && fresh.state && fresh.state.activity === 'unavailable' && DATA && dataWho === who
+                        && !(DATA.state && DATA.state.activity === 'unavailable') && Array.isArray(DATA.activity) && DATA.activity.length > 0) {
+                        fresh.activity = DATA.activity;
+                        fresh.activity_source = DATA.activity_source;
+                        fresh.state = { ...fresh.state, activity: 'open' };
                     }
                     DATA = fresh;
                     dataWho = who;

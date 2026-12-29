@@ -547,6 +547,15 @@ function credentialState(c, now = Date.now()) {
     return c.expires_at ? 'expiring' : 'active';
 }
 
+/** A credential that still authenticates now: not revoked and not expired. The one rule matchSecret and the grant views share. */
+const credentialLive = (c, now = Date.now()) => !!c && !c.revoked_at && credentialState(c, now) !== 'expired';
+
+/** Whether a confidential app has a credential that authenticates now (else both OAuth flows answer invalid_client). */
+async function hasLiveCredential(db, appId) {
+    const now = Date.now();
+    return (await db.prepare('SELECT * FROM dev_credentials WHERE app_id = ? AND revoked_at IS NULL').all(appId)).some((c) => credentialLive(c, now));
+}
+
 function credentialView(c) {
     return { id: c.id, hint: c.hint, state: credentialState(c), created_at: c.created_at, expires_at: c.expires_at || null, revoked_at: c.revoked_at || null, last_used_at: c.last_used_at || null };
 }
@@ -614,7 +623,7 @@ async function matchSecret(db, appId, secret) {
     const want = Buffer.from(hashSecret(secret), 'hex');
     const now = Date.now();
     for (const c of await db.prepare('SELECT * FROM dev_credentials WHERE app_id = ? AND revoked_at IS NULL').all(appId)) {
-        if (credentialState(c, now) === 'expired') continue;
+        if (!credentialLive(c, now)) continue;
         if (crypto.timingSafeEqual(Buffer.from(c.secret_hash, 'hex'), want)) {
             await db.prepare('UPDATE dev_credentials SET last_used_at = ? WHERE id = ?').run(nowIso(), c.id);
             return c;
@@ -629,15 +638,44 @@ function grantView(g) {
     return { app_id: g.app_id, capability: g.capability, audience: g.audience, status: g.status, requested_by: g.requested_by, requested_at: g.requested_at, decided_by: g.decided_by || null, decided_at: g.decided_at || null };
 }
 
+/**
+ * Grants as members see them, labelled from the installed contracts and the app and project as they are at read time
+ * (nothing is stored, so rows made before the labels existed read the same):
+ *   sensitive   the catalog's mark for the capability (a consequential call), null when the catalog no longer knows it
+ *   in_tokens   whether an app token minted now by /oauth/token carries it
+ *   held_back   for an approved grant that is not in tokens, why (the same rules as /oauth/token): app.revoked,
+ *               app.no_credential (a confidential app with no live secret), project.archived, project.environment_not_enabled, audience.sandbox_off, grant.not_grantable,
+ *               grant.unknown_capability, grant.audience_changed or grant.beyond_allowance; otherwise null
+ * Approved is a decision; in_tokens is what the app can do with it now. A failed read is an error, never "in tokens".
+ */
+async function grantViews(db, appId, rows, settings) {
+    const app = await db.prepare('SELECT * FROM dev_apps WHERE id = ?').get(appId);
+    const project = app ? await db.prepare('SELECT * FROM dev_projects WHERE id = ?').get(app.project_id) : null;
+    const s = settings || policy.settings();
+    // A confidential app authenticates with a secret in both OAuth flows: with none that is live, nothing is minted.
+    const whole = policy.appHeldBack(app, project)
+        || (app.client_type !== 'public' && !(await hasLiveCredential(db, app.id)) ? 'app.no_credential' : null);
+    return rows.filter(Boolean).map((g) => {
+        const held = g.status !== 'approved' ? null
+            : (whole || (policy.sandboxAudienceOff(app, g.audience, s) ? 'audience.sandbox_off' : null)
+                || policy.capabilityHeldBack(g.capability, g.audience, project, app, s));
+        return { ...grantView(g), sensitive: policy.sensitivity(g.capability), in_tokens: g.status === 'approved' && !held, held_back: held };
+    });
+}
+
+async function grantViewOf(db, appId, capability, settings) {
+    return (await grantViews(db, appId, [await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(appId, capability)], settings))[0];
+}
+
 async function grantEvent(db, actor, projectId, appId, capability, audience, from, to, ctx, reason) {
-    await audit(db, { projectId, actor: actor.label, action: `grant.${to}`, target: `app:${appId}`, detail: { capability, audience, from, reason: reason || undefined }, ctx,
+    await audit(db, { projectId, actor: actor.label, action: `grant.${to}`, target: `app:${appId}`, detail: { capability, audience, from, reason: reason || undefined, sensitive: policy.sensitivity(capability) || undefined }, ctx,
         event: { type: 'network.grant.changed', subject: { type: 'app', id: appId }, payload: { project_id: projectId, capability, audience, from, to } } });
 }
 
-async function listGrants(db, actor, projectId, appId) {
+async function listGrants(db, actor, projectId, appId, { settings } = {}) {
     const { project } = await access(db, actor, projectId, { allowArchived: true });
     const app = await loadApp(db, project.id, appId);
-    return (await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? ORDER BY capability').all(app.id)).map(grantView);
+    return await grantViews(db, app.id, await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? ORDER BY capability').all(app.id), settings);
 }
 
 /** Inside the project's allowance, or (sandbox apps) the sandbox allowance. */
@@ -657,7 +695,7 @@ async function requestGrant(db, actor, projectId, appId, { capability }, { ctx, 
     if (!g.grantable) fail(g.code === 'grant.unknown_capability' ? 422 : 403, g.code, g.reason);
     const audience = policy.audienceOf(capability);
     const existing = await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(app.id, capability);
-    if (existing && ['approved', 'requested'].includes(existing.status)) return grantView(existing);
+    if (existing && ['approved', 'requested'].includes(existing.status)) return await grantViewOf(db, app.id, capability, settings);
     const approveNow = RANK[role] >= RANK.admin && withinAllowance(project, app, capability, settings);
     const status = approveNow ? 'approved' : 'requested';
     const t = nowIso();
@@ -668,16 +706,21 @@ async function requestGrant(db, actor, projectId, appId, { capability }, { ctx, 
                         requested_at = excluded.requested_at, decided_by = excluded.decided_by, decided_at = excluded.decided_at`)
             .run(app.id, capability, audience, status, actor.label, t, approveNow ? actor.label : null, approveNow ? t : null);
         if (approveNow) await grantEvent(db, actor, project.id, app.id, capability, audience, existing ? existing.status : 'none', 'approved', ctx);
-        else await audit(db, { projectId: project.id, actor: actor.label, action: 'grant.requested', target: `app:${app.id}`, detail: { capability, audience }, ctx });
+        else await audit(db, { projectId: project.id, actor: actor.label, action: 'grant.requested', target: `app:${app.id}`, detail: { capability, audience, sensitive: policy.sensitivity(capability) || undefined }, ctx });
     });
-    return grantView(await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(app.id, capability));
+    return await grantViewOf(db, app.id, capability, settings);
 }
 
-async function decideGrant(db, actor, projectId, appId, capability, decision, { ctx, settings }) {
+/**
+ * `pendingOnly`: decide only a request still waiting (the review queue's forms), so a stale or second form never
+ * turns a denied or revoked grant back into an approval. Checked after the role, so a stranger learns nothing.
+ */
+async function decideGrant(db, actor, projectId, appId, capability, decision, { ctx, settings, pendingOnly = false }) {
     const { project } = await access(db, actor, projectId, { need: 'admin', staffOk: decision === 'revoked', allowArchived: decision === 'revoked' });
     const app = await loadApp(db, project.id, appId);
     const g = await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(app.id, String(capability));
     if (!g) fail(404, 'grant.not_found', 'no such grant');
+    if (pendingOnly && g.status !== 'requested') fail(409, 'grant.not_pending', `grant is ${g.status}`);
     if (decision === 'approved') {
         if (app.revoked_at) fail(409, 'app.revoked', 'app is revoked');
         const ok = policy.grantability(g.capability);
@@ -685,7 +728,7 @@ async function decideGrant(db, actor, projectId, appId, capability, decision, { 
         if (!withinAllowance(project, app, g.capability, settings)) {
             fail(403, 'grant.beyond_allowance', `${g.capability} is not in this project's ${app.environment === 'sandbox' ? 'allowance or the sandbox allowance' : 'allowance (staff set it for production apps)'}`);
         }
-        if (g.status === 'approved') return grantView(g);
+        if (g.status === 'approved') return await grantViewOf(db, app.id, g.capability, settings);
     } else if (decision === 'denied') {
         if (g.status !== 'requested') fail(409, 'grant.not_pending', `grant is ${g.status}`);
     } else if (decision === 'revoked') {
@@ -694,12 +737,15 @@ async function decideGrant(db, actor, projectId, appId, capability, decision, { 
     await db.tx(async () => {
         // A revoke takes the project's lock first, as a delegated grant's PUT does, so neither misses the other.
         if (decision === 'revoked') await lockProject(db, project.id);
-        await db.prepare('UPDATE dev_grants SET status = ?, decided_by = ?, decided_at = ? WHERE app_id = ? AND capability = ?').run(decision, actor.label, nowIso(), app.id, g.capability);
+        // Only from the status read above: of two decisions sent at once, the second finds it changed and is refused.
+        const changed = await db.prepare('UPDATE dev_grants SET status = ?, decided_by = ?, decided_at = ? WHERE app_id = ? AND capability = ? AND status = ?')
+            .run(decision, actor.label, nowIso(), app.id, g.capability, g.status);
+        if (!changed.changes) fail(409, 'grant.changed', 'the grant was decided meanwhile; reload and try again');
         await grantEvent(db, actor, project.id, app.id, g.capability, g.audience, g.status, decision, ctx);
         // The app's agents lose the delegated grants it no longer covers (WS-Z2).
         if (decision === 'revoked') await require('./agents').revokeBeyondHost(db, 'host_app_id = ?', [app.id], { actor: actor.label, ctx, settings });
     });
-    return grantView(await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(app.id, g.capability));
+    return await grantViewOf(db, app.id, g.capability, settings);
 }
 
 // ── Quotas ─────────────────────────────────────────────────────

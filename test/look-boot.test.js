@@ -31,6 +31,8 @@ const PAGES = [
             const html = await r.text();
             assert.ok(!html.includes(MARK), `${path}: the marker never reaches the page`);
             assert.strictEqual(html.split(BOOT).length, 2, `${path}: look-boot once`);
+            assert.strictEqual(html.split('/js/icon-sizes.js').length, path === '/' ? 1 : 2,
+                path === '/' ? 'home uses its own first icon stylesheet, no extra first-load request' : `${path}: intrinsic icon helper loaded once`);
             const at = html.indexOf(BOOT);
             // A linked sheet or an inline <style>: /verify-email has only its own (its one link was Font Awesome's, L54 K4).
             const firstSheet = html.search(/<link[^>]+rel="stylesheet"|<style\b/);

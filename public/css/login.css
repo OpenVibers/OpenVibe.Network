@@ -86,7 +86,9 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
     flex:1;padding:8px;border:none;border-radius:8px;font-size:13px;font-weight:600;
     background:transparent;color:var(--text-muted);cursor:pointer;transition:all var(--ov-dur-2, .2s);
 }
-.tab-bar button.active{background:var(--accent-dark);color:#fff;box-shadow:0 4px 14px -6px color-mix(in srgb,var(--accent) 80%,transparent)}
+/* The chosen tab is a filled control: openvibe-shared's pair for one (--accent-strong under --on-accent-strong, 4.5:1 or
+   better in every theme). White on --accent-dark read 3.33:1 in Frost (12-29, Host's axe check), 2.2 in Forest. */
+.tab-bar button.active{background:var(--accent-strong,var(--accent-dark));color:var(--on-accent-strong,#fff);box-shadow:0 4px 14px -6px color-mix(in srgb,var(--accent) 80%,transparent)}
 .tab-bar button:hover:not(.active){color:var(--text)}
 
 /* Forms */
@@ -127,6 +129,7 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .submit-btn:hover{transform:translateY(-1px);filter:brightness(1.06);box-shadow:0 12px 28px -12px color-mix(in srgb,var(--accent) 90%,transparent)}
 .submit-btn:active{transform:translateY(0)}
 .submit-btn.loading{pointer-events:none;opacity:.7}
+#panel-keep #start-new-account-btn{margin-top:10px}
 .submit-btn .ripple{
     position:absolute;border-radius:50%;background:rgba(255,255,255,0.3);
     transform:scale(0);animation:btn-ripple var(--ov-dur-4, .6s) var(--ov-ease-out, ease-out);
@@ -136,7 +139,9 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 /* Messages */
 .message{padding:10px 14px;border-radius:8px;font-size:12px;font-weight:500;margin-bottom:16px;display:none;animation:msg-in var(--ov-dur-3, .3s) var(--ov-ease-out, ease)}
 .message.visible{display:block}
-.message.error{background:rgba(231,76,60,0.1);border:1px solid rgba(231,76,60,0.3);color:#e74c3c}
+/* The theme's danger text mixed into its body text, on a 10% danger wash of the card: at least 4.8:1 in every built-in
+   theme (a fixed #e74c3c read 3.18:1 on Paper and 4.08:1 on Vibe, below AA). */
+.message.error{background:color-mix(in srgb,var(--danger,#ef4444) 10%,var(--bg-card));border:1px solid color-mix(in srgb,var(--danger,#ef4444) 30%,var(--bg-card));color:color-mix(in srgb,var(--danger-text,var(--danger,#ef4444)) 70%,var(--text-primary))}
 .message.success{background:rgba(46,204,113,0.1);border:1px solid rgba(46,204,113,0.3);color:#2ecc71}
 @keyframes msg-in{from{transform:translateY(-4px);opacity:0}to{transform:translateY(0);opacity:1}}
 

@@ -223,7 +223,8 @@ try {
 
     // The email queue, the same: an address changed and a notice dismissed while it mailed someone else.
     await notifications.setPreference(3, 'social', { email: true });
-    await notify(1, 'social', 'normal', 'Aiko queue');
+    // Aiko's is critical so the queue (critical first, then by time and id) surely mails it before Mika's.
+    await notify(1, 'social', 'critical', 'Aiko queue');
     await notify(3, 'social', 'normal', 'Mika queue');
     await notify(3, 'social', 'normal', 'Mika queue dismissed');
     took(pushes);

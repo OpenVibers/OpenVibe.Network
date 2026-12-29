@@ -44,10 +44,15 @@ function makeContext() {
     const ctx = {
         console, Promise, JSON, Map, Number, setTimeout,
         isAnonSession: () => false,
+        // The page's account (the header's) is the active one: these saves go with its token.
+        myPageAccount: { active: '1', token: 'tokA', userId: '1' },
+        localStorage: { getItem: (k) => (k === 'openvibe_active_account' ? '1' : null) },
+        getAuthToken: () => 'tokA',
         toast: (msg, kind) => toasts.push({ msg, kind }),
         document: { getElementById: (id) => (id === 'notif-prefs' ? grid : null) },
         apiFetch: (url, opts) => new Promise((resolve, reject) => {
-            if (!opts) {
+            if (opts && opts.method && opts.token !== 'tokA') { reject(new Error('saved with another account\'s token')); return; }
+            if (!opts || !opts.method) {
                 if (ctx.holdGets) { gets.push({ url, resolve, reject }); return; }
                 if (ctx.prefsAnswer instanceof Error) reject(ctx.prefsAnswer);
                 else resolve(JSON.parse(JSON.stringify(ctx.prefsAnswer)));
@@ -266,8 +271,8 @@ function buttonFromHtml(tag) {
     {
         const t = makeContext();
         t.ctx.prefsAnswer = { preferences: [
-            { category: 'chat', enabled: 1, sound: 1, toasts: 1, email: null, push: null, digest: 'daily' },
-            { category: 'social', enabled: 1, sound: 1, toasts: 1, email: '0', push: null, digest: 'daily' },
+            { category: 'chat', enabled: 1, sound: 1, toasts: 1, email: null, push: null, digest: 'daily', digest_tz: 'Europe/Berlin' },
+            { category: 'social', enabled: 1, sound: 1, toasts: 1, email: '0', push: null, digest: 'daily', digest_tz: 'Europe/Berlin' },
             { category: 'game', enabled: 1, sound: 1, toasts: 1, email: null, push: null, digest: 'off' },
         ] };
         await t.ctx.loadNotifPrefs();
@@ -287,7 +292,8 @@ function buttonFromHtml(tag) {
         t.ctx.prefsAnswer.preferences[2].digest = 'weekly';
         const pick = t.ctx.setDigest({ dataset: { cat: 'game', was: 'off' }, value: 'weekly' });
         await flush();
-        assert.deepStrictEqual(t.calls[1].body, { category: 'game', digest: 'weekly' });
+        // (A weekly choice also carries the device's zone, for its 08:00.)
+        assert.deepStrictEqual({ category: t.calls[1].body.category, digest: t.calls[1].body.digest }, { category: 'game', digest: 'weekly' });
         t.calls[1].resolve({ ok: true });
         await pick;
         assert.deepStrictEqual(t.live('game', 'email').shows(), { on: true, off: false, checked: 'true' }, 'after picking Weekly, Game\'s Email shows on');

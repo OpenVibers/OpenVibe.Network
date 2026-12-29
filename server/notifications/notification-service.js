@@ -13,9 +13,12 @@ const contracts = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
 const { inQuiet, parseTime, validTimeZone, rowToConfig, configToView } = require('./quiet-hours');
 const { DIGEST_PERIODS } = require('./digest');
+const emailLimits = require('./email-limits');
 
 // Staff and platform notices: never hidden by a block.
 const BLOCK_EXEMPT_CATEGORIES = new Set(['moderation', 'system', 'admin']);
+// One page of the email queue's pending read (getPendingEmails).
+const EMAIL_PAGE = 200;
 
 /** A validation failure the routes answer 400 to. */
 /** The default expiry instant for a type that carries expiryDays: that many days from
@@ -50,7 +53,7 @@ function badRequest(message) {
 // A category's channel switches and what a first write stores for the ones the request does not name.
 // email and push take null too: no explicit choice (email follows shouldEmail()'s defaults, push is on).
 const PREF_CHANNELS = [['enabled', false], ['sound', false], ['toasts', false], ['email', true], ['push', true]];
-const PREF_DEFAULTS = { enabled: 1, sound: 1, toasts: 1, email: null, digest: null, push: null };
+const PREF_DEFAULTS = { enabled: 1, sound: 1, toasts: 1, email: null, digest: null, push: null, digest_tz: null };
 
 /**
  * One channel switch from a request: true/false (also 1/0 and their strings) or, where allowed, null. Anything
@@ -171,7 +174,10 @@ class NotificationService {
                 end_min = excluded.end_min, tz = excluded.tz, updated_at = ov_now()
         `);
 
-        this._getPendingEmails = db.prepare(`
+        // The pending read, one page at a time, critical first. The queue pages on past rows it may not send yet (quiet
+        // hours, a daily cap): a full page of one person's held rows must not keep everyone else's email waiting. The
+        // order has a tie-break on id so the next page starts exactly after the last row of this one.
+        const pendingEmails = (after) => `
             SELECT n.*, u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at FROM notifications n
             JOIN users u ON u.id = n.user_id
             WHERE n.is_emailed = 0 AND n.is_dismissed = 0
@@ -181,9 +187,14 @@ class NotificationService {
             AND (n.priority = 'critical' OR NOT EXISTS (
                 SELECT 1 FROM notification_preferences p
                 WHERE p.user_id = n.user_id AND p.category = n.category AND p.digest IN ('hourly', 'daily', 'weekly')))
-            ORDER BY n.created_at ASC
-            LIMIT 200
-        `);
+            ${after}
+            -- Critical first: a full page of normal rows held for quiet hours must not keep a critical email waiting.
+            ORDER BY CASE WHEN n.priority = 'critical' THEN 0 ELSE 1 END, n.created_at ASC, n.id ASC
+            LIMIT ${EMAIL_PAGE}
+        `;
+        this._getPendingEmails = db.prepare(pendingEmails(''));
+        this._getPendingEmailsAfter = db.prepare(pendingEmails(
+            "AND (CASE WHEN n.priority = 'critical' THEN 0 ELSE 1 END, n.created_at, n.id) > (?, ?, ?)"));
         this._pendingEmailNow = db.prepare(`
             SELECT n.is_emailed, n.is_dismissed, u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at
               FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.id = ?
@@ -285,20 +296,32 @@ class NotificationService {
         // push channel and quiet hours decide (pushHeld), read now and again by sendPush right before it sends:
         // `pref` above was read before the insert, and a "push off" saved since then must hold this push.
         if (!data.silent) {
-            const held = () => this.pushHeld(data.user_id, category, priority);
-            if (!(await held())) try {
-                const pushService = require('../push/push-service');
-                pushService.sendPush(data.user_id, {
-                    title,
-                    message: data.message,
-                    icon,
-                    url: data.url,
-                    type: data.type,
-                }, { held }).catch(() => {});
-            } catch (_) { /* push module not available */ }
+            await this._pushOnceCommitted(data.user_id, category, priority, { title, message: data.message, icon, url: data.url, type: data.type });
         }
 
         return { id, user_id: data.user_id, type: data.type, category, priority, title, message: data.message, icon, service: data.service, url: data.url, rich_content: data.rich_content, is_read: 0, created_at: createdAt };
+    }
+
+    /**
+     * The browser push for a notification just written, sent only once its row is committed. Called inside a
+     * caller's open transaction (createBulk, an Events delivery), it waits for that commit: a rollback or a
+     * restart before it sends nothing, so a redelivered event pushes nobody twice and nobody is pushed for a
+     * notice that never reaches the bell. Outside one, the row is committed already and it goes now. The
+     * held() check runs at that moment, and again inside sendPush.
+     */
+    async _pushOnceCommitted(userId, category, priority, payload) {
+        const held = () => this.pushHeld(userId, category, priority);
+        const send = async () => {
+            if (await held()) return;
+            try {
+                require('../push/push-service').sendPush(userId, payload, { held }).catch(() => {});
+            } catch (_) { /* push module not available */ }
+        };
+        if (typeof this.db.inTransaction === 'function' && this.db.inTransaction()) {
+            this.db.afterCommit(() => send().catch(() => {}));
+            return;
+        }
+        await send();
     }
 
     /**
@@ -439,10 +462,7 @@ class NotificationService {
             // updates move the badge, they never re-push (M28).
             // The channel is read at dispatch, not from `pref` above (read before the insert).
             if (!resolved && !data.silent) {
-                const held = () => this.pushHeld(userId, category, priority);
-                if (!(await held())) try {
-                    require('../push/push-service').sendPush(userId, { title, message: data.message, icon, url: data.url, type }, { held }).catch(() => {});
-                } catch (_) { /* push module not available */ }
+                await this._pushOnceCommitted(userId, category, priority, { title, message: data.message, icon, url: data.url, type });
             }
             return { notification: this._decorate(inserted), created: true };
         }
@@ -668,17 +688,58 @@ class NotificationService {
             if (updates[col] !== undefined) set[col] = channelValue(col, updates[col], nullable);
         }
         if (updates.digest !== undefined) {
-            if (updates.digest === null || updates.digest === 'off') set.digest = null;
+            if (updates.digest === null || updates.digest === 'off') { set.digest = null; set.digest_tz = null; }
             else if (DIGEST_PERIODS.has(updates.digest)) set.digest = updates.digest;
             else throw badRequest("digest must be 'off', 'hourly', 'daily' or 'weekly'");
+            // The zone a daily or weekly digest reads 08:00 in unless quiet hours are on: sent with the choice (the
+            // page sends the device's zone). An "off" forgets it; a choice without one keeps the zone saved.
+            if (set.digest && updates.tz !== undefined) {
+                if (updates.tz !== null && !validTimeZone(updates.tz)) throw badRequest("tz must be an IANA time zone");
+                set.digest_tz = updates.tz;
+            }
         }
         const cols = Object.keys(set);   // names from PREF_CHANNELS/digest only, never from the request
         const row = { ...PREF_DEFAULTS, ...set };
-        await this.db.prepare(`
-            INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest, push)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_id, category) DO ${cols.length ? `UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}` : 'NOTHING'}
-        `).run(userId, category, row.enabled, row.sound, row.toasts, row.email, row.digest, row.push);
+        // A digest chosen without a zone (a /my tab loaded before 0152, a device whose Intl gives none) keeps the
+        // row's own zone, else takes the person's: the one their other digests already read 08:00 in. Without this a
+        // new category's digest came at 08:00 UTC (midnight in Los Angeles) beside one that comes at 08:00 there.
+        const inherit = !!set.digest && set.digest_tz === undefined;
+        const assigns = cols.map((c) => `${c} = excluded.${c}`);
+        if (inherit) assigns.push('digest_tz = COALESCE(notification_preferences.digest_tz, excluded.digest_tz)');
+        const upsert = () => this.db.prepare(`
+            INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest, push, digest_tz)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${inherit
+                ? `(SELECT z.digest_tz FROM notification_preferences z
+                     WHERE z.user_id = ? AND z.digest IS NOT NULL AND z.digest_tz IS NOT NULL ORDER BY z.category LIMIT 1)`
+                : '?'})
+            ON CONFLICT(user_id, category) DO ${assigns.length ? `UPDATE SET ${assigns.join(', ')}` : 'NOTHING'}
+        `).run(userId, category, row.enabled, row.sound, row.toasts, row.email, row.digest, row.push, inherit ? userId : row.digest_tz);
+        if (typeof set.digest_tz !== 'string') { await upsert(); return; }
+        // The zone is the person's, not the category's: the latest one sent becomes the zone of every category they
+        // digest, so the digest's hour does not depend on which category holds the oldest notice. Only that column.
+        await this.db.tx(async () => {
+            await upsert();
+            await this.db.prepare('UPDATE notification_preferences SET digest_tz = ? WHERE user_id = ? AND category <> ? AND digest IS NOT NULL')
+                .run(set.digest_tz, userId, category);
+        });
+    }
+
+    /**
+     * Give a zone to the daily and weekly digests chosen before 0152 (or on a device that sent none), so their 08:00
+     * stops being UTC. Fill only: one statement that writes a row only while it is still daily or weekly and still
+     * has no zone, so a late or repeated call, a digest turned off meanwhile, or a zone chosen meanwhile is left as it
+     * is. A row takes the person's own zone when another digest already has one (one person, one zone), else `tz`.
+     * Returns how many rows it filled.
+     */
+    async fillDigestZone(userId, tz) {
+        if (typeof tz !== 'string' || !validTimeZone(tz)) throw badRequest('tz must be an IANA time zone');
+        const result = await this.db.prepare(`
+            UPDATE notification_preferences SET digest_tz = COALESCE(
+                (SELECT z.digest_tz FROM notification_preferences z
+                  WHERE z.user_id = ? AND z.digest IS NOT NULL AND z.digest_tz IS NOT NULL ORDER BY z.category LIMIT 1), ?)
+             WHERE user_id = ? AND digest IN ('daily', 'weekly') AND digest_tz IS NULL
+        `).run(userId, tz, userId);
+        return result.changes || 0;
     }
 
     async resetPreference(userId, category) {
@@ -718,8 +779,10 @@ class NotificationService {
     // ─── Email Queue ──────────────────────────────────────────
 
     /**\n     * Get notifications that should be emailed.\n     * Now checks ALL un-emailed notifications (not just critical),\n     * because shouldEmail() will filter by user preference.\n     */
-    async getPendingEmails() {
-        return await this._getPendingEmails.all();
+    async getPendingEmails(after = null) {
+        if (!after) return await this._getPendingEmails.all();
+        // The page after `after` (the last row of the previous page), in the same order.
+        return await this._getPendingEmailsAfter.all(after.priority === 'critical' ? 0 : 1, after.created_at, after.id);
     }
 
     /**
@@ -770,12 +833,13 @@ class NotificationService {
      * The daily caps, shared by the queue and the digest: 'user-cap', 'global-cap' or null.
      *  - user cap: site_settings email_user_daily_cap (default 30)
      *  - global cap: site_settings email_daily_cap (default 2000)
+     * Read through ./email-limits.js, the same reading Setup shows.
      */
     async emailCaps(userId) {
         try {
-            const userCap = parseInt(await this.db.getSetting?.('email_user_daily_cap'), 10) || 30;
+            const userCap = await emailLimits.appliedLimit(this.db, 'email_user_daily_cap');
             if (((await this._emailsSentToUserToday.get(userId))?.c || 0) >= userCap) return 'user-cap';
-            const globalCap = parseInt(await this.db.getSetting?.('email_daily_cap'), 10) || 2000;
+            const globalCap = await emailLimits.appliedLimit(this.db, 'email_daily_cap');
             if (((await this._emailsSentToday.get())?.c || 0) >= globalCap) return 'global-cap';
         } catch { /* guards are best-effort */ }
         return null;
@@ -822,4 +886,4 @@ class NotificationService {
     }
 }
 
-module.exports = { NotificationService, NOTIFICATION_EVENT };
+module.exports = { NotificationService, NOTIFICATION_EVENT, EMAIL_PAGE };
