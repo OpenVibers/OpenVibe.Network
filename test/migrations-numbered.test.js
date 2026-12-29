@@ -24,4 +24,8 @@ assert.deepStrictEqual(historyAi.filter((f) => !files.includes(f)), [], 'the his
 assert.deepStrictEqual(files.filter((f) => /_history_(ai_analysis|sensitive|ai_pending)\.sql$/.test(f) && !historyAi.includes(f)), [], 'and nowhere else');
 assert.ok(files.includes('0174_mesh_domains_recheck.sql'), 'main\'s 0174 is below them');
 assert.ok(files.includes('0177_erased_account_emails.sql'), 'main\'s 0177 is below them');
+// Network#1572's egress migration first took 0132, which main's 0132_today_event_states.sql also holds; it moves past
+// main's 0180 and the 0181-0184 that open #1555 holds, so neither the duplicate nor the older-than-applied refusal fires.
+assert.ok(files.includes('0185_link_egress_assign_gen.sql'), 'the egress assignment migration sits after main\'s 0180');
+assert.deepStrictEqual(files.filter((f) => /_link_egress_assign_gen\.sql$/.test(f) && f !== '0185_link_egress_assign_gen.sql'), [], 'and nowhere else');
 console.log(`migrations: ${files.length} files, each number used once`);
