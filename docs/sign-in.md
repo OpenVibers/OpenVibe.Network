@@ -181,8 +181,9 @@ Connected or Not working after the press. A provider's check tries its client id
 digest covers every field of that provider, as Test's does (`testedDigest`): saving a new secret makes the old answer
 stale on the client id row too. An unknown answer is kept as Test keeps it, `unverified` with `unknown: true`, so it
 neither fails nor passes the rows. It is kept once per check, and not at all when the sign-in settings changed while it
-checked, the stored keys could not be read or the row could not be saved, nor for an app whose row a Test answered for
-after that app's check began (the Test's answer is newer and stays; the page says so). Each Test is recorded like
+checked, the stored keys could not be read or a row could not be saved (an app's rows are saved in one transaction, all
+or none), nor for an app whose row got a Test begun after that app's check began (the Test's answer is newer and stays;
+the page says so). A Test begun before the check that only finishes while it runs is the older answer and does not stop it. Each Test is recorded like
 Setup's, so a confirmed "off" hides that provider's button and a pass brings it back; no switch, key or alert changes.
 The press is audited as `setup_signin_check`, with the failing and the unknown apps apart. A second press while a check runs shares
 its answer only while the sign-in settings are unchanged: after a key is saved or an app switched, it checks again. A

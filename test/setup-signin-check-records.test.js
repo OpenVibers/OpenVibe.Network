@@ -2,7 +2,8 @@
 // Setup's "Check all now" keeps each app's answer as that app's last test (plan new 31): after the press, Google's key
 // rows go from Not tested to Not working (a disabled app) or Connected (fixed), exactly as if Test had been pressed on them. Once per
 // check, however many presses share it; tied to the value it tried; nothing kept when the settings moved while it
-// checked, when the stored keys could not be read, when a row could not be saved, or when the check itself broke.
+// checked, when the stored keys could not be read, when a row could not be saved (an app's rows: all or none), or when
+// the check itself broke.
 // Recorded provider answers only: no network.
 //   node --import ./test/helpers/pg-preload.mjs test/setup-signin-check-records.test.js
 const assert = require('node:assert/strict');
@@ -38,13 +39,14 @@ const { createSetupRoutes } = require('../server/admin/setup');
     // should be. `tokenGate` holds Google's token answer back.
     const calls = [];
     let tokenGate = null;
+    let googleOff = false;   // the app was switched off in Google's console (no key changed here)
     const fakeFetch = async (url, init = {}) => {
         const href = String(url);
         calls.push(href);
         if (href === 'https://accounts.google.com/.well-known/openid-configuration') return new Response(JSON.stringify({ issuer: 'https://accounts.google.com', token_endpoint: 'https://oauth2.googleapis.com/token' }), { status: 200 });
         if (href === 'https://oauth2.googleapis.com/token') {
             if (tokenGate) await tokenGate.wait;
-            if (new URLSearchParams(String(init.body || '')).get('client_secret') === 'google-secret-fixed') {
+            if (!googleOff && new URLSearchParams(String(init.body || '')).get('client_secret') === 'google-secret-fixed') {
                 return new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Malformed auth code.' }), { status: 400 });
             }
             return new Response(JSON.stringify({ error: 'disabled_client', error_description: 'The OAuth client was disabled.' }), { status: 401 });
@@ -194,6 +196,24 @@ const { createSetupRoutes } = require('../server/admin/setup');
     assert.equal(pressRow.failing.includes('google'), false, 'an unknown answer is not audited as failing');
     assert.deepEqual((await googleRows()).map((r) => r.slice(0, 3)), [['google.client_id', 'connected', true], ['google.client_secret', 'connected', true]],
         'an unknown answer does not turn a passed row Not working');
+
+    // ── Only the second of Google's two rows cannot be saved: neither is (one transaction), so the rows never say
+    //    Connected and Not working for the same check, and the press says nothing was kept ──
+    n = await testRows();
+    googleOff = true;
+    let inserts = 0;
+    db.prepare = function (sql) {
+        const st = realPrepare.call(this, sql);
+        if (!/INSERT INTO audit_log/.test(sql)) return st;
+        return { ...st, run: async (...args) => { if (args[1] === 'ai_config_test' && ++inserts === 2) throw new Error('disk full'); return st.run.apply(st, args); } };
+    };
+    try { body = await press(); } finally { db.prepare = realPrepare; googleOff = false; }
+    assert.equal(inserts, 2, 'the first row was written before the second failed');
+    assert.deepEqual([body.apps.find((a) => a.id === 'google').ok, body.apps.find((a) => a.id === 'google').recorded], [false, false]);
+    assert.equal(body.not_recorded, 'a row could not be saved');
+    assert.equal(await testRows(), n, 'the first row is rolled back with the second');
+    assert.deepEqual((await googleRows()).map((r) => r.slice(0, 3)), [['google.client_id', 'connected', true], ['google.client_secret', 'connected', true]],
+        'both rows keep the same last test');
     srv.close();
 
     // ── The page: rows are read again after a press that kept something, and it says when nothing was kept ──

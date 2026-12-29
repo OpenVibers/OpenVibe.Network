@@ -5,6 +5,9 @@
 //      longer counts on either row (from Check all now, and from Test on a row).
 //   2. A Test pressed on Google's row while Check all now still waits on a later app answers first and is kept: the
 //      check's older answer about Google does not overwrite it when the check ends.
+//   4. A Test pressed on Google's row before Check all now began Google's check, that only finishes while the check
+//      runs (as `unknown`: the check's newer answer took its place in line), is the older answer: the check's pass is
+//      still kept, and the row does not stay on the old failure.
 // Recorded provider answers only: no network.
 //   node --import ./test/helpers/pg-preload.mjs test/setup-signin-check-late.test.js
 const assert = require('node:assert/strict');
@@ -38,11 +41,15 @@ const { createAiConfigProxy } = require('../server/admin/ai-config-proxy');
     let googleFixed = false;
     let steamGate = null;
     let steamAsked = 0;
+    let googleGate = null;   // holds back the next answer from Google's token service only, as it was when asked
+    let googleAsked = null;   // when that held request came in
     const fakeFetch = async (url, init = {}) => {
         const href = String(url);
         if (href === 'https://accounts.google.com/.well-known/openid-configuration') return new Response(JSON.stringify({ issuer: 'https://accounts.google.com', token_endpoint: 'https://oauth2.googleapis.com/token' }), { status: 200 });
         if (href === 'https://oauth2.googleapis.com/token') {
-            if (googleFixed || new URLSearchParams(String(init.body || '')).get('client_secret') === 'google-secret-fixed') {
+            const fixed = googleFixed || new URLSearchParams(String(init.body || '')).get('client_secret') === 'google-secret-fixed';
+            if (googleGate) { const g = googleGate; googleGate = null; googleAsked = Date.now(); await g.wait; }
+            if (fixed) {
                 return new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Malformed auth code.' }), { status: 400 });
             }
             return new Response(JSON.stringify({ error: 'disabled_client', error_description: 'The OAuth client was disabled.' }), { status: 401 });
@@ -150,6 +157,35 @@ const { createAiConfigProxy } = require('../server/admin/ai-config-proxy');
         tested_at: new Date(Date.now() + 1000).toISOString(),
     }));
     assert.deepEqual((await googleRows()).find((r) => r[0] === 'google.client_id'), ['google.client_id', 'connected', true], 'an own-key digest decides nothing on a sign-in row');
+
+    // ── 4. An earlier Test finishes late: the owner presses Test on Google's row while the app is still disabled, and its
+    //    answer is held back. The owner fixes the app in Google's console and presses Check all now, which passes for
+    //    Google and waits on Steam. The earlier Test then answers (disabled, behind the check's newer answer: unknown) and
+    //    is kept first; the check ends after. The check began Google later, so its pass is the rows' last test ──
+    googleFixed = false;
+    body = await press();
+    assert.deepEqual(await googleRows(), [['google.client_id', 'not_working', false], ['google.client_secret', 'not_working', false]]);
+    googleAsked = null;
+    googleGate = hold();
+    const gate = googleGate;
+    const earlier = testRow('google.client_id');
+    await until(() => googleAsked !== null, 'the earlier Test asks Google');
+    // The Test began no later than its request reached Google; the check begins after that, on a later millisecond.
+    await until(() => Date.now() > googleAsked, 'a later millisecond');
+    googleFixed = true;
+    steamAsked = 0;
+    steamGate = hold();
+    const checking = press();
+    await until(() => steamAsked === 1, 'the check reaches Steam, after Google passed');
+    gate.open();
+    const old = await earlier;
+    assert.deepEqual([old.passed, old.unknown, old.outcome], [false, true, 'unverified'], 'the earlier Test finished behind the check\'s newer answer');
+    steamGate.open(); steamGate = null;
+    const fresh = await checking;
+    assert.deepEqual([fresh.apps.find((a) => a.id === 'google').ok, fresh.apps.find((a) => a.id === 'google').recorded], [true, true],
+        'a Test begun before the check is older: the check\'s pass is kept');
+    assert.equal(fresh.not_recorded, undefined);
+    assert.deepEqual(await googleRows(), [['google.client_id', 'connected', true], ['google.client_secret', 'connected', true]], 'not the old failure');
 
     srv.close();
     console.log('setup sign-in check: the newest answer is the row\'s, and it is about the id and secret together: passed');

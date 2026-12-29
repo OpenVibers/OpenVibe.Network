@@ -1042,13 +1042,22 @@ function createSetupRoutes(opts = {}) {
         return tried;
     }
 
-    /** Whether a test of one of these sign-in keys was kept after `mark` (Test pressed on a row while the check ran). */
-    async function testedSince(db, mark, keys) {
+    /**
+     * Whether a Test of one of these sign-in keys that began at or after `start` (when this app's check began) was kept
+     * after `mark`: that Test is newer than the check's answer. A Test that began earlier and only finished while the
+     * check ran (often `unknown`: the check's newer answer took its place in line, internal.js testProvider) is older,
+     * so it does not stop the check's answer from being kept; latestTests orders the two by started_at the same way.
+     * A row whose start cannot be read, or a check start that cannot be read, counts as newer (nothing is overwritten).
+     */
+    async function testedSince(db, mark, keys, start) {
+        const from = Date.parse(start || '');
         const rows = await db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test' AND id > ?").all(mark);
         for (const r of rows) {
             let d;
             try { d = JSON.parse(r.details); } catch { continue; }
-            if (d && d.service === 'network' && d.namespace === signinNs.NAMESPACE && keys.includes(d.key)) return true;
+            if (!d || d.service !== 'network' || d.namespace !== signinNs.NAMESPACE || !keys.includes(d.key)) continue;
+            const began = Date.parse(text(d.started_at, 40) || text(d.tested_at, 40));
+            if (!Number.isFinite(from) || !Number.isFinite(began) || began >= from) return true;
         }
         return false;
     }
@@ -1057,9 +1066,10 @@ function createSetupRoutes(opts = {}) {
      * Each checked app's answer as an ai_config_test row for each of its set, testable keys (Test's own row: names, the
      * one-line answer, the digest of what was tried; never a value). Nothing is written when the settings moved while
      * the check ran (the answer may be about keys no longer stored), when what was tried could not be read, for an
-     * app whose check broke before it answered, or for an app a Test on its row answered for after its check began
-     * (`marks`: the audit mark taken as each app's check started; that Test's answer is the newer one and stays the
-     * row's). → { recorded: Set of app ids, why }
+     * app whose check broke before it answered, or for an app whose row got a Test begun at or after its check began
+     * (`marks`: the audit mark taken as each app's check started, `starts`: when it started; that Test's answer is the
+     * newer one and stays the row's; a Test begun earlier that finishes late is older and does not count). An app's
+     * rows are saved together or not at all. → { recorded: Set of app ids, why }
      */
     async function recordSigninTests(req, db, store, revision, tried, results, testedAt, marks, starts = new Map()) {
         const recorded = new Set();
@@ -1073,7 +1083,7 @@ function createSetupRoutes(opts = {}) {
             if (!keys.length) continue;
             const mark = marks.get(a.id);
             let since;
-            try { since = Number.isFinite(mark) ? await testedSince(db, mark, keys) : null; } catch (err) { since = null; log.warn(`[Setup] newer tests not read: ${err.message}`); }
+            try { since = Number.isFinite(mark) && starts.has(a.id) ? await testedSince(db, mark, keys, starts.get(a.id)) : null; } catch (err) { since = null; log.warn(`[Setup] newer tests not read: ${err.message}`); }
             if (since === null) { failed = true; continue; }
             if (since) { newer = true; continue; }
             // Test's own rule for what the answer says (plan 332): passed, failed (the provider refused it) or unverified
@@ -1086,18 +1096,20 @@ function createSetupRoutes(opts = {}) {
             const outcome = a.unknown ? 'unverified' : testOutcome(a.ok, message);
             const line = message || (outcome === 'passed' ? 'It works.' : outcome === 'failed' ? 'It did not work.' : 'The test could not tell whether it works.');
             const startedAt = starts.get(a.id) || testedAt;
-            let all = true;
-            for (const key of keys) {
-                const t = tried.get(key);
-                try {
-                    await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'ai_config_test', JSON.stringify({
-                        service: 'network', namespace: signinNs.NAMESPACE, key, passed: outcome === 'passed', outcome, ...(a.unknown ? { unknown: true } : {}), message: line,
-                        tried: t.tried, revision,
-                        started_at: startedAt, tested_at: testedAt, via: 'setup_signin_check',
-                    }));
-                } catch (err) { all = false; failed = true; log.warn(`[Setup] test row failed: ${err.message}`); }
-            }
-            if (all) recorded.add(a.id);
+            // One answer about the app's keys together: its rows are saved in one transaction, all or none, so a row
+            // that cannot be saved never leaves one key Connected and its twin Not working for the same check.
+            try {
+                await db.tx(async () => {
+                    for (const key of keys) {
+                        await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'ai_config_test', JSON.stringify({
+                            service: 'network', namespace: signinNs.NAMESPACE, key, passed: outcome === 'passed', outcome, ...(a.unknown ? { unknown: true } : {}), message: line,
+                            tried: tried.get(key).tried, revision,
+                            started_at: startedAt, tested_at: testedAt, via: 'setup_signin_check',
+                        }));
+                    }
+                });
+                recorded.add(a.id);
+            } catch (err) { failed = true; log.warn(`[Setup] test rows failed: ${err.message}`); }
         }
         return { recorded, why: failed ? 'a row could not be saved' : newer ? 'a Test pressed on a row while it checked answered after it, and that newer answer is kept' : null };
     }
