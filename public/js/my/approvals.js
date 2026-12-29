@@ -266,48 +266,83 @@ async function refreshApprovalsBadge() {
 /* App access requests (plan new 328): an owner or admin of a developer project decides which capabilities its apps get,
    in the review queue (/admin/review). This card says how many wait and links there; it decides nothing itself. Shown
    only to someone the server counts as such a reviewer (a 403 hides it). A failed read is never "none": a card already
-   shown says it could not check and offers Try again, and the badge keeps its last number. */
+   shown says it could not check and offers Try again, and the badge keeps its last number.
+   The card is the header's account's (myPageAccount, set by loadUser), never whichever account is active when a read
+   leaves: it waits for the header (a cookie-only sign-in fills in the account list while the page starts), reads only
+   while that account is still the active one, and shows an answer only when the server says it is that account's.
+   With A's header on screen, another tab switching to B made the card read B's count and show it under A's name. */
 let appAccessSeq = 0;
-let appAccessShownFor = null;
-// Whose answer a read is: the active account, not its token. A token is renewed in place (a sliding session's
-// X-OV-Token, sometimes on this very read) and is still the same account; only another account is someone else.
-function appAccessAccount() {
-    const a = typeof getActiveAccount === 'function' ? getActiveAccount() : null;
-    if (a && a.id != null) return `account:${a.id}`;
-    return getAuthToken() ? 'signed-in' : '';
+let appAccessShown = false;
+let appAccessWaiting = false;
+// The page's account, once the header has it.
+function appAccessOwner() {
+    return typeof myPageAccount !== 'undefined' && myPageAccount ? myPageAccount : null;
+}
+// Still the header's account? The same account with a renewed token (a sliding session's X-OV-Token) is; the server's
+// answer names the account it counted for, which settles it either way.
+function appAccessOwnerActive(owner) {
+    if (!owner || (typeof isAnonSession === 'function' && isAnonSession()) || !getAuthToken()) return false;
+    return String(localStorage.getItem('openvibe_active_account') ?? '') === String(owner.active ?? '');
+}
+// loadUser calls this once the header's account is known: a read asked for before then happens now.
+function appAccessPageReady() {
+    if (!appAccessWaiting) return;
+    appAccessWaiting = false;
+    refreshAppAccess();
+}
+// Another account is active now: nothing more is read or shown for it here, and the header's number leaves the tab.
+function appAccessSwitched(card) {
+    setApprovalsBadge(0, 'grants');
+    if (!appAccessShown) { card.hidden = true; return; }
+    const text = document.getElementById('app-access-text');
+    const retry = document.getElementById('app-access-retry');
+    const open = document.getElementById('app-access-open');
+    if (text) text.textContent = 'You switched accounts in another tab. Reload this page to see this account\u2019s app access requests.';
+    if (retry) retry.hidden = true;
+    if (open) open.hidden = true;
 }
 async function refreshAppAccess() {
     const card = document.getElementById('app-access-card');
     if (!card) return;
     if (typeof isAnonSession === 'function' && isAnonSession()) { card.hidden = true; setApprovalsBadge(0, 'grants'); return; }
+    const owner = appAccessOwner();
+    if (!owner) { appAccessWaiting = true; return; }
     const seq = ++appAccessSeq;
+    if (!appAccessOwnerActive(owner)) return appAccessSwitched(card);
     const token = getAuthToken();
-    const account = appAccessAccount();
     let r = null;
     let failed = false;
     try { r = await apiFetch('/admin/review/count?only=grants', { token }); } catch (e) { if (e.status !== 401 && e.status !== 403) failed = true; }
-    // A later read went out meanwhile, or another account is active now: this answer is not about the page shown.
-    if (seq !== appAccessSeq || appAccessAccount() !== account) return;
+    // A later read went out meanwhile: this answer is older than the card.
+    if (seq !== appAccessSeq) return;
+    // Another account became active, or the server counted for someone other than the header's account.
+    if (!appAccessOwnerActive(owner) || (r && String(r.account_id) !== String(owner.userId))) return appAccessSwitched(card);
     const text = document.getElementById('app-access-text');
     const retry = document.getElementById('app-access-retry');
     const open = document.getElementById('app-access-open');
     if (retry && !retry.dataset.wired) { retry.dataset.wired = '1'; retry.addEventListener('click', () => refreshAppAccess()); }
     if (failed) {
-        // A card shown for another account is not this account's: it goes, with its share of the tab's number.
-        if (appAccessShownFor !== account) { card.hidden = true; appAccessShownFor = null; setApprovalsBadge(0, 'grants'); return; }
+        // Nothing known yet: no card. A card shown says it could not check.
+        if (!appAccessShown) { card.hidden = true; setApprovalsBadge(0, 'grants'); return; }
         if (text) text.textContent = 'App access requests could not be checked just now.';
         if (retry) retry.hidden = false;
         return;
     }
     const n = r && r.counts ? Number(r.counts.grants) : NaN;
-    if (!Number.isInteger(n) || n < 0) { card.hidden = true; appAccessShownFor = null; setApprovalsBadge(0, 'grants'); return; }
+    if (!Number.isInteger(n) || n < 0) { card.hidden = true; appAccessShown = false; setApprovalsBadge(0, 'grants'); return; }
     const days = Number(r.oldest_days);
     if (text) text.textContent = n
         ? `${n} app access request${n === 1 ? ' waits' : 's wait'} for your decision in your projects.${Number.isInteger(days) && days > 0 ? ` The oldest has waited ${days} day${days === 1 ? '' : 's'}.` : ''}`
         : 'No app in your projects waits for access.';
-    if (open) open.textContent = n ? 'Review the requests' : 'Open the review queue';
+    if (open) {
+        open.textContent = n ? 'Review the requests' : 'Open the review queue';
+        // The queue is Network's page, signed in with Network's own session, which may be another account than this
+        // page's (openvibe.my keeps its own): the link names the account, and the queue shows nothing for another one.
+        open.setAttribute('href', `/admin/review?${new URLSearchParams({ account: String(owner.userId) })}#rq-grants`);
+        open.hidden = false;
+    }
     if (retry) retry.hidden = true;
     card.hidden = false;
-    appAccessShownFor = account;
+    appAccessShown = true;
     setApprovalsBadge(n, 'grants');
 }

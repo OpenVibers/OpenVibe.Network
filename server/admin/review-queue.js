@@ -529,9 +529,38 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             navLinks: [{ label: 'Account', href: '/my' }],
         }));
     };
-    const guard = [requireAuth, (req, res, next) => anyReviewer(req).then((ok) => (ok ? next() : req.rqGrantFailed ? unchecked(req, res) : refuse(req, res)), next)];
+    const reviewer = (req, res, next) => anyReviewer(req).then((ok) => (ok ? next() : req.rqGrantFailed ? unchecked(req, res) : refuse(req, res)), next);
+    const guard = [requireAuth, reviewer];
+    // The page is a navigation: without a session (or with one that has ended) it goes to sign-in and comes back to this
+    // address, the account it names kept; the count and the forms keep their 401.
+    const pageAuth = (req, res, next) => {
+        const json = res.json;
+        res.json = function signInFirst(body) {
+            res.json = json;
+            if (res.statusCode === 401) return res.redirect(302, `/login?return=${encodeURIComponent(req.originalUrl)}`);
+            return json.call(this, body);
+        };
+        requireAuth(req, res, (err) => { res.json = json; next(err); });
+    };
+    // ?account=<id>: the account the link was made for (the account page's App access card, on openvibe.my, whose session
+    // is its own and may be another account than Network's). Another account signed in here sees none of the queue from
+    // that link, only who is signed in and the ways on; a link without it opens the signed-in account's queue as before.
+    const sameAccount = (req, res, next) => {
+        if (req.query.account === undefined || String(req.query.account) === String(req.user.id)) return next();
+        const name = req.user.username ? `@${req.user.username}` : 'another account';
+        const signIn = `/login?return=${encodeURIComponent(req.originalUrl)}`;
+        return res.status(409).type('html').set('Cache-Control', 'no-store').send(shell.page({
+            name: 'network', service: 'network', title: 'Review queue', robots: 'noindex, nofollow',
+            canonical: `${String(config.baseUrl || 'https://openvibe.network').replace(/\/+$/, '')}/admin/review`,
+            head: '<link rel="stylesheet" href="/shared/kit.css">',
+            body: `<main class="rq"><p id="rq-status" role="status" aria-live="polite"></p><h1>Another account is signed in here</h1>`
+                + `<p>This link opens the review queue of the account you came from, but OpenVibe.Network is signed in as ${esc(name)}. Nothing is shown or decided for ${esc(name)} from it.</p>`
+                + `<p><a href="${esc(signIn)}">Sign in with the account you came from</a> · <a href="/admin/review">Open the queue of ${esc(name)}</a></p></main>`,
+            navLinks: [{ label: 'Account', href: '/my' }],
+        }));
+    };
 
-    router.get('/', guard, async (req, res, next) => {
+    router.get('/', pageAuth, sameAccount, reviewer, async (req, res, next) => {
         try {
             const key = (req.app.locals && req.app.locals.privateKey) || privateKey;
             if (!key) throw new Error('the signing key is not loaded');
@@ -562,8 +591,9 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
                 const g = await collectGrants({ db: await dbOf(req), subject: actor.subject, settings: devSettings(req), now: now() });
                 if (g.errors.length) return res.status(503).set('Cache-Control', 'no-store').set('Retry-After', '30').json({ error: 'unavailable', detail: 'the app access requests could not be read; try again' });
                 const first = g.items.length ? Date.parse(g.items[0].createdAt) : NaN;
+                // account_id: whose count this is, so the page shows it only under that account's name.
                 return res.set('Cache-Control', 'no-store').json({
-                    total: g.total, counts: { [GRANTS.id]: g.total },
+                    account_id: String(req.user.id), total: g.total, counts: { [GRANTS.id]: g.total },
                     oldest_at: Number.isFinite(first) ? new Date(first).toISOString() : null,
                     oldest_days: Number.isFinite(first) ? Math.max(0, Math.floor((now() - first) / 86400000)) : null,
                     unreachable: [],
