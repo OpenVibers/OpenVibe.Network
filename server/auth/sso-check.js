@@ -94,7 +94,8 @@ function createSsoSyncRoute(getCtx) {
             // Its own mark beside it (server/auth/session.js SSO_UNSETTLED_COOKIE): this answer may land after a sign-in
             // as another account (whose answer took the page's mark away) or a sign-out, and then writes the account
             // before back with no page left to correct it. Marked, that ov_sso signs no one in until the page that asked
-            // sees it follows the page cookie and clears the mark (public/js/login.js mirrorSsoCookie).
+            // sees it follows the page cookie and settles the mark (public/js/login.js mirrorSsoCookie). It clears that
+            // page's settling (ov_sso_settled) too: written for the ov_sso before, it never counts for this one.
             markSsoUnsettled(res, token);
             res.set('Set-Login', 'logged-in');
         } else {
@@ -104,8 +105,8 @@ function createSsoSyncRoute(getCtx) {
             clearSsoMark(res);
             res.set('Set-Login', 'logged-out');
         }
-        // `mark`: the mark this answer left beside the ov_sso it wrote (null when it cleared ov_sso). The page takes the
-        // mark away only while the cookie is still this one: another /sso/sync answer that landed after this one (an
+        // `mark`: the mark this answer left beside the ov_sso it wrote (null when it cleared ov_sso). The page settles the
+        // mark (ov_sso_settled set to it, never a delete) only while the cookie is still this one: another /sso/sync answer that landed after this one (an
         // earlier request, late) wrote its own ov_sso and its own mark, and that ov_sso must stay marked.
         res.json({ ok: true, signed_in: !!user, mark: user ? ssoMarkFor(token) : null });
     };

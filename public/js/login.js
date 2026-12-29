@@ -199,7 +199,7 @@ function ssoMarkSameSite() {
     return location.protocol === 'https:' ? ';SameSite=None;Secure' : ';SameSite=Lax';
 }
 // Each write is this page's own value ('p' and a random tail, never a bound one's 43 characters), and it is returned:
-// another tab, or a later request from this one, writes a different one, so a request only ever takes back or settles
+// another tab, or a later request from this one, writes a different one, so a request only ever counts as settled over
 // the mark it wrote itself. Every page mark used to be '1': an earlier request reading its answer could not tell a mark
 // a retry had just written (over the server's mark for a late answer's ov_sso) from its own, took it away, and when the
 // retry got no answer that ov_sso signed in unmarked.
@@ -208,14 +208,24 @@ function setSsoMarkCookie() {
     document.cookie = `ov_sso_unsettled=${own};path=/;max-age=${60*60*24*90}${ssoMarkSameSite()}`;
     return own;
 }
-function clearSsoMarkCookie() {
-    document.cookie = `ov_sso_unsettled=;path=/;max-age=0${ssoMarkSameSite()}`;
+// The page never deletes the mark: a cookie has no compare-and-delete, and between its read of the mark and a delete
+// another answer can land (a late POST /sso/sync for the account before a sign-out) and write its ov_sso with its own
+// mark, which the delete would erase, so that ov_sso would sign a hidden frame in after the sign-out. A bound mark is
+// settled instead (server/auth/session.js SSO_SETTLED_COOKIE): ov_sso_settled set to that mark's value counts only while
+// that same mark stands, and every answer that writes a bound mark clears it. Every other mark goes only with an answer
+// that writes ov_sso beside it.
+function settleSsoMarkCookie(mark) {
+    document.cookie = `ov_sso_settled=${mark};path=/;max-age=${60*60*24*90}${ssoMarkSameSite()}`;
 }
 // Any value is a mark: 'p…' is a page's (setSsoMarkCookie), and the server sets one bound to the ov_sso it wrote (the answer of POST
-// /sso/sync) or 'stale', for whatever ov_sso is (a page load that found ov_sso without the page cookie). The page only ever clears it once
-// an answer showed ov_sso follows the page cookie, so a request that got no answer never takes the server's away.
+// /sso/sync) or 'stale', for whatever ov_sso is (a page load that found ov_sso without the page cookie). A bound mark the page settled
+// (ov_sso_settled is that mark) stands for nothing.
 function ssoMarkCookie() {
-    try { return /(?:^|; )ov_sso_unsettled=[^;]+/.test(String(document.cookie || '')); } catch { return false; }
+    const mark = ssoMarkValue();
+    if (!mark) return false;
+    let settled = '';
+    try { settled = (String(document.cookie || '').match(/(?:^|; )ov_sso_settled=([^;]*)/) || [])[1] || ''; } catch { settled = ''; }
+    return settled !== mark;
 }
 // The mark's value ('' for none): 'p…' is a page's, a bound one names the ov_sso the server wrote beside it.
 function ssoMarkValue() {
@@ -975,21 +985,19 @@ async function mirrorSsoCookie() {
     const sent = pageCookieToken();
     if (sent === null) return null;
     // Marked before the request leaves (the ov_sso_unsettled cookie): its answer may name an account this page has left
-    // by the time it lands, and the page that would correct that may be gone by then. The mark goes once an answer
-    // arrived with the page cookie still the one it carried (ov_sso follows it then); a request that got no answer wrote
-    // nothing (a Set-Cookie comes only with an answer), so the mark is as it was before.
-    const had = ssoMarkCookie();
+    // by the time it lands, and the page that would correct that may be gone by then. The answer replaces the mark with
+    // its own (bound to the ov_sso it wrote, which the page settles once the page cookie is still the one it carried) or
+    // clears it with ov_sso. A request that got no answer leaves this page's mark standing: taking it back would be a
+    // delete, which could erase the mark another answer, landing meanwhile, left beside its ov_sso. That ov_sso signs no
+    // one in until the next try (back online, or this page opened again, settleSsoCookie) settles it.
     const own = setSsoMarkCookie();
-    // Only the mark this request wrote is taken back: a mark the server set meanwhile (another request's answer, landing
-    // while this one was out) names the ov_sso that answer wrote, and one another request wrote stands for its own.
-    const asBefore = () => { if (!had && ssoMarkValue() === own) clearSsoMarkCookie(); };
     let res;
     try {
         res = await fetch(API_BASE + '/sso/sync', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', credentials: 'same-origin',
         });
-    } catch { asBefore(); return null; }
-    if (!res || !res.ok) { asBefore(); return null; }
+    } catch { return null; }
+    if (!res || !res.ok) return null;
     let body = null;
     try { body = await res.json(); } catch { body = null; }
     // Settled only while the page cookie is still the one it carried and the mark is still the one this answer left
@@ -1003,9 +1011,12 @@ async function mirrorSsoCookie() {
     // nothing came since. Any other came after: a bound mark or the server's 'stale' one (a page load's refusal,
     // server/auth/session.js SSO_STALE_MARK), maybe over a late answer's ov_sso, or another request's page mark, which
     // may have replaced such a mark and is that request's to take back, not this one's. It stays until an answer clears it.
+    // Settled, a bound mark is settled (ov_sso_settled, never a delete); a cleared one needs nothing. Either way an answer
+    // landing after this read leaves its own mark standing: one bound to another ov_sso is not the value settled here, and
+    // its answer cleared ov_sso_settled beside it.
     const settled = !!body && pageCookieToken() === sent && (expected ? mark === expected : (!mark || mark === own));
     if (settled) {
-        clearSsoMarkCookie();
+        if (expected) settleSsoMarkCookie(expected);
         try { localStorage.removeItem(SSO_UNSETTLED); } catch { /* private mode */ }
     }
     return { cookie: sent, signedIn: !!(body && body.signed_in === true), settled };

@@ -99,7 +99,20 @@ const server = http.createServer(app);
     // until the page that asked sees it follows the page cookie and clears the mark.
     const markSet = (cookies) => cookies.find((c) => c.startsWith('ov_sso_unsettled='));
     assert.ok(markSet(r.cookies) && markSet(r.cookies).startsWith(`ov_sso_unsettled=${require('../server/auth/session').ssoMarkFor(B)};`), `marked: ${markSet(r.cookies)}`);
-    assert.ok(/SameSite=None/i.test(markSet(r.cookies)) && /Secure/i.test(markSet(r.cookies)) && !/HttpOnly/i.test(markSet(r.cookies)), 'a frame carries it, the page clears it');
+    assert.ok(/SameSite=None/i.test(markSet(r.cookies)) && /Secure/i.test(markSet(r.cookies)) && !/HttpOnly/i.test(markSet(r.cookies)), 'a frame carries it, the page reads it');
+    // The page settles a bound mark by setting ov_sso_settled to it, never by a delete (review 12-28 4c763d82 point 3). This
+    // answer clears that settling, carried or not: one written for an earlier ov_sso never counts for the one it writes.
+    const settledSet = (cookies) => cookies.find((c) => c.startsWith('ov_sso_settled='));
+    assert.ok(settledSet(r.cookies) && /^ov_sso_settled=;/.test(settledSet(r.cookies)) && /Expires=Thu, 01 Jan 1970/.test(settledSet(r.cookies)), `settling cleared: ${settledSet(r.cookies)}`);
+    {
+        const { ssoMarkFor } = require('../server/auth/session');
+        const seen = (cookie) => get('?origin=https://openvibe.community', cookie).then((x) => x.body.includes('"signedIn":true'));
+        assert.strictEqual(await seen(`ov_sso=${B}; ov_sso_unsettled=${ssoMarkFor(B)}`), false, 'marked: no one');
+        assert.strictEqual(await seen(`ov_sso=${B}; ov_sso_unsettled=${ssoMarkFor(B)}; ov_sso_settled=${ssoMarkFor(B)}`), true, 'settled by the page: B');
+        assert.strictEqual(await seen(`ov_sso=${B}; ov_sso_unsettled=${ssoMarkFor(B)}; ov_sso_settled=${ssoMarkFor(token)}`), false, 'settled for another ov_sso: no one');
+        assert.strictEqual(await seen(`ov_sso=${B}; ov_sso_unsettled=p1; ov_sso_settled=p1`), false, 'a page mark is never settled that way');
+        assert.strictEqual(await seen(`ov_sso=${B}; ov_sso_unsettled=stale; ov_sso_settled=stale`), false, 'nor the server\'s stale one');
+    }
     assert.strictEqual(r.headers.get('set-login'), 'logged-in');
     assert.ok(/no-store/.test(r.headers.get('cache-control')));
     // No page cookie (signed out meanwhile): ov_sso is cleared, not left naming the account before.

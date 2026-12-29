@@ -49,13 +49,17 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
     const calls = [];
     // `net.offline`: every request fails (the browser lost its connection). `revoked`: sessions the server no longer
     // takes (signed out everywhere since the check): /sso/sync clears ov_sso for them and answers signed_in: false.
-    const net = { offline: false };
+    const net = { offline: false, sync };
     const listeners = {};
     const loginStatus = [];
     const prefilled = [];
     let sso = '';
-    // The ov_sso_unsettled cookie mark the page sets while ov_sso may not follow the page cookie (sent with each request).
-    let mark = false;
+    // The ov_sso_unsettled cookie mark the page sets while ov_sso may not follow the page cookie (sent with each request):
+    // '' for none, 'p1' the page's, 'b:<token>' the one /sso/sync binds to the ov_sso it writes. `settledMark`: the page's
+    // ov_sso_settled cookie, which makes a bound mark of that value stand for nothing. `unsettled()`: whether a mark stands.
+    let mark = '';
+    let settledMark = '';
+    const unsettled = () => !!mark && mark !== settledMark;
     const toasts = [];
     const store = new Map();
     const els = new Map();
@@ -83,16 +87,19 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
             const body = opts.body ? JSON.parse(opts.body) : null;
             const bearer = ((opts.headers && opts.headers.Authorization) || '').replace(/^Bearer /, '') || null;
             const carried = opts.credentials === 'omit' ? '' : (String(ctx.document.cookie).match(/ov_token=([^;]*)/) || [])[1] || '';
-            calls.push({ method, path: p, bearer, body, credentials: opts.credentials, cookie: carried, mark });
+            calls.push({ method, path: p, bearer, body, credentials: opts.credentials, cookie: carried, mark: unsettled() });
             if (net.offline) throw new TypeError('Failed to fetch');
             before(p, method);
             if (p === '/sso/sync') {
-                if (sync === 'offline') throw new TypeError('Failed to fetch');
-                if (sync === 'down') return answer(503, { error: 'Try again' });
+                if (net.sync === 'offline') throw new TypeError('Failed to fetch');
+                if (net.sync === 'down') return answer(503, { error: 'Try again' });
                 const live = !!carried && !revoked.includes(carried);
                 sso = live ? carried : '';
+                // As the real one: its own mark beside the ov_sso it writes (and the page's settling cleared), or none.
+                mark = live ? `b:${carried}` : '';
+                if (live) settledMark = '';
                 after(p, method);
-                return answer(200, { ok: true, signed_in: live });
+                return answer(200, { ok: true, signed_in: live, mark: live ? `b:${carried}` : null });
             }
             // POST /api/auth/logout clears both session cookies (the page's and the httpOnly ov_sso).
             if (p === '/api/auth/logout') { ctx.document.cookie = ''; sso = ''; return answer(200, { ok: true }); }
@@ -120,9 +127,9 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
         setAuthCookie: (t) => { ctx.document.cookie = `ov_token=${t}`; },
         clearAuthCookie: () => { ctx.document.cookie = ''; },
         // The real one writes a new value each time and returns it (the page settles only its own); one value is enough here.
-        setSsoMarkCookie: () => { mark = true; return 'p1'; }, clearSsoMarkCookie: () => { mark = false; }, ssoMarkCookie: () => mark,
-        // The page's own mark only: this stand-in's /sso/sync leaves none of its own (the real one's: test/silent-sso-stale-cookie.test.js).
-        ssoMarkValue: () => (mark ? 'p1' : ''),
+        setSsoMarkCookie: () => { mark = 'p1'; return 'p1'; }, settleSsoMarkCookie: (v) => { settledMark = v; }, ssoMarkCookie: unsettled,
+        // The real cookies, run against the real /sso/sync: test/silent-sso-stale-cookie.test.js.
+        ssoMarkValue: () => mark,
         saveAccount: (user, token) => {
             const list = JSON.parse(store.get('openvibe_accounts') || '[]').filter((a) => a.id !== user.id);
             const entry = { id: user.id, username: user.username, token };
@@ -154,7 +161,7 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
     // The browser is back online: the page's 'online' listeners run.
     const online = async () => { net.offline = false; for (const fn of listeners.online || []) fn(); await settle(); };
     return { ctx, calls, toasts, store, el, saved, switchTo, logout, cookie, sso: () => sso, confirmTokens, left: () => left, wentBack: () => wentBack, pick: () => ctx.selectAccount(saved),
-        net, online, loginStatus, prefilled, mark: () => mark };
+        net, online, loginStatus, prefilled, mark: unsettled };
 }
 
 (async () => {
@@ -627,11 +634,15 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
         assert.strictEqual(h.mark(), false, 'and the mark is gone once ov_sso follows the page cookie');
     }
     for (const sync of ['down', 'offline']) {
-        // No answer wrote nothing: the mark is as it was before.
+        // No answer wrote nothing, and the page deletes no mark (another answer may have left its own meanwhile, review
+        // 12-28 4c763d82 point 3): its own stands until a later answer settles it, here the next try once it is back.
         const h = harness({ isOAuth: false, sync, renews: (t, p) => (t === 'tok_old' && p === '/api/auth/me' ? 'tok_r1' : null) });
         h.switchTo(3, 'tok_A');
         await h.pick();
-        assert.strictEqual(h.mark(), false, `${sync}: no answer, no mark left behind`);
+        assert.strictEqual(h.mark(), true, `${sync}: no answer, the page's mark stands`);
+        h.net.sync = 'up';
+        await h.online();
+        assert.strictEqual(h.mark(), false, `${sync}: asked again, settled`);
     }
     {
         // B's late answer after a sign-out, then the connection drops and the tab may close: the mark stays.
