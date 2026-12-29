@@ -182,6 +182,9 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     // day stays null, and an absent day is unknown unless another source covers it.
     const sumValues = (m) => [...m.values()].reduce((a, n) => a + (n || 0), 0);
 
+    /** A window's UTC day bounds as created_at text compares them: its first day, the day after its last, the window before's first. */
+    function dayBounds(days, at) { return { from: daysOf(days, at)[0], until: dayOf(at + DAY), prevFrom: daysBefore(days, at)[0] }; }
+
     /** The days of the window before, oldest first, from the same as-of moment. */
     function daysBefore(days, at) { const out = []; const t = (at == null ? now() : at) - days * DAY; for (let i = days - 1; i >= 0; i--) out.push(dayOf(t - i * DAY)); return out; }
 
@@ -309,15 +312,15 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     async function accounts(days, at) {
         const real = 'COALESCE(is_anon, 0) = 0 AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_test, 0) = 0';
         const t = at == null ? now() : at;
-        const since = (d) => new Date(t - d * DAY).toISOString().slice(0, 19).replace('T', ' ');
+        const { from, until, prevFrom } = dayBounds(days, t);
         const total = await one(`SELECT COUNT(*) AS n FROM users WHERE ${real}`);
         if (total == null) return null;
-        const rows = await all(`SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM users WHERE ${real} AND created_at >= ? GROUP BY 1`, since(days));
+        const rows = await all(`SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM users WHERE ${real} AND created_at >= ? AND created_at < ? GROUP BY 1`, from, until);
         const map = new Map((rows || []).map((r) => [r.day, Number(r.n) || 0]));
         const daily = daysOf(days, t).map((d) => ({ day: d, n: map.get(d) || 0 }));
         return {
             total, new: daily.reduce((a, d) => a + d.n, 0),
-            prev: await one(`SELECT COUNT(*) AS n FROM users WHERE ${real} AND created_at >= ? AND created_at < ?`, since(2 * days), since(days)),
+            prev: await one(`SELECT COUNT(*) AS n FROM users WHERE ${real} AND created_at >= ? AND created_at < ?`, prevFrom, from),
             daily,
         };
     }
@@ -349,20 +352,23 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         return { sites, tools };
     }
 
-    async function coins(days) {
-        const since = (d) => new Date(now() - d * DAY).toISOString().slice(0, 19).replace('T', ' ');
+    // The window's coins are the window's UTC days, the same days as its daily series: the tile, the series and the
+    // comparison never disagree (a rolling 24 hours at noon would put yesterday's evening into "today").
+    async function coins(days, at) {
+        const t = at == null ? now() : at;
+        const { from, until, prevFrom } = dayBounds(days, t);
         const earned = await one('SELECT COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0');
         if (earned == null) return null;
-        const rows = await all("SELECT substr(created_at, 1, 10) AS day, COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ? GROUP BY 1", since(days));
+        const rows = await all("SELECT substr(created_at, 1, 10) AS day, COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ? AND created_at < ? GROUP BY 1", from, until);
         const map = new Map((rows || []).map((r) => [r.day, Number(r.n) || 0]));
         return {
             earned,
             spent: await one('SELECT COALESCE(-SUM(delta), 0) AS n FROM coin_transactions WHERE delta < 0'),
             holders: await one('SELECT COUNT(*) AS n FROM wallets WHERE balance > 0'),
             transactions: await one('SELECT COUNT(*) AS n FROM coin_transactions'),
-            earned_window: await one('SELECT COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ?', since(days)),
-            earned_prev: await one('SELECT COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ? AND created_at < ?', since(2 * days), since(days)),
-            daily: daysOf(days).map((d) => ({ day: d, n: map.get(d) || 0 })),
+            earned_window: await one('SELECT COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ? AND created_at < ?', from, until),
+            earned_prev: await one('SELECT COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ? AND created_at < ?', prevFrom, from),
+            daily: daysOf(days, t).map((d) => ({ day: d, n: map.get(d) || 0 })),
         };
     }
 
@@ -453,7 +459,7 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         // 7-day window of their own, never cut from a shorter one (a one-day window has one day and one day before).
         const pvNow = pageviews(days, at);
         const livePvNow = livePageviews(days, at);
-        const [pv, livePv, acc, coin, tr, liveN, tpv, uses, vis, pv7, livePv7] = await Promise.all([pvNow, livePvNow, accounts(days, at), coins(days), traffic(), liveNumbers(), toolPageviews(at), useCounts(), visitorsBySite(days, at),
+        const [pv, livePv, acc, coin, tr, liveN, tpv, uses, vis, pv7, livePv7] = await Promise.all([pvNow, livePvNow, accounts(days, at), coins(days, at), traffic(), liveNumbers(), toolPageviews(at), useCounts(), visitorsBySite(days, at),
             days === 7 ? pvNow : pageviews(7, at), days === 7 ? livePvNow : livePageviews(7, at)]);
         let services = null;
         try {
@@ -508,8 +514,11 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             const fullBefore = !!(e && e.p1FullBefore);
             // A partial new-source window never claims the whole summary: uncovered days are unknown, and for Live
             // the window stays its own analytics total. A fully covered all-hidden window remains unknown (null).
-            const rawTotal = isLive ? (fullNow ? ownTotal : (liveNow != null ? liveNow : ownTotal)) : ownTotal;
-            const rawPrev = isLive ? (fullBefore ? ownPrev : (liveBefore != null ? liveBefore : (sameNow && !sameBefore ? null : ownPrev))) : ownPrev;
+            // Live's own counters (the browsers' or the new source) answer a window only where they cover it day by
+            // day; where they do not and Live's analytics cannot answer it (a year, a Live that is down), the window is
+            // unknown, never the sum of the few days they did see under the window's label.
+            const rawTotal = isLive ? (fullNow || sameNow ? ownTotal : liveNow) : ownTotal;
+            const rawPrev = isLive ? (fullBefore ? ownPrev : (liveBefore != null ? liveBefore : (sameBefore ? ownPrev : null))) : ownPrev;
             const total = publish(rawTotal);
             const prev = publish(rawPrev);
             const opens24 = e ? publish(dayValue(e.daily, today)) : null;
@@ -521,10 +530,12 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             const same7Now = isLive && covers(e7, 'daily', daysOf(7, at).slice(0, -1));
             const same7Before = isLive && covers(e7, 'prevDaily', daysBefore(7, at));
             let opens7 = e7 ? sumDays(e7.daily, sevenFrom, today) : null;
-            if (live7 && !same7Now && !(e7 && e7.p1FullNow) && live7.total != null) opens7 = publish(live7.total);
             let opensPrev7 = e7 ? sumDays(e7.prevDaily, prevFrom, prevSevenTo) : null;
-            if (live7 && !same7Now && !(e7 && e7.p1FullBefore) && live7.prev != null) opensPrev7 = publish(live7.prev);
-            if (same7Now && !same7Before) opensPrev7 = null;
+            if (isLive) {
+                const liveWeek = live7 && !same7Now ? live7 : null;
+                if (!same7Now && !(e7 && e7.p1FullNow)) opens7 = liveWeek && liveWeek.total != null ? publish(liveWeek.total) : null;
+                if (!(e7 && e7.p1FullBefore)) opensPrev7 = liveWeek && liveWeek.prev != null ? publish(liveWeek.prev) : (same7Before ? opensPrev7 : null);
+            }
             const use = useOfSite(s);
             const t = tr && tr.byJob.get(s.service);
             return {

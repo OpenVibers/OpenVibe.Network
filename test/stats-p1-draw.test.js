@@ -84,14 +84,15 @@ const { SITES } = require('../server/frame/sites');
     // The publication gate: a site the page does not publish is not counted either.
     assert.strictEqual(site('wiki'), undefined, 'the site is not published');
     // Live is counted like every other site now that the new source has its days.
-    assert.strictEqual(site('live').pageviews, 30, "Live's covered day is counted when no own total is available");
+    // One reported day of seven is not Live's week: with no own total either, the window is unknown, not that day.
+    assert.strictEqual(site('live').pageviews, null, "Live's one covered day is not published as its week");
     assert.strictEqual(point(site('live'), day(0)).n, 30);
     assert.strictEqual(point(site('live'), day(1)).n, null, 'Live days outside the reported day stay unknown, not zero');
     // A count of people keeps today's behaviour: the rule for the small counts is about traffic, not about people.
     assert.strictEqual(site('tools').unique_visitors, 3, "the visitors keep their own number");
     // The totals are the rows: the sum of what the page shows. A site that may not say its count is not in the
     // total either - otherwise the difference between the two would say the count the rule hides.
-    assert.strictEqual(d.totals.pageviews, 222);
+    assert.strictEqual(d.totals.pageviews, 192);
     assert.strictEqual(d.totals.pageviews, d.sites.reduce((a, s) => a + (s.pageviews || 0), 0), 'the total is the rows');
     assert.strictEqual(d.pageviews_daily.find((p) => p.day === day(0)).n, 52, 'the day is the rows of that day');
     assert.ok(d.note.includes('the P1 rollups') && d.note.includes("the shared navbar's anonymous counter"), 'the note names the sources');
