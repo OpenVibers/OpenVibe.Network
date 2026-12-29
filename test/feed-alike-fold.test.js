@@ -37,6 +37,7 @@ const ME = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6VB0', FRIEND = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5
     const mark = async (id) => db.prepare("SELECT alike_key, alike_count FROM feed_items WHERE source_service = 'community' AND source_id = ?").get(id);
 
     // ── 1. The collector keeps the mark and follows it ─────────────────
+    // Community's count is how many more beside the newest (its pastes/alike.js: thirteen alike → count 12).
     const muse = (n) => ({ key: MUSE, count: n });
     listed = [
         paste('plain-a', 1, 'Sunset over the harbour, film camera', null),
@@ -57,10 +58,10 @@ const ME = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6VB0', FRIEND = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5
     listed = listed.map((e) => (e.id === 'plain-f' ? { ...e, alike: { key: TRAILS, count: 2 } } : e));
     await sources.communityActivity();
     assert.deepStrictEqual(await mark('plain-f'), { alike_key: TRAILS, alike_count: 2 }, 'a mark that came later is stored');
-    listed = listed.map((e) => (e.id === 'plain-f' ? { ...e, alike: null } : e.alike && e.alike.key === MUSE ? { ...e, alike: muse(13) } : e));
+    listed = listed.map((e) => (e.id === 'plain-f' ? { ...e, alike: null } : e.alike && e.alike.key === MUSE ? { ...e, alike: muse(12) } : e));
     await sources.communityActivity();
     assert.deepStrictEqual(await mark('plain-f'), { alike_key: null, alike_count: null }, 'a mark Community took away is cleared');
-    assert.deepStrictEqual(await mark('quiet-moon-64'), { alike_key: MUSE, alike_count: 13 }, 'a new count replaces the old one');
+    assert.deepStrictEqual(await mark('quiet-moon-64'), { alike_key: MUSE, alike_count: 12 }, 'a new count replaces the old one');
     listed.push(paste('bad-key', 30, 'An odd mark', { key: 'not a key!', count: 3 }));
     await sources.communityActivity();
     assert.deepStrictEqual(await mark('bad-key'), { alike_key: null, alike_count: null }, 'a key this does not read is no mark');
@@ -108,7 +109,7 @@ const ME = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6VB0', FRIEND = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5
         assert.deepStrictEqual(signedOut.ids, ['plain-a', 'calm-peak-21', 'plain-b', 'plain-c', 'plain-d', 'plain-e', 'plain-f', 'bad-key'],
             'the newest of the key stands for it, nothing else is dropped or repeated');
         const card = signedOut.cards.find((c) => idOf(c) === 'calm-peak-21');
-        assert.strictEqual(card.more_alike, 12, 'thirteen alike: "12 more like this"');
+        assert.strictEqual(card.more_alike, 12, 'thirteen alike (Community count 12): "12 more like this", the count as it is');
         assert.strictEqual(card.alike_url, `https://openvibe.community/pastes?open=${MUSE}#alike-${MUSE}`, 'it opens Community’s list of them');
         assert.strictEqual(card.url, 'https://openvibe.community/p/calm-peak-21', 'the card still opens its own paste');
         assert.ok(signedOut.cards.filter((c) => idOf(c) !== 'calm-peak-21').every((c) => c.more_alike === undefined), 'only the key’s card says so');
@@ -130,13 +131,13 @@ const ME = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6VB0', FRIEND = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5
 
         // A new newest one, read fresh: it is the card, and every older row stands behind it.
         const newer = async (id, min) => {
-            listed.unshift(paste(id, min, `Muse invite code ${id.toUpperCase()}`, muse(14)));
+            listed.unshift(paste(id, min, `Muse invite code ${id.toUpperCase()}`, muse(13)));
             await sources.communityActivity();
         };
         await newer('new-top', 0.5);
         const fresh = await allPages();
         assert.deepStrictEqual(fresh.ids, ['new-top', 'plain-a', 'plain-b', 'plain-c', 'plain-d', 'plain-e', 'plain-f', 'bad-key'], 'the newest one leads');
-        assert.strictEqual(fresh.cards[0].more_alike, 13);
+        assert.strictEqual(fresh.cards[0].more_alike, 13, 'fourteen alike (count 13): "13 more like this"');
 
         // A newer one comes in while a reader is on page 2: the key's card they saw on page 1 is not shown again below.
         const seenTop = await allPages('', null, () => newer('newer-top', 0.25));
@@ -146,14 +147,24 @@ const ME = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6VB0', FRIEND = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5
         // The newest of a key below the first page, and a newer one comes in above it while the reader is on page 1: the
         // card the reader has not met yet still comes, once, in its place (the newest row below their page).
         await db.prepare("UPDATE feed_items SET alike_key = NULL, alike_count = NULL WHERE source_id IN ('new-top', 'newer-top')").run();
-        await db.prepare("UPDATE feed_items SET alike_key = ?, alike_count = 3 WHERE source_id IN ('plain-d', 'plain-e', 'plain-f')").run(TRAILS);
+        await db.prepare("UPDATE feed_items SET alike_key = ?, alike_count = 2 WHERE source_id IN ('plain-d', 'plain-e', 'plain-f')").run(TRAILS);
         const moved = await allPages('', null, async () => {
-            await db.prepare("UPDATE feed_items SET alike_key = ?, alike_count = 4 WHERE source_id = 'newer-top'").run(TRAILS);
+            await db.prepare("UPDATE feed_items SET alike_key = ?, alike_count = 3 WHERE source_id = 'newer-top'").run(TRAILS);
         });
         assert.deepStrictEqual(moved.ids, ['newer-top', 'new-top', 'plain-a', 'calm-peak-21', 'plain-b', 'plain-c', 'plain-d', 'bad-key'],
             'the key whose newest moved to an earlier page is still met once below, never dropped');
         assert.strictEqual(moved.ids.filter((id) => ['plain-d', 'plain-e', 'plain-f', 'newer-top'].includes(id)).length, 2,
             'one card from the page read before it moved, one below');
+        assert.strictEqual(moved.cards.find((c) => idOf(c) === 'plain-d').more_alike, 2, 'three alike (count 2) below: "2 more like this"');
+
+        // Count 1 (one more beside the newest, a mark markOf keeps): the older row stands behind, so the card says so.
+        const PAIR = 'a0b1c2d3e4f50617';
+        await db.prepare("UPDATE feed_items SET alike_key = ?, alike_count = 1 WHERE source_id IN ('plain-b', 'plain-c')").run(PAIR);
+        const pair = await allPages();
+        assert.deepStrictEqual(pair.ids, ['newer-top', 'new-top', 'plain-a', 'calm-peak-21', 'plain-b', 'bad-key'], 'the older of the pair stands behind');
+        const pairCard = pair.cards.find((c) => idOf(c) === 'plain-b');
+        assert.strictEqual(pairCard.more_alike, 1, 'two alike (count 1): "1 more like this", never a row left out unsaid');
+        assert.strictEqual(pairCard.alike_url, `https://openvibe.community/pastes?open=${PAIR}#alike-${PAIR}`);
     } finally {
         alikeContract.cardsKnown = false;
         server.close();

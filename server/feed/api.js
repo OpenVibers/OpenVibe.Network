@@ -346,12 +346,16 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         const folded = new Map();   // a watched card → the recording that took it (foldWatched)
         cards = foldCards(foldEpisodes(foldRestarts(foldWatched(oneCardPerThing(cards), folded), folded), folded), now());
         // The newest paste of a key is the card of them all: "N more like this", opening Community's list of them.
+        // Community's count already is how many more beside the newest (its activity/service.js, pastes/alike.js:
+        // thirteen alike → count 12), so it is the card's number as it is. The store folds the rest behind any mark, so
+        // any count the collector keeps (markOf: 1 or more) says so on the card.
         const alikeRows = new Map();
         for (const r of read.rows) if (foldsAlike(r)) alikeRows.set(`f:${r.source_service}:${r.source_type}:${r.source_id}`, r);
         for (const c of cards) {
             const r = !c.group && alikeRows.get(c.id);
-            if (!r || !(Number(r.alike_count) >= 2)) continue;
-            c.more_alike = Number(r.alike_count) - 1;
+            const more = r ? Number(r.alike_count) : NaN;
+            if (!r || !Number.isSafeInteger(more) || more < 1) continue;
+            c.more_alike = more;
             c.alike_url = alikeContract.alikeUrl(r.alike_key);
         }
         // A page is a stretch of time, newest first (11-23, the owner: "Timestamps are still screwed up all over in the
