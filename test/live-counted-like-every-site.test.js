@@ -5,6 +5,7 @@
 const assert = require('assert');
 const { getDb, initDb } = require('../server/db/database');
 const { createOpenStats } = require('../server/stats/open');
+const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
 
 (async () => {
     const db = await getDb();
@@ -17,9 +18,14 @@ const { createOpenStats } = require('../server/stats/open');
     const seen = db.prepare('INSERT INTO frame_visitor_days (day, host, visitors) VALUES (?, ?, ?)');
     await seen.run(day(1), 'openvibe.live', 30);
     await seen.run(day(2), 'openvibe.live', 25);
-    const fetchImpl = async (url) => String(url).includes('/internal/analytics-summary')
-        ? { ok: true, json: async () => ({ summary: { total_pageviews: Number(new URL(url).searchParams.get('days')) * 9000, total_unique_visitors: 20000, total_unique_users: 30 } }) }
-        : { ok: false, json: async () => ({}) };
+    // The visitor counter ran every day of the week (Tools had visitors on the other days).
+    for (const back of [0, 3, 4, 5, 6]) await seen.run(day(back), 'openvibe.tools', 4);
+    // Live's own analytics as its endpoint answers (test/helpers/live-analytics-summary.js): 9,000 requests a day,
+    // and the window's 20,000 visitors and 30 signed-in people all counted today.
+    const rows = new Map();
+    for (let back = 0; back < 60; back++) rows.set(day(back), { pageviews: 9000, unique_visitors: back ? 0 : 20000, unique_users: back ? 0 : 30 });
+    const summary = liveSummaryProducer(rows, { now: () => NOW });
+    const fetchImpl = async (url) => (String(url).includes('/internal/analytics-summary') ? summary(url) : { ok: false, json: async () => ({}) });
     const collect = (days) => createOpenStats({ db, selfToken: () => 'tok', liveUrl: 'http://live.test', prometheusUrl: 'http://prom.test', fetchImpl, now: () => NOW }).collect(days);
 
     const week = await collect(7);

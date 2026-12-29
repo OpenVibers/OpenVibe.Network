@@ -7,6 +7,7 @@ const assert = require('assert');
 const { getDb, initDb } = require('../server/db/database');
 const { createOpenStats } = require('../server/stats/open');
 const { SITES } = require('../server/frame/sites');
+const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
 
 (async () => {
     const db = await getDb();
@@ -40,14 +41,15 @@ const { SITES } = require('../server/frame/sites');
     await roll.run(day(8), 'openvibe.vision', -1, false, 9, 1, 9, 2);
 
     const sites = SITES.filter((s) => s.id !== 'wiki');
-    // Live's own analytics: it counts its own visits, and it has the window before this one.
-    const liveAnswer = async (url) => {
-        if (!String(url).includes('/internal/analytics-summary')) return { ok: false, json: async () => ({}) };
-        const d = Number(new URL(url).searchParams.get('days')) || 7;
-        return { ok: true, json: async () => ({ summary: { total_pageviews: d * 100, total_unique_visitors: 3, total_unique_users: 1 } }) };
+    // Live's own analytics, as its endpoint answers on its own clock: 100 views a day, so it has the window before this one.
+    const liveAnswer = (at) => {
+        const rows = new Map();
+        for (let back = 0; back < 40; back++) rows.set(new Date(at - back * DAY).toISOString().slice(0, 10), { pageviews: 100, unique_visitors: 3, unique_users: 1 });
+        const summary = liveSummaryProducer(rows, { now: () => at });
+        return async (url) => (String(url).includes('/internal/analytics-summary') ? summary(url) : { ok: false, json: async () => ({}) });
     };
     const stats = (over) => createOpenStats(Object.assign({
-        db, selfToken: () => 'tok', statusRows: () => [], now: () => NOW, fetchImpl: liveAnswer,
+        db, selfToken: () => 'tok', statusRows: () => [], now: () => NOW, fetchImpl: liveAnswer(NOW),
         p1Public: true, sites,
         // The scope the deployment configured for the P1 store: the sites the store is approved for.
         p1Sites: new Set(sites.map((s) => s.host).filter(Boolean)),
@@ -98,7 +100,7 @@ const { SITES } = require('../server/frame/sites');
     assert.ok(!crossingTool.daily.some((p) => p.day === tomorrow), 'and never adds a day the query did not read');
 
     // Three days later the new source has a count the page may say: it wins the window it counts.
-    const later = await stats({ now: () => NOW + 3 * DAY }).collect(7);
+    const later = await stats({ now: () => NOW + 3 * DAY, fetchImpl: liveAnswer(NOW + 3 * DAY) }).collect(7);
     assert.strictEqual(site(later, 'live').pageviews, 700, "one reported P1 day does not displace Live's full week total");
 
     // A previous window no site knows is unknown, never a measured zero.

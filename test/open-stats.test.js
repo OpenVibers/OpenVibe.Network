@@ -7,6 +7,7 @@ const http = require('http');
 const express = require('express');
 const { getDb, initDb } = require('../server/db/database');
 const { createOpenStats, render } = require('../server/stats/open');
+const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
 
 (async () => {
     const db = await getDb();
@@ -21,6 +22,12 @@ const { createOpenStats, render } = require('../server/stats/open');
     await hit.run(day(2), 'openvibe.chat', 15);
     await hit.run(day(10), 'openvibe.chat', 30);
     await hit.run(day(1), 'evil.example', 999);
+    const visitorDay = db.prepare('INSERT INTO frame_visitor_days (day, host, visitors) VALUES (?, ?, ?)');
+    await visitorDay.run(day(0), 'openvibe.tools', 8);
+    await visitorDay.run(day(3), 'openvibe.tools', 6);
+    await visitorDay.run(day(9), 'openvibe.tools', 5);
+    await visitorDay.run(day(1), 'evil.example', 100);
+    for (let back = 0; back < 14; back++) await visitorDay.run(day(back), 'openvibe.chat', 1);
     // Accounts: two this week, one the week before; a guest and a banned account never count.
     const user = db.prepare('INSERT INTO users (id, username, password_hash, created_at, is_anon, is_banned) VALUES (?, ?, ?, ?, ?, ?)');
     await user.run(9001, 'osa', 'x', at(1), 0, 0);
@@ -39,16 +46,16 @@ const { createOpenStats, render } = require('../server/stats/open');
     await mail.run('email_verification', 'b@openvibe.test', 'Confirm', 'failed', at(2));
     await mail.run('password_reset', 'c@openvibe.test', 'Reset', 'sent', at(20));
 
-    // Live's analytics and home numbers; Prometheus down.
-    const asked = [];
+    // Live's analytics (its own endpoint's answer over synthetic rollups: 500 views today, 300 a week ago) and home
+    // numbers; Prometheus down.
+    const liveRows = new Map([[day(0), { pageviews: 500, unique_visitors: 120, unique_users: 30 }], [day(7), { pageviews: 300, unique_visitors: 90, unique_users: 20 }]]);
+    const liveSummary = liveSummaryProducer(liveRows, { now: () => NOW });
     const fetchImpl = async (url, opts) => {
-        asked.push(String(url));
         const u = new URL(url);
         const json = (b, status = 200) => ({ ok: status < 400, status, json: async () => b });
         if (u.pathname === '/internal/analytics-summary') {
             assert.ok(/^Bearer /.test(opts.headers.Authorization), 'Live is asked with a service token');
-            const d = Number(u.searchParams.get('days'));
-            return json({ ok: true, summary: { total_pageviews: d === 7 ? 500 : 800, total_unique_visitors: 120, total_unique_users: 30 } });
+            return liveSummary(url);
         }
         if (u.pathname === '/api/home/hero') return json({ stats: { liveNow: 2, viewersNow: 9, streamers: 127, users: 437, chatMessages: 74680, vods: 829, weeklyActive: null } });
         throw new Error('down');
@@ -60,6 +67,9 @@ const { createOpenStats, render } = require('../server/stats/open');
     const site = (id) => d.sites.find((s) => s.id === id);
     assert.strictEqual(site('tools').pageviews, 60, 'a subdomain counts for its site');
     assert.deepStrictEqual(site('tools').daily.map((p) => p.n), [null, null, null, 20, null, null, 40], 'one point a day, oldest first; uncovered days unknown');
+    assert.strictEqual(site('tools').unique_visitors, 14, 'daily distinct visitors sum for the site');
+    assert.strictEqual(site('tools').visitors_prev, 5, 'the preceding window uses the same daily visitor counter');
+    assert.deepStrictEqual(site('tools').visitors_daily.map((p) => p.n), [0, 0, 0, 6, 0, 0, 8], 'visitor curve uses the already counted daily aggregates');
     assert.deepStrictEqual([site('chat').pageviews, site('chat').pageviews_prev, site('chat').change_pct], [15, 30, -50], 'against the window before');
     assert.deepStrictEqual([site('live').pageviews, site('live').pageviews_prev, site('live').unique_visitors, site('live').daily], [500, 300, 120, null], 'Live counts its own visits');
     assert.ok(!d.sites.some((s) => s.host === 'evil.example'), 'only OpenVibe sites');
@@ -112,6 +122,14 @@ const { createOpenStats, render } = require('../server/stats/open');
         const html = await page.text();
         assert.ok(html.includes('<h1>Every OpenVibe site\'s numbers</h1>'));
         assert.ok(html.includes('aria-current="page">7 days</a>'), 'the window is chosen in the address, without script');
+        // The page's own tabs stay three (a phone keeps them on its width); a Report overview window asked for in the
+        // address is one tab more, the current one.
+        const tabsOf = (h) => [...h.match(/<nav class="os-tabs"[^>]*>(.*?)<\/nav>/s)[1].matchAll(/>([^<]+)<\/a>/g)].map((m) => m[1]);
+        assert.deepStrictEqual(tabsOf(html), ['7 days', '30 days', '90 days'], 'the page keeps its three range tabs');
+        const overview = await (await fetch(`${base}/stats?days=28`)).text();
+        assert.deepStrictEqual(tabsOf(overview), ['7 days', '28 days', '30 days', '90 days'], 'an overview window is shown as one tab more');
+        assert.ok(overview.includes('aria-current="page">28 days</a>'), 'and it is the current one');
+        assert.deepStrictEqual(tabsOf(await (await fetch(`${base}/stats?days=1`)).text()), ['Today', '7 days', '30 days', '90 days'], 'a one-day window is today');
         assert.ok(/class="os-site".*<span class="os-pre">OpenVibe.<\/span>Tools<\/b>/s.test(html) && html.includes('openvibe.tools'), 'a card per site');
         assert.ok(html.includes('"@type":"Dataset"'), 'described as a dataset for search engines');
         assert.ok(stats.ttlMs === 5 * 60 * 1000, 'held five minutes (server/index.js keeps the 30-day window warm)');
@@ -122,6 +140,8 @@ const { createOpenStats, render } = require('../server/stats/open');
         const api = await fetch(`${base}/api/v1/stats?days=7`);
         assert.strictEqual(api.headers.get('access-control-allow-origin'), '*', 'open to every site and agent');
         assert.strictEqual((await api.json()).window_days, 7);
+        assert.strictEqual((await (await fetch(`${base}/api/v1/stats?days=28`)).json()).window_days, 28, 'the requested overview window is available');
+        assert.strictEqual((await (await fetch(`${base}/api/v1/stats?days=365`)).json()).window_days, 365, 'the year window is available');
         const csv = await (await fetch(`${base}/api/v1/stats/pageviews.csv?days=7`)).text();
         assert.ok(csv.startsWith('day,site,pageviews\n') && csv.includes(`${day(0)},openvibe.tools,40`));
         assert.strictEqual((await (await fetch(`${base}/api/v1/stats?days=12`)).json()).window_days, 30, 'an unknown window is 30 days');
@@ -168,6 +188,77 @@ const { createOpenStats, render } = require('../server/stats/open');
         // When it was counted is said in the reader's own zone (plan item 13): a <time data-ov-time> the theme loader rewrites.
         if (fresh && fresh.generated_at) assert.match(render(fresh, 7), /Updated every five minutes · <time datetime="[^"]+" data-ov-time="day">[^<]+ UTC<\/time>/);
     }
+    // The seven-day figures do not depend on the window shown (Tools: 40 today and 20 three days ago; Chat: 15 two
+    // days ago and 30 ten days ago; Live: its own 500 this week and 300 the week before), and every window is one
+    // the page offers.
+    for (const days of [1, 7, 28, 30, 90, 365]) {
+        const w = await stats.collect(days);
+        assert.strictEqual(w.window_days, days);
+        const of = (id) => w.sites.find((s) => s.id === id);
+        assert.deepStrictEqual([of('tools').opens_24h, of('tools').opens_7d, of('tools').opens_prev_7d], [40, 60, undefined], `${days} days: the Tools week is the week`);
+        assert.deepStrictEqual([of('chat').opens_7d, of('chat').opens_prev_7d, of('chat').growth_7d_pct], [15, 30, -50], `${days} days: the week before is seven days`);
+        assert.deepStrictEqual([of('live').opens_7d, of('live').opens_prev_7d], [500, 300], `${days} days: Live's week is its own`);
+    }
+    {
+        // Live's numbers cover exactly the window they are labelled with, or they are unavailable. Synthetic rollups for
+        // Live's own handler: 10 views and 10 visitors today, 20 yesterday, 1 a day before that for 400 days.
+        const rows = new Map();
+        for (let back = 0; back < 400; back++) {
+            const n = back === 0 ? 10 : back === 1 ? 20 : 1;
+            rows.set(day(back), { pageviews: n, unique_visitors: n, unique_users: 1 });
+        }
+        const liveOnly = (producer) => createOpenStats({ db, selfToken: () => 'tok', now: () => NOW, liveUrl: 'http://live.test',
+            fetchImpl: async (url) => (new URL(url).pathname === '/internal/analytics-summary' ? producer(url) : { ok: false, json: async () => null }) });
+        const real = liveOnly(liveSummaryProducer(rows, { now: () => NOW }));
+        const tuple = async (s, days) => { const l = (await s.collect(days)).sites.find((x) => x.id === 'live'); return [l.pageviews, l.unique_visitors, l.pageviews_prev]; };
+        // Live cannot answer one day's visitors (days=0 reads as 7): unavailable, never two days' worth.
+        assert.deepStrictEqual(await tuple(real, 1), [10, null, 20], 'today: today alone, and yesterday before it');
+        assert.deepStrictEqual(await tuple(real, 7), [35, 35, 7], 'seven days, not eight');
+        assert.deepStrictEqual(await tuple(real, 28), [56, 56, 28], 'twenty-eight days, not twenty-nine');
+        assert.deepStrictEqual(await tuple(real, 30), [58, 58, 30], 'thirty days, not thirty-one');
+        assert.deepStrictEqual(await tuple(real, 90), [118, 118, null], 'ninety days; Live has no window before them');
+        assert.deepStrictEqual(await tuple(real, 365), [null, undefined, null], 'Live stops at 90 days: a year is unavailable, not 91 days');
+        // Live's browsers' counter saw today alone (12 views): Live cannot answer a year, and one day is not a year.
+        await db.prepare('INSERT INTO frame_hits (day, host, hits) VALUES (?, ?, ?)').run(day(0), 'openvibe.live', 12);
+        const year = (await liveOnly(liveSummaryProducer(rows, { now: () => NOW })).collect(365)).sites.find((x) => x.id === 'live');
+        assert.deepStrictEqual([year.pageviews, year.pageviews_prev], [null, null], 'a year the counters do not cover is unknown, not one day');
+        assert.deepStrictEqual([year.opens_24h, year.opens_7d], [12, 35], "today's count is today's, and the week stays Live's own");
+        // The same for a window Live could answer but did not (Live down): the partial beacon is not the month.
+        const down = (await liveOnly(async () => ({ ok: false, status: 503, json: async () => null })).collect(30)).sites.find((x) => x.id === 'live');
+        assert.deepStrictEqual([down.pageviews, down.pageviews_prev, down.opens_7d], [null, null, undefined], 'one day is not a month or a week');
+        await db.prepare('DELETE FROM frame_hits WHERE day = ? AND host = ?').run(day(0), 'openvibe.live');
+        // A clock moved on: Live's answer is from the day before (computed before midnight, so without today's row).
+        // The day it did not count is unknown; the window before, which it did count, stays.
+        const yesterdays = new Map([...rows].filter(([d]) => d !== day(0)));
+        const behind = liveOnly(liveSummaryProducer(yesterdays, { now: () => NOW - 86400000 }));
+        assert.deepStrictEqual(await tuple(behind, 7), [null, null, 7], "yesterday's answer is not today's window");
+        // A Live from before the daily series: its days cannot be checked, so nothing is published under a label.
+        const old = liveOnly(liveSummaryProducer(rows, { now: () => NOW, daily: false }));
+        assert.deepStrictEqual(await tuple(old, 7), [null, undefined, null], 'an answer without its days is unavailable');
+    }
+    {
+        // The window's coins and accounts are its UTC days (noon UTC now): a 10-coin credit and an account from 18:00
+        // yesterday are yesterday's, in the comparison, never in today's tile.
+        await db.prepare('INSERT INTO users (id, username, password_hash, created_at, is_anon, is_banned) VALUES (?, ?, ?, ?, ?, ?)').run(9007, 'osd', 'x', `${day(1)} 18:00:00`, 0, 0);
+        await db.prepare('INSERT INTO coin_transactions (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(9007, 10, 'test', `${day(1)} 18:00:00`);
+        await db.prepare('INSERT INTO coin_transactions (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').run(9007, 4, 'test', `${day(0)} 06:00:00`);
+        const fresh = () => createOpenStats({ db, now: () => NOW, fetchImpl: async () => ({ ok: false }) });
+        const today = await fresh().collect(1);
+        assert.deepStrictEqual([today.coins.earned_window, today.coins.earned_prev, today.coins.daily], [4, 10, [{ day: day(0), n: 4 }]], "today's coins are today's UTC day, and yesterday's whole day before it");
+        assert.deepStrictEqual([today.accounts.new, today.accounts.prev], [0, 2], "today's accounts against all of yesterday's");
+        const week = await fresh().collect(7);
+        assert.strictEqual(week.coins.earned_window, week.coins.daily.reduce((a, p) => a + p.n, 0), 'the tile is the sum of its days');
+        assert.strictEqual(week.accounts.new, 3, 'an account from any hour of the first day is in the window');
+        await db.prepare('DELETE FROM coin_transactions WHERE user_id = ?').run(9007);
+        await db.prepare('DELETE FROM users WHERE id = ?').run(9007);
+    }
+    // An unobserved day is unknown; the counter may have been silent that day.
+    await db.prepare('DELETE FROM frame_visitor_days WHERE day = ? AND host = ?').run(day(5), 'openvibe.chat');
+    const incomplete = await createOpenStats({ db, now: () => NOW, fetchImpl: async () => ({ ok: false }) }).collect(7);
+    const incompleteTools = incomplete.sites.find((s) => s.id === 'tools');
+    assert.strictEqual(incompleteTools.unique_visitors, null, 'a partial visitor window has no total');
+    assert.strictEqual(incompleteTools.visitors_daily[1].n, null, 'the missing day is a gap, not zero');
+    assert.strictEqual(incompleteTools.visitors_prev, 5, 'a complete preceding window remains available');
     // Nothing answered yet: the page still renders, saying so.
     assert.ok(render(null, 30).includes('The numbers are being gathered'));
     // A change of 1,000 % or more reads as a multiple (the owner's shot of /stats, 11-15: "10773%").
