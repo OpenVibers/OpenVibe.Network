@@ -1189,5 +1189,5 @@ MIT (`license` in [package.json](package.json)).
 <!-- versions:start -->
 - openvibe-contracts: v0.520.0
 - openvibe-sdk: v0.263.0
-- openvibe-shared: v4.574.0
+- openvibe-shared: v4.576.0
 <!-- versions:end -->
