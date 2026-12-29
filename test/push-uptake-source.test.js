@@ -65,6 +65,13 @@ const pushRoutes = require('../server/push/routes');
         await assert.rejects(pushService.subscribe(ann, { endpoint: 'https://127.0.0.1/x', keys }, { source: 'follow_offer' }));
         assert.strictEqual((await counts()).follow_offer, 2);
 
+        // The table's migration has a number of its own: the SDK refuses two migrations with one number before
+        // applying either, and Network migrates at startup (server/db/database.js).
+        const files = fs.readdirSync(path.join(__dirname, '../migrations')).filter((f) => f.endsWith('.sql'));
+        const mine = files.filter((f) => f.endsWith('_push_uptake_daily.sql'));
+        assert.strictEqual(mine.length, 1);
+        assert.deepStrictEqual(files.filter((f) => f.slice(0, 4) === mine[0].slice(0, 4)), mine, 'no other migration shares its number');
+
         // Nothing personal stored: a day, a source and a number.
         const cols = (await db.prepare("SELECT column_name FROM information_schema.columns WHERE table_name = 'push_uptake_daily' AND table_schema = current_schema() ORDER BY column_name").all()).map((r) => r.column_name);
         assert.deepStrictEqual(cols, ['added', 'day', 'source']);
@@ -79,13 +86,16 @@ const pushRoutes = require('../server/push/routes');
         assert.strictEqual(bs.measure, 'source');
         assert.strictEqual(bs.counted_since, old);
         assert.deepStrictEqual(pick(bs.this_week), { follow_offer: 2, bell: 2, settings: 1, unknown: 3, total: 8 });
-        assert.deepStrictEqual(pick(bs.last_week), { follow_offer: 4, bell: 0, settings: 0, unknown: 1, total: 5 });
+        // The bell and settings were first said today: the week before is not counted for them (null), not 0.
+        const today = new Date().toISOString().slice(0, 10);
+        assert.deepStrictEqual(bs.since, { follow_offer: old, bell: today, settings: today, unknown: old, total: old });
+        assert.deepStrictEqual(pick(bs.last_week), { follow_offer: 4, bell: null, settings: null, unknown: 1, total: 5 });
         assert.ok(!JSON.stringify(bs).includes('usr_pu'), 'counts only');
 
         // The panel leads with the offer's devices.
         const js = fs.readFileSync(path.join(__dirname, '../public/js/admin/analytics.js'), 'utf8');
         assert.match(js, /Turned on from the Follow offer/);
-        assert.match(js, /bs\.this_week\.follow_offer/);
+        assert.match(js, /num\(bs\.this_week, 'follow_offer'\)/);
         console.log('push uptake by source: all checks passed');
     } finally {
         srv.close();

@@ -54,13 +54,31 @@ async function card(fa) {
     text = await card({ uptake_hours: 24, this_week: { from: 'x' }, last_week: {}, now: { people_with_push: 1, devices: 2 }, by_source: bs });
     assert.match(text, /Turned on from the Follow offer: not counted yet/);
     assert.doesNotMatch(text, /Follow offer: 0 devices/);
-    assert.match(text, /The bell 1 0/, 'the other sources are shown');
+    // The rows themselves: a week nobody measured is "not counted", never 0 (the offer both weeks; the others the week
+    // before the first day they were counted).
+    assert.strictEqual(bs.this_week.follow_offer, null);
+    assert.strictEqual(bs.last_week.follow_offer, null);
+    assert.match(text, /The Follow offer not counted not counted The bell/, 'the Follow row is not counted, not 0 0');
+    assert.doesNotMatch(text, /The Follow offer 0/);
+    assert.match(text, new RegExp(`The bell 1 \\(from ${today}\\) not counted A settings page not counted not counted Not said 1 \\(from ${today}\\) not counted All 2 \\(from ${today}\\) not counted`));
 
     // The offer says its source: from then on it is counted, zeros included.
     await pushService.subscribe(ann, dev(3), { source: 'follow_offer' });
     bs = (await followAlertUptake(db)).by_source;
     assert.strictEqual(bs.offer_counted_since, today);
     text = await card({ uptake_hours: 24, this_week: { from: 'x' }, last_week: {}, now: { people_with_push: 1, devices: 3 }, by_source: bs });
-    assert.match(text, new RegExp(`Turned on from the Follow offer: 1 devices in the last 7 days · 0 the 7 before\\. Counted since ${today}`));
+    assert.match(text, new RegExp(`Turned on from the Follow offer: 1 devices in the last 7 days · not counted the 7 before\\. Counted since ${today}`));
+    assert.match(text, new RegExp(`The Follow offer 1 \\(from ${today}\\) not counted The bell`));
+
+    // A source counted since before the previous week shows a measured 0 as 0.
+    const longAgo = new Date(Date.now() - 20 * 86400000).toISOString().slice(0, 10);
+    await db.prepare("INSERT INTO push_uptake_daily (day, source, added) VALUES (?, 'bell', 1)").run(longAgo);
+    bs = (await followAlertUptake(db)).by_source;
+    assert.strictEqual(bs.since.bell, longAgo);
+    assert.strictEqual(bs.last_week.bell, 0);
+    assert.strictEqual(bs.last_week.follow_offer, null);
+    text = await card({ uptake_hours: 24, this_week: { from: 'x' }, last_week: {}, now: { people_with_push: 1, devices: 3 }, by_source: bs });
+    assert.match(text, /The bell 1 0 A settings page not counted not counted Not said 1 0 All 3 0/);
+    assert.match(text, new RegExp(`The Follow offer 1 \\(from ${today}\\) not counted`));
     console.log('push uptake before a source is said: all checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });
