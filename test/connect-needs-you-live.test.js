@@ -48,7 +48,9 @@ async function openPage(rowsAtRender, { stored = TOK_ME } = {}) {
         setInterval: (fn) => { tick = fn; return 1; }, setTimeout: () => 0, clearTimeout() {},
         fetch: (url, opts = {}) => { sent.push({ url: String(url), opts }); return answer(String(url), opts); },
     };
-    Object.defineProperty(document, 'cookie', { get: () => jar, set: (v) => { jar = v; }, configurable: true });
+    // `afterRead`: run once right after the page's next read of the cookie (another tab's write landing between two reads).
+    let afterRead = null;
+    Object.defineProperty(document, 'cookie', { get: () => { const v = jar; if (afterRead) { const f = afterRead; afterRead = null; f(); } return v; }, set: (v) => { jar = v; }, configurable: true });
     vm.createContext(ctx);
     vm.runInContext(JS, ctx);
     document.dispatchEvent(new window.Event('DOMContentLoaded'));
@@ -71,6 +73,10 @@ async function openPage(rowsAtRender, { stored = TOK_ME } = {}) {
         flushTick: async () => { tick(); await flush(); },
         cookie: () => jar,
         setCookie: (v) => { jar = v; },
+        afterNextRead: (fn) => { afterRead = fn; },
+        answerWith: (fn) => { answer = fn; },
+        tick: () => tick(),
+        flush,
         sent,
     };
 }
@@ -197,6 +203,25 @@ async function openPage(rowsAtRender, { stored = TOK_ME } = {}) {
         assert.deepStrictEqual(r.rows(), [], `${status}: A’s rows go at the switch`);
         assert.strictEqual(r.section().hidden, true);
     }
+    // Review 12-28 (07cfbc38) point 2: on A's page opened with nothing waiting, the look checks the page cookie (A),
+    // another tab switches to B right after that read, and back to A before the answer. Before, api() read the cookie
+    // again and the look went as B: B's private asks came back, the cookie was A's again by then, and they were painted
+    // on A's page. Now the look goes as the session it checked.
+    {
+        const r = await openPage([]);
+        r.afterNextRead(() => r.setCookie(`ov_token=${TOK_B}`));
+        r.answerWith(async (_url, opts) => {
+            r.setCookie(`ov_token=${TOK_ME}`);          // the other tab switches back before the answer lands
+            const asB = opts.headers.Authorization === `Bearer ${TOK_B}`;
+            return { ok: true, status: 200, text: async () => JSON.stringify({ approvals: [asB ? ask('apr_b', 'B’s private ask') : ask('apr_a', 'A’s ask')] }) };
+        });
+        r.tick();
+        await r.flush();
+        const look = r.sent[r.sent.length - 1];
+        assert.strictEqual(look.opts.headers.Authorization, `Bearer ${TOK_ME}`, 'the look goes as the session it checked');
+        assert.deepStrictEqual(r.rows(), ['A’s ask'], 'nothing of B’s on A’s page');
+    }
+
     // A renewal of the same session (another token for account 7) is still the page's account: its rows are painted.
     {
         const r = await openPage([]);

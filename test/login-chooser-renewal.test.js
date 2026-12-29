@@ -130,6 +130,8 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
         setSsoMarkCookie: () => { mark = 'p1'; return 'p1'; }, settleSsoMarkCookie: (v) => { settledMark = v; }, ssoMarkCookie: unsettled,
         // The real cookies, run against the real /sso/sync: test/silent-sso-stale-cookie.test.js.
         ssoMarkValue: () => mark,
+        // The bound mark names the token its ov_sso is ('b:<token>' here; the real hash in test/silent-sso-stale-cookie.test.js).
+        ssoMarkNamesToken: async (m, t) => !!t && m === `b:${t}`,
         saveAccount: (user, token) => {
             const list = JSON.parse(store.get('openvibe_accounts') || '[]').filter((a) => a.id !== user.id);
             const entry = { id: user.id, username: user.username, token };

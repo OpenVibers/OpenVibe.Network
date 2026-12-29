@@ -263,7 +263,7 @@ const { newUserSubjectId } = require('../server/identity/subjects');
             };
             const cookies = new Map([['ov_sso_unsettled', ssoMarkFor(B)]]);
             const ctx = {
-                location: { protocol: 'https:' }, API_BASE: 'https://openvibe.network', String, RegExp,
+                location: { protocol: 'https:' }, API_BASE: 'https://openvibe.network', String, RegExp, crypto: globalThis.crypto, TextEncoder, btoa,
                 localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
                 fetch: async () => { throw new TypeError('Failed to fetch'); },
                 document: {},
@@ -273,7 +273,7 @@ const { newUserSubjectId } = require('../server/identity/subjects');
                 set: (line) => { const nv = line.split(';')[0]; const k = nv.slice(0, nv.indexOf('=')), v = nv.slice(nv.indexOf('=') + 1); if (!v || /max-age=0(?:;|$)/.test(line)) cookies.delete(k); else cookies.set(k, v); },
             });
             vm.createContext(ctx);
-            vm.runInContext(['ssoMarkSameSite', 'setSsoMarkCookie', 'settleSsoMarkCookie', 'ssoMarkCookie', 'ssoMarkValue', 'pageCookieToken', 'mirrorSsoCookie'].map(fn).join('\n')
+            vm.runInContext(['ssoMarkSameSite', 'setSsoMarkCookie', 'settleSsoMarkCookie', 'ssoMarkCookie', 'ssoMarkValue', 'ssoMarkNamesToken', 'pageCookieToken', 'mirrorSsoCookie'].map(fn).join('\n')
                 + "\nconst SSO_UNSETTLED = 'ov_sso_unsettled';\nthis.ssoMarkCookie = ssoMarkCookie; this.mirrorSsoCookie = mirrorSsoCookie;", ctx);
             assert.strictEqual(ctx.ssoMarkCookie(), true, 'the server’s mark is a mark');
             assert.strictEqual(await ctx.mirrorSsoCookie(), null, 'offline: no answer');
@@ -288,7 +288,7 @@ const { newUserSubjectId } = require('../server/identity/subjects');
             const jar = jarOf({ ov_token: B, ov_sso: B });
             let afterRead = null;
             const page = {
-                location: { protocol: 'https:' }, API_BASE: base, String, RegExp, JSON, decodeURIComponent,
+                location: { protocol: 'https:' }, API_BASE: base, String, RegExp, JSON, decodeURIComponent, crypto: globalThis.crypto, TextEncoder, btoa,
                 localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
                 document: {},
             };
@@ -321,7 +321,7 @@ const { newUserSubjectId } = require('../server/identity/subjects');
                 return answer;
             };
             vm.createContext(page);
-            vm.runInContext(['ssoMarkSameSite', 'setSsoMarkCookie', 'settleSsoMarkCookie', 'ssoMarkCookie', 'ssoMarkValue', 'pageCookieToken', 'mirrorSsoCookie'].map(fn).join('\n')
+            vm.runInContext(['ssoMarkSameSite', 'setSsoMarkCookie', 'settleSsoMarkCookie', 'ssoMarkCookie', 'ssoMarkValue', 'ssoMarkNamesToken', 'pageCookieToken', 'mirrorSsoCookie'].map(fn).join('\n')
                 + "\nconst SSO_UNSETTLED = 'ov_sso_unsettled';\nthis.mirrorSsoCookie = mirrorSsoCookie;", page);
             const syncB = page.mirrorSsoCookie();
             await new Promise((r) => setImmediate(r));
@@ -502,6 +502,34 @@ const { newUserSubjectId } = require('../server/identity/subjects');
             page.fetch = answered(null);
             assert.strictEqual((await page.mirrorSsoCookie()).settled, true, 'asked again: settled');
             assert.deepStrictEqual([jar.get('ov_sso'), jar.get('ov_sso_unsettled')], [undefined, undefined]);
+
+            // Review 12-28 (07cfbc38) point 4: the page reads its page cookie (C), another tab switches it to B before the
+            // browser sends the request, and back to C before the answer lands. The request carried B: the answer wrote
+            // B's ov_sso and the mark bound to B. The page's last check reads C again. Before, the page settled that mark
+            // (it was this answer's own), and a hidden frame on C's browser got B's code. Now the mark must name the token
+            // the page read: B's mark is not C's, so it stays unsettled, and asking again makes ov_sso C.
+            jar.set('ov_token', C);
+            page.fetch = async (url, opts) => {
+                jar.set('ov_token', B);                 // another tab's switch, after the page read C
+                const res = await fetch(url, { method: opts.method, body: opts.body, headers: { ...opts.headers, cookie: jar.header(), 'sec-fetch-site': 'same-origin', origin: base } });
+                jar.apply(res.headers.getSetCookie());
+                jar.set('ov_token', C);                 // and back, before the answer is read
+                const body = await res.json();
+                return { ok: res.ok, status: res.status, json: async () => body };
+            };
+            const flipped = await page.mirrorSsoCookie();
+            assert.deepStrictEqual([flipped.signedIn, flipped.settled], [true, false], 'B’s answer does not settle C’s page');
+            assert.deepStrictEqual([jar.get('ov_token'), jar.get('ov_sso'), ssoMarkNames(jar.get('ov_sso_unsettled'), B)], [C, B, true], 'B’s ov_sso, marked, beside C’s page cookie');
+            assert.notStrictEqual(jar.get('ov_sso_settled'), jar.get('ov_sso_unsettled'), 'B’s mark is not settled');
+            assert.strictEqual((await silentSet(jar.header(true), 'iframe')).code, null, 'no code for B on C’s browser');
+            assert.strictEqual((await silentSet(jar.header(true), '')).code, null, 'nor without fetch metadata');
+            assert.strictEqual(await seenAs(jar), null, '/sso/check shows no one');
+            // Asked again with nothing else out (settleSsoCookie, carrySessionCookies retry): ov_sso is C, settled.
+            page.fetch = answered(null);
+            assert.strictEqual((await page.mirrorSsoCookie()).settled, true, 'asked again: settled');
+            assert.deepStrictEqual([jar.get('ov_sso'), ssoMarkNames(jar.get('ov_sso_unsettled'), C), jar.get('ov_sso_settled') === jar.get('ov_sso_unsettled')], [C, true, true], 'C’s mark, settled');
+            assert.ok((await silentSet(jar.header(true), 'iframe')).code, 'C signs in silently');
+            assert.strictEqual(await seenAs(jar), 'silentstalec');
         }
         // A bound mark is one answer's: a settling written for another answer for the same ov_sso counts for nothing, and
         // the earlier form (the SHA-256 of the token alone, the same for every answer) is no bound mark any more.

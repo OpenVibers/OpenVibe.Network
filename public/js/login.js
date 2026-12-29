@@ -232,6 +232,21 @@ function ssoMarkCookie() {
 function ssoMarkValue() {
     try { return (String(document.cookie || '').match(/(?:^|; )ov_sso_unsettled=([^;]*)/) || [])[1] || ''; } catch { return null; }
 }
+// Whether a bound mark ('<nonce>.<hash>', server/auth/session.js ssoMarkFor) names this page cookie token: the hash is the
+// SHA-256 of the nonce, a dot and the ov_sso token the answer wrote. The request carries whatever the page cookie is
+// when the browser sends it, which another tab can move after the page read it (and back before the answer): the answer
+// then wrote another account's ov_sso, and its mark names that account, not the token the page read. False when it
+// cannot be told (no Web Crypto): that mark is then left unsettled, signing no one in.
+async function ssoMarkNamesToken(mark, token) {
+    const m = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/.exec(String(mark || ''));
+    if (!m || !token) return false;
+    try {
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${m[1]}.${token}`)));
+        let bin = '';
+        for (let i = 0; i < digest.length; i++) bin += String.fromCharCode(digest[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === m[2];
+    } catch { return false; }
+}
 
 function clearLocalAuthState() {
     forgetRegistered();
@@ -1008,8 +1023,13 @@ async function mirrorSsoCookie() {
     // Another /sso/sync answer can land between this answer's Set-Cookie and this line: an earlier request's, late, which
     // wrote the account before back to ov_sso with its own mark. Its mark is not this one, so it stays, and that ov_sso
     // signs no one in until it is asked again.
-    const mark = ssoMarkValue();
     const expected = body && typeof body.mark === 'string' && body.mark ? body.mark : null;
+    // The mark must name the token this page read and checks below, not only be this answer's: the browser sends the page
+    // cookie as it is when the request leaves, and another tab can switch it to B after the read and back to A before
+    // the answer. That answer wrote B's ov_sso and B's mark; settling it would let a hidden frame on A's browser get B's
+    // code. Checked before the reads below, so nothing waits between them and the settling.
+    const forSent = expected ? await ssoMarkNamesToken(expected, sent) : true;
+    const mark = ssoMarkValue();
     // When it cleared ov_sso it cleared the mark the request carried too, so only no mark (or this request's own) shows
     // nothing came since. Any other came after: a bound mark or the server's 'stale' one (a page load's refusal,
     // server/auth/session.js SSO_STALE_MARK), maybe over a late answer's ov_sso, or another request's page mark, which
@@ -1017,7 +1037,7 @@ async function mirrorSsoCookie() {
     // Settled, a bound mark is settled (ov_sso_settled, never a delete); a cleared one needs nothing. Either way an answer
     // landing after this read leaves its own mark standing: one bound to another ov_sso is not the value settled here, and
     // its answer cleared ov_sso_settled beside it.
-    const settled = !!body && pageCookieToken() === sent && (expected ? mark === expected : (!mark || mark === own));
+    const settled = !!body && forSent && pageCookieToken() === sent && (expected ? mark === expected : (!mark || mark === own));
     if (settled) {
         if (expected) settleSsoMarkCookie(expected);
         try { localStorage.removeItem(SSO_UNSETTLED); } catch { /* private mode */ }

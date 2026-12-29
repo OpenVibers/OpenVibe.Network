@@ -39,7 +39,9 @@
     function api(path, opts) {
         opts = opts || {};
         var headers = { 'Content-Type': 'application/json' };
-        var t = token();
+        // opts.token: the session a caller already checked (watchApprovals). The cookie is read again otherwise, and
+        // another tab can move it in between: the request would then go as an account the caller never checked.
+        var t = opts.token || token();
         if (t) headers.Authorization = 'Bearer ' + t;
         return fetch(API + path, {
             method: opts.method || 'GET',
@@ -328,8 +330,10 @@
             var mine = ++asked;
             // The look goes with the Bearer alone, never the cookies: a look that renews the session answers with both
             // session cookies, and one that lands after a sign-out would write them back (signed in again, here and on
-            // every site). With credentials 'omit' the browser neither sends nor stores a cookie for it.
-            api('/approvals?state=pending', { credentials: 'omit' }).then(function (out) {
+            // every site). With credentials 'omit' the browser neither sends nor stores a cookie for it. It goes as `as`,
+            // the session just checked: api() reading the cookie again could find another account there (a switch in
+            // another tab between the two reads, and back before the answer), whose asks would then be painted here.
+            api('/approvals?state=pending', { credentials: 'omit', token: as }).then(function (out) {
                 // A read that left before the one already shown says nothing newer; a reply without a list is no answer.
                 if (mine <= painted || !out || !Array.isArray(out.approvals)) return;
                 // Answered after the page cookie left the page's account (signed out or switched while it was out): not
