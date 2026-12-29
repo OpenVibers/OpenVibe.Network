@@ -55,14 +55,17 @@ function createPictures({ privateKey = '', baseUrl = 'https://openvibe.network',
         return `${base}/api/v1/feed/picture?u=${encodeURIComponent(s)}&s=${sign(s)}`;
     }
     const media = (m) => (m && typeof m === 'object' && m.thumb ? { ...m, thumb: addressOf(m.thumb), ...(m.preview && !ours(m.preview) ? { preview: undefined } : {}) } : m);
-    /** A card as the page sends it: its picture and its group's pictures on an address every site can show. */
+    // The person's face too (12-29): somebody who signed in with Google or Twitch and never chose a picture here has it there,
+    // and every site's img-src blocked it, so their cards had no face.
+    const face = (o) => (o && o.actor && o.actor.avatar ? { ...o, actor: { ...o.actor, avatar: addressOf(o.actor.avatar) } } : o);
+    /** A card as the page sends it: its picture, its group's pictures and the faces on an address every site can show. */
     function card(c) {
         if (!c || typeof c !== 'object') return c;
-        const out = { ...c };
+        const out = { ...face(c) };
         if (out.media) out.media = media(out.media);
         if (out.media && out.media.preview === undefined) delete out.media.preview;
         if (out.group && Array.isArray(out.group.items)) {
-            out.group = { ...out.group, items: out.group.items.map((it) => (it && it.media ? { ...it, media: media(it.media) } : it)) };
+            out.group = { ...out.group, items: out.group.items.map((it) => face(it && it.media ? { ...it, media: media(it.media) } : it)) };
             for (const it of out.group.items) if (it && it.media && it.media.preview === undefined) delete it.media.preview;
         }
         return out;
