@@ -90,6 +90,21 @@ const sign = (sub, opts = {}) => jwt.sign({ sub, id: sub, username: 'u' }, keys.
         assert.strictEqual(r.status, 401, `${label} cannot start a sign-in to another client`);
     }
 
+    // ── Whom a person follows is read only with their own session ────
+    // The profile card says whether the caller follows this person. An app holding the person's id_token (or any other
+    // token Network signs for another reader, or a typed one) is not that person here: the card says false for it.
+    await db.prepare('INSERT INTO follows (follower_id, followed_id) VALUES (7, 8)').run();
+    const card = (id, token) => fetch(`${base}/api/auth/users/${id}/card`, { headers: token ? { authorization: `Bearer ${token}` } : {} })
+        .then(async (x) => ({ status: x.status, body: await x.json().catch(() => ({})) }));
+    r = await card(8, signToken(user7, keys.privateKey, config));
+    assert.deepStrictEqual([r.status, r.body.user && r.body.user.is_following], [200, true], 'the follower\'s own session sees it follows');
+    r = await card(8);
+    assert.deepStrictEqual([r.status, r.body.user.is_following], [200, false], 'no token: not following');
+    for (const [label, token] of Object.entries({ ...foreign, 'a FedCM assertion': assertion })) {
+        r = await card(8, token);
+        assert.deepStrictEqual([r.status, r.body.user.is_following], [200, false], `${label} cannot read whom the person follows`);
+    }
+
     // POST /internal/verify-token (key-only, no caller left) was deleted when the shared key was retired (plan T2):
     // services verify tokens offline against the JWKS. The gate answers before routing, so the removed path
     // is indistinguishable from every other unauthenticated internal call: 401, no route behind it.
@@ -120,6 +135,9 @@ const sign = (sub, opts = {}) => jwt.sign({ sub, id: sub, username: 'u' }, keys.
     await db.prepare("UPDATE users SET token_valid_after = ov_now() WHERE id = 8").run();
     const stale = jwt.sign({ sub: 8, id: 8, username: 'changed', iat: Math.floor(Date.now() / 1000) - 600 }, keys.privateKey, { algorithm: 'RS256', issuer: ISSUER, expiresIn: '1h' });
     assert.ok((await verifySession(stale, ctx)).error, 'the session guard refuses the revoked token');
+    await db.prepare('INSERT INTO follows (follower_id, followed_id) VALUES (8, 7)').run();
+    assert.strictEqual((await card(7, stale)).body.user.is_following, false, 'nor can a revoked token read whom the person follows');
+    assert.strictEqual((await card(7, jwt.sign({ sub: 8, id: 8, username: 'changed', iat: Math.floor(Date.now() / 1000) + 5 }, keys.privateKey, { algorithm: 'RS256', issuer: ISSUER, expiresIn: '1h' }))).body.user.is_following, true, 'a session signed after the change can');
     r = await post('/oauth/confirm', { token: stale, client_id: 'live', redirect_uri: REDIRECT });
     assert.strictEqual(r.status, 401, 'a revoked token cannot start an OAuth sign-in');
     r = await post('/oauth/token', { grant_type: 'refresh_token', client_id: 'live', client_secret: 'live-secret', refresh_token: t.body.refresh_token });
