@@ -32,7 +32,7 @@
  * anyone (no message, no consent), and its peer read (chat.dm-peers-result@1) only says that a conversation
  * exists, so it cannot say the seen person chose the viewer. The follow part is Network's own user_follows
  * ('channel' targets are the owner's subject), the friend part user_friends (both directions active); a
- * person who blocked the viewer is left out first.
+ * block between the two, whoever made it, leaves the person out first.
  *
  * Tests: test/presence.test.js.
  */
@@ -221,6 +221,8 @@ async function update(db, subject, body, { nowMs = Date.now(), streaming = false
         await announce(db, after, publicView(after, { nowMs, self: false, streaming }), nowMs);
         view = publicView(after, { nowMs, self: true, streaming });
     });
+    // "Show my status" or Invisible may have changed: the footer's list stops using what it read before (frame/seen.js).
+    if (body.show_status !== undefined || body.state !== undefined) seen.choicesChanged();
     return view;
 }
 
@@ -228,14 +230,16 @@ async function update(db, subject, body, { nowMs = Date.now(), streaming = false
  * Who may see a person's status: the people that person follows, or is mutual friends with. The rule reads
  * from the person seen, never from the viewer: following someone, or opening a DM with them, does not let you
  * see them, so a stranger cannot follow or message their way into anyone's status. A person who blocked the
- * viewer is never shown to them, whatever else connects them: a block ends the pair's follows and friendship
- * (identity/blocks.js), and a row left beside a block still shows nothing.
+ * viewer, or whom the viewer blocked, is never shown to them, whatever else connects them: a block ends the pair's
+ * follows and friendship (identity/blocks.js), and a row left beside a block still shows nothing.
  */
 async function allowedFor(db, viewer, candidates) {
     const allowed = new Set();
-    const blockedBy = new Set((await db.prepare(`SELECT blocker_subject FROM user_blocks WHERE blocked_subject = ? AND active = 1 AND blocker_subject = ANY(?)`)
-        .all(viewer, candidates)).map((r) => r.blocker_subject));
-    const others = candidates.filter((s) => !blockedBy.has(s));
+    // Either way: a person who blocked the viewer, and a person the viewer blocked.
+    const blocked = new Set((await db.prepare(`SELECT blocker_subject AS s FROM user_blocks WHERE blocked_subject = ? AND active = 1 AND blocker_subject = ANY(?)
+        UNION SELECT blocked_subject AS s FROM user_blocks WHERE blocker_subject = ? AND active = 1 AND blocked_subject = ANY(?)`)
+        .all(viewer, candidates, viewer, candidates)).map((r) => r.s));
+    const others = candidates.filter((s) => !blocked.has(s));
     if (!others.length) return [];
     // They follow the viewer ('channel' targets are the owner's subject).
     const followers = await db.prepare(`SELECT follower_subject FROM user_follows WHERE target_type = 'channel' AND target_id = ? AND active = 1 AND follower_subject = ANY(?)`)
@@ -283,16 +287,19 @@ function parseSubjects(input) {
     return [...new Set(list)];
 }
 
-/** Default live set: Live's public list over loopback, mapped to Network subjects, cached 30 s. */
+/**
+ * Default live set: Live's public list over loopback, mapped to Network subjects, cached 30 s. A Live that answers
+ * an error or does not answer keeps the last set and is asked again only after the same 30 s, so an outage does not
+ * make every heartbeat wait on it; callers that arrive while a read is under way share that one read.
+ */
 function createLiveSource({ db, config, fetchImpl, now }) {
     let cache = { at: 0, value: new Set() };
-    return async function streamingSubjects() {
-        const t = now();
-        if (t - cache.at < LIVE_TTL_MS) return cache.value;
+    let inflight = null;
+    async function read(t) {
         const base = String((config.services && config.services.live && config.services.live.internalUrl) || 'http://127.0.0.1:3000').replace(/\/+$/, '');
         try {
             const res = await fetchImpl(`${base}/api/streams`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(2000) });
-            if (!res.ok) return cache.value;
+            if (!res.ok) { cache = { at: t, value: cache.value }; return cache.value; }
             const body = await res.json();
             const liveIds = [...new Set((Array.isArray(body.streams) ? body.streams : []).filter((s) => s && s.is_live && s.user_id != null).map((s) => String(s.user_id)))];
             const subjects = liveIds.length
@@ -301,9 +308,16 @@ function createLiveSource({ db, config, fetchImpl, now }) {
             cache = { at: t, value: subjects };
             return subjects;
         } catch {
-            // A Live that does not answer leaves the last good set in place; stale for 30 s at most is no leak.
+            // Live did not answer (or its list could not be mapped): the last good set stays, and the next try waits 30 s.
+            cache = { at: t, value: cache.value };
             return cache.value;
         }
+    }
+    return async function streamingSubjects() {
+        const t = now();
+        if (t - cache.at < LIVE_TTL_MS) return cache.value;
+        if (!inflight) inflight = read(t).finally(() => { inflight = null; });
+        return inflight;
     };
 }
 

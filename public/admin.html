@@ -24,18 +24,28 @@
     } catch (_) { /* nothing kept: theme-loader.js paints shortly */ }
 })();
 </script>
-<link rel="stylesheet" href="/css/admin.css">
-<link rel="stylesheet" href="/css/ai-setup.css">
-<link rel="stylesheet" href="/css/guide.css">
-<!-- OpenVibe's own form controls (4.109.0): every select in Platform AI is one, with data-badge/data-desc/data-state. -->
-<link rel="stylesheet" href="/shared/ov-forms.css">
+<!-- The first, small blocking stylesheet makes the skeleton safe before any section sheet. -->
+<link id="admin-first-css" rel="stylesheet" data-admin-style href="/css/admin-first.css">
+<script src="/js/icon-sizes.js"></script>
+<!-- media=print loads without holding the first-paint shell; the gate activates each loaded sheet. -->
+<link id="admin-layout-css" rel="stylesheet" media="print" data-admin-style href="/css/admin.css">
+<link id="admin-setup-css" rel="stylesheet" media="print" data-admin-style href="/css/ai-setup.css">
+<link id="admin-guide-css" rel="stylesheet" media="print" data-admin-style href="/css/guide.css">
+<link id="ov-forms-css" rel="stylesheet" media="print" data-admin-style href="/shared/ov-forms.css">
+<link id="openvibe-navbar-styles" rel="stylesheet" media="print" data-admin-style href="/shared/navbar.css">
+<link id="ov-glyphs-css" rel="stylesheet" media="print" data-admin-style href="/shared/ov-glyphs.css">
+<link id="ov-icons-css" rel="stylesheet" media="print" data-admin-style href="/shared/ov-icons.css">
+<script src="/js/admin-style-ready.js"></script>
 </head>
 <body>
 
-<div id="navbar-mount"></div>
-<div class="toast-container" id="toast-container"></div>
+<div id="admin-style-skeleton" role="status" aria-live="polite">
+    <strong>Loading admin panel…</strong><div class="admin-style-line"></div><div class="admin-style-line"></div><div class="admin-style-line"></div>
+</div>
+<div id="navbar-mount" style="visibility:hidden"></div>
+<div class="toast-container" id="toast-container" style="visibility:hidden"></div>
 
-<div class="page">
+<div class="page" style="visibility:hidden">
     <div class="page-title">
         <h1><i class="fa-solid fa-shield-halved" style="color:var(--accent)"></i> Admin Panel</h1>
         <span class="badge" id="admin-role-badge">ADMIN</span>
@@ -62,6 +72,7 @@
                 <button class="admin-tab-btn" onclick="showTab('lineage',this)"><i class="fa-solid fa-diagram-project"></i> Lineage</button>
                 <button class="admin-tab-btn" onclick="showTab('bans',this)"><i class="fa-solid fa-ban"></i> Bans</button>
                 <button class="admin-tab-btn" onclick="showTab('flagged-speech',this)"><i class="fa-solid fa-flag"></i> Flagged speech</button>
+                <button class="admin-tab-btn" onclick="showTab('user-reports',this)"><i class="fa-solid fa-flag"></i> User reports</button>
                 <button class="admin-tab-btn" onclick="showTab('archive-requests',this)"><i class="fa-solid fa-gavel"></i> Archive removals</button>
                 <button class="admin-tab-btn" onclick="showTab('chat-logs',this)"><i class="fa-solid fa-message"></i> Chat Logs</button>
                 <button class="admin-tab-btn" onclick="showTab('moderators',this)"><i class="fa-solid fa-shield-halved"></i> Moderators</button>
@@ -150,6 +161,13 @@
         <p class="admin-intro">Moments in streams whose transcribed words read as one of the hard lines: sexual content involving a minor, non-consensual sexual content, or weapons of mass harm. Recordings whose summary the AI refused are here too, kept off public pages. The words are not kept. Open the recording at that moment and listen, act with the usual tools (remove the recording, ban), then mark it.</p>
         <div class="sub-tabs" id="flagged-speech-filter" role="tablist" aria-label="Which flags"></div>
         <div id="flagged-speech-content"><div class="loading">Loading...</div></div>
+    </div>
+
+    <!-- User reports: what people reported with "Report" on the person card, and safety reports about a site (GET /api/v1/staff/user-reports, js/admin/moderation.js) -->
+    <div class="section admin-clarity admin-cards" id="sec-user-reports">
+        <p class="admin-intro">People who used "Report" on a person card, and safety reports about an OpenVibe site sent on from Help. Read why, look at the person (Chat Logs, their streams), then act with the usual tools, such as a ban. Each report is shown only to staff who can read the moderation log.</p>
+        <div class="sub-tabs ur-filter" id="user-reports-filter" role="tablist" aria-label="Which reports"></div>
+        <div id="user-reports-content"><div class="loading">Loading...</div></div>
     </div>
 
     <!-- Public chat archive removal requests (plan-public-chat-1218 piece 6): Chat's queue through Live's /api/mod proxy -->

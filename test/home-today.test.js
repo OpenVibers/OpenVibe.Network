@@ -23,13 +23,23 @@ const { createToday } = require('../server/frame/today');
     assert.deepStrictEqual((await home.read(1)).home, layout.home);
 
     let requests = 0;
-    const today = createToday({ reportUrl: 'https://report.test', now: () => Date.parse('2026-11-09T12:00:00Z'), fetchImpl: async (url) => {
+    // People are the footer's reading (frame/people-counts.js); Report's daily new accounts are joined_today (12-27: the
+    // menu said "2 People" for two new accounts while the footer said 165 people today).
+    const people = { read: async () => ({ day: '2026-11-09', here_now: { n: 7 }, today: { n: 165 } }), daily: async () => new Map([['2026-11-08', 140]]) };
+    const today = createToday({ reportUrl: 'https://report.test', now: () => Date.parse('2026-11-09T12:00:00Z'), people, fetchImpl: async (url) => {
         requests++;
         return { ok: true, json: async () => ({ accounts: { daily: [{ day: '2026-11-09', n: 3 }] } }) };
     } });
     const result = await today.get();
     assert.strictEqual(result.series.length, 14);
-    assert.strictEqual(result.people_today, 3);
+    assert.strictEqual(result.people_today, 165, "the day's people, not its new accounts");
+    assert.strictEqual(result.people_here_now, 7);
+    assert.strictEqual(result.joined_today, 3, 'new accounts under their own name');
+    assert.deepStrictEqual(result.series.slice(-2).map((d) => d.people), [140, 165], 'each day as it ended, today as now');
+    assert.strictEqual(result.series[0].people, null, 'a day with no reading is no number, never a zero');
+    const alone = await createToday({ reportUrl: 'https://report.test', now: () => Date.parse('2026-11-09T12:00:00Z'),
+        fetchImpl: async () => ({ ok: true, json: async () => ({ accounts: { daily: [{ day: '2026-11-09', n: 3 }] } }) }) }).get();
+    assert.strictEqual(alone.people_today, null, 'without the reading there is no people number, never the new accounts');
     assert.strictEqual(result.streams_today, null);
     assert.strictEqual(result.posts_today, null);
     assert.strictEqual(result.new_videos_today, null);

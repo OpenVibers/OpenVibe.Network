@@ -98,6 +98,18 @@ async function consume(db, f, code, now, enrollment = false) {
     await db.prepare('UPDATE user_mfa SET failures = ?, locked_until = ? WHERE user_id = ?').run(failures, failures >= 5 ? now + 5 * MINUTE : 0, f.user_id);
     return ok;
 }
+// A fresh set of ten one-time codes replaces every earlier one (used or not); only their bcrypt hashes are kept.
+async function issueRecoveryCodes(db, userId) {
+    const codes = Array.from({ length: 10 }, () => crypto.randomBytes(10).toString('hex').toUpperCase());
+    await db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
+    for (const code of codes) await db.prepare('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)').run(userId, await bcrypt.hash(code, 10));
+    return codes;
+}
+// Whether the account has a second factor at all (an authenticator or a passkey): recovery codes only mean something then.
+async function hasFactor(db, userId, lock = false) {
+    const f = await factor(db, userId, lock);
+    return !!f?.secret_ciphertext || (await require('./passkeys').list(db, userId)).length > 0;
+}
 const cleanCode = value => typeof value === 'string' ? value.replace(/[-\s]/g, '').toUpperCase().slice(0, 80) : '';
 function router({ requireAuth, signToken, sanitizeUser }) {
     const r = express.Router();
@@ -144,7 +156,9 @@ function router({ requireAuth, signToken, sanitizeUser }) {
     r.use(requireAuth);
     r.get('/', route(async (req, res, db) => {
         const f = await factor(db, req.user.id);
-        res.json({ available: await allowed(db, req.user), enabled: !!f?.secret_ciphertext,
+        const withFactor = await hasFactor(db, req.user.id);
+        const left = withFactor ? Number((await db.prepare('SELECT COUNT(*) AS n FROM mfa_recovery_codes WHERE user_id = ? AND used_at IS NULL').get(req.user.id)).n) : null;
+        res.json({ available: await allowed(db, req.user), enabled: !!f?.secret_ciphertext, has_factor: withFactor, recovery_codes_left: left,
             devices: await db.prepare('SELECT id, created_at, expires_at FROM mfa_devices WHERE user_id = ? AND expires_at > ?').all(req.user.id, Date.now()) });
     }));
     r.post('/enroll', route(async (req, res, db) => {
@@ -169,9 +183,7 @@ function router({ requireAuth, signToken, sanitizeUser }) {
             await db.prepare('SELECT id FROM users WHERE id = ? FOR UPDATE').get(req.user.id);
             const f = await factor(db, req.user.id, true);
             if (!f || f.secret_ciphertext || !await consume(db, f, cleanCode(req.body.code), Date.now(), true)) return null;
-            const codes = Array.from({ length: 10 }, () => crypto.randomBytes(10).toString('hex').toUpperCase());
-            await db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(req.user.id);
-            for (const code of codes) await db.prepare('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)').run(req.user.id, await bcrypt.hash(code, 10));
+            const codes = await issueRecoveryCodes(db, req.user.id);
             await db.prepare('UPDATE user_mfa SET secret_ciphertext = pending_secret_ciphertext, pending_secret_ciphertext = NULL, pending_until = 0, enabled_at = ? WHERE user_id = ?').run(Date.now(), req.user.id);
             for (const table of ['passkey_challenges', 'mfa_challenges', 'mfa_devices']) await db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(req.user.id);
             return codes;
@@ -194,6 +206,24 @@ function router({ requireAuth, signToken, sanitizeUser }) {
         });
         res.status(ok ? 200 : 401).json(ok ? { ok: true } : { error: 'Code invalid' });
     }));
+    // New recovery codes: the current password and a current authenticator code, unused recovery code or fresh passkey
+    // proof (passkeys.authorize), all under the account lock. Not behind the enrollment switch: anyone who already has a
+    // factor can always replace their codes. Without a factor there is nothing to recover, and authorize would pass on
+    // the password alone, so that is refused first.
+    r.post('/recovery-codes', route(async (req, res, db) => {
+        const codes = await db.tx(async () => {
+            req.user = await db.prepare('SELECT * FROM users WHERE id = ? FOR UPDATE').get(req.user.id);
+            if (!req.user || req.user.is_banned || req.user.deleted_at || req.user.merged_into) return null;
+            if (!await hasFactor(db, req.user.id, true)) return null;
+            if (!await require('./passkeys').authorize(db, req)) return null;
+            return issueRecoveryCodes(db, req.user.id);
+        });
+        if (!codes) return res.status(401).json({ error: 'Enter your password and a current code, or verify with a passkey.' });
+        try {
+            await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'mfa_recovery_codes_replaced', JSON.stringify({ count: codes.length }));
+        } catch { /* the audit row is best effort; the new codes already replaced the old ones */ }
+        res.json({ recovery_codes: codes });
+    }));
     r.post('/devices/revoke', route(async (req, res, db) => {
         const id = typeof req.body.id === 'string' ? req.body.id : '';
         await db.prepare('DELETE FROM mfa_devices WHERE user_id = ? AND id = ?').run(req.user.id, id);
@@ -201,4 +231,4 @@ function router({ requireAuth, signToken, sanitizeUser }) {
     }));
     return r;
 }
-module.exports = { router, challengeLogin, validStep, totp, hash, allowed, factor, consume, cleanCode };
+module.exports = { router, challengeLogin, validStep, totp, hash, allowed, factor, consume, cleanCode, issueRecoveryCodes, hasFactor };

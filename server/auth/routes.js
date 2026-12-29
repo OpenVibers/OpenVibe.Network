@@ -229,6 +229,17 @@ router.post('/login', async (req, res) => {
 });
 
 // ── Forgot Password ─────────────────────────────────────────
+async function uniqueResetHolder(db, email) {
+    const holders = await db.prepare(`SELECT u.id, u.username, u.display_name,
+        CASE WHEN LOWER(u.email) = LOWER(?) THEN u.email ELSE
+            (SELECT ae.email FROM account_emails ae WHERE ae.user_id = u.id AND LOWER(ae.email) = LOWER(?)
+                AND ae.verified = 1 ORDER BY ae.id LIMIT 1) END AS matched_email
+        FROM users u WHERE u.deleted_at IS NULL AND (LOWER(u.email) = LOWER(?) OR EXISTS (
+            SELECT 1 FROM account_emails ae WHERE ae.user_id = u.id AND LOWER(ae.email) = LOWER(?) AND ae.verified = 1))
+        ORDER BY u.id LIMIT 2`).all(email, email, email, email);
+    return holders.length === 1 ? holders[0] : null;
+}
+
 router.post('/forgot-password', async (req, res) => {
     const db = await getDb(req);
     const emailService = req.app.locals.emailService;
@@ -242,16 +253,17 @@ router.post('/forgot-password', async (req, res) => {
         return res.status(400).json({ error: 'Email required' });
     }
 
-    const user = await db.prepare('SELECT id, username, display_name, email FROM users WHERE LOWER(email) = LOWER(?)').get(email);
+    // A historically shared verified address must not choose an arbitrary account for a reset.
+    const user = await uniqueResetHolder(db, email);
 
-    if (!user || !user.email || !emailService?.isEnabled) {
+    if (!user || !user.matched_email || !emailService?.isEnabled) {
         return res.json(genericResponse);
     }
 
     // Shared with the owner-initiated admin flow so both mint tokens identically.
     const { resetUrl, expiresMinutes } = await issueResetToken(db, req, user.id);
     await emailService.sendPasswordResetEmail({
-        to: user.email,
+        to: user.matched_email,
         username: user.display_name || user.username,
         resetUrl,
         expiresMinutes,
@@ -488,10 +500,22 @@ router.get('/profile/featured', requireAuth, async (req, res) => {
 });
 
 // ── Update Profile ───────────────────────────────────────────
-router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name === undefined
+// expect_user_id: the account the /my page verified as its own (its header). Edit Profile carries "Show me in Who's
+// online": a save from A's page that leaves with B's session (another tab switched accounts) is refused before anything
+// is written, so A's choice never names B to every visitor.
+function profileOwner(req, res, next) {
+    const expected = req.body?.expect_user_id;
+    if (expected === undefined) return next();
+    if (typeof expected !== 'string' && !Number.isSafeInteger(expected)) return res.status(400).json({ error: 'expect_user_id must be an account id' });
+    if (String(expected) !== String(req.user.id)) {
+        return res.status(409).set('Cache-Control', 'private, no-store').json({ error: 'This page belongs to another account. Reload it.', code: 'profile.account_mismatch' });
+    }
+    next();
+}
+router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.display_name === undefined
     ? next() : usernameRoutes.guard(req, res, next), async (req, res) => {
     const db = await getDb(req);
-    const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places, public_page_featured } = req.body;
+    const { display_name, bio, avatar_url, email, profile_color, profile_public, online_listed, public_page_bio, public_page_links, public_page_places, public_page_featured } = req.body;
     const updates = [];
     const params = [];
 
@@ -517,6 +541,12 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
     if (profile_color !== undefined) { updates.push('profile_color = ?'); params.push(profile_color); }
     // openvibe.network/@you (server/profile/public.js): shown to everyone, or only your name and picture.
     if (profile_public !== undefined) { updates.push('profile_public = ?'); params.push(profile_public ? 1 : 0); }
+    // The footer's "who is online" list (server/frame/service.js) names a person to every visitor only after this
+    // opt-in (off by default); only true turns it on.
+    if (online_listed !== undefined) {
+        if (typeof online_listed !== 'boolean') return res.status(400).json({ error: 'online_listed must be true or false' });
+        updates.push('online_listed = ?'); params.push(online_listed ? 1 : 0);
+    }
     if (public_page_bio !== undefined) {
         const text = String(public_page_bio || '').trim();
         if (text.length > 280) return res.status(400).json({ error: 'Your public page bio can be up to 280 characters' });
@@ -578,6 +608,8 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         if (e.code === '23505' || /UNIQUE/.test(e.message)) return res.status(409).json({ error: 'That email address is already used by another account' });
         throw e;
     }
+    // The footer list read before this write is not used again (it may still name someone who just opted out).
+    if (online_listed !== undefined) require('../frame/seen').choicesChanged();
     // A new address is unverified until confirmed; kick off the confirmation email.
     if (emailChanged) { try { await require('./email-verify').onEmailChanged(req, req.user.id); } catch { /* */ } }
 
@@ -1136,3 +1168,4 @@ module.exports.viewerOf = viewerOf;
 // Exported so the admin proxy can re-mint a fresh upstream token that reflects
 // the user's CURRENT role (client tokens can be stale after a role change).
 module.exports.signToken = signToken;
+module.exports.uniqueResetHolder = uniqueResetHolder;

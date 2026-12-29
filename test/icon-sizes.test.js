@@ -1,0 +1,24 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { parseHTML } = require('linkedom');
+const sizes = require('../public/js/icon-sizes');
+assert.equal(sizes.attrs(64,34),'width="64" height="34"');
+assert.equal(sizes.attrs(256),'width="256" height="256"','a content picture keeps its intended size');
+assert.equal(sizes.svg('<svg viewBox="0 0 24 24" stroke-width="2"><path/></svg>',128),
+    '<svg viewBox="0 0 24 24" stroke-width="2" width="64" height="64"><path/></svg>','stroke width is not intrinsic width');
+assert.equal(sizes.svg('<svg width="16" height="20"><path/></svg>',24),'<svg width="16" height="20"><path/></svg>','explicit dimensions are preserved');
+const {document}=parseHTML('<div class="page"><button><svg viewBox="0 0 24 24" class="ovnav-ic"></svg></button><img><img width="256" height="256"></div><svg class="chart" viewBox="0 0 300 150"></svg><div class="ov-icon" style="--ovi-size:40px"><svg></svg></div>');
+sizes.size(document,true);
+const [glyph,chart,publicGlyph]=document.querySelectorAll('svg');
+assert.equal(glyph.getAttribute('width'),'18');
+assert.equal(glyph.getAttribute('height'),'18');
+assert.equal(chart.hasAttribute('width'),false,'a public chart is not an icon');
+assert.equal(publicGlyph.getAttribute('width'),'40');
+const images=document.querySelectorAll('img');
+assert.equal(images[0].getAttribute('width'),'48');
+assert.equal(images[1].getAttribute('width'),'256');
+const home=require('../server/home/render').render().html;
+assert.match(home,/<svg[^>]+width="22" height="22"/,'public home account glyphs have a box');
+const sites=require('../server/sites/page').render();
+assert.match(sites,/<svg[^>]+width="40" height="40"/,'public directory cards have a box');
+console.log('icon sizes: early shared glyphs, admin pictures, public templates and unchanged charts');

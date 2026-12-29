@@ -229,7 +229,7 @@ async function networkPart(db, userId) {
     const rowsFor = async (name, table, where, params, opts) => { const r = await rowsOf(db, table, where, params, opts); if (r.truncated) cutFile(name); return r; };
     const keep = ['id', 'username', 'email', 'display_name', 'avatar_url', 'bio', 'role', 'profile_color', 'created_at', 'updated_at', 'last_seen',
         'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'history_agents_forget_seq', 'history_agents_forget_at', 'card_visibility', 'subject_id',
-        'ai_training_opt_out', 'ai_training_revision'];
+        'ai_training_opt_out', 'ai_training_revision', 'profile_pics_share'];
     const account = {};
     for (const k of keep) if (k in u) account[k] = u[k];
     add('account.json', account);
@@ -309,6 +309,11 @@ async function networkPart(db, userId) {
         add('analytics-requests.json', raw.rows, raw.truncated);
     }
     // The Dock's state (the Dock plan 2026-10-30, K-D1): the little floating surface every OpenVibe site draws.
+    for (const [file, table] of [['action-failure-dismissals.json', 'action_failure_dismissals'], ['action-retries.json', 'action_retry_results'],
+        ['speech-allowance.json', 'speech_allowance_pauses']]) {
+        const kept = await rowsFor(file, table, 'subject = ?', [u.subject_id]);
+        add(file, kept.rows, kept.truncated);
+    }
     add('dock.json', await tableExists(db, 'dock_states')
         ? await db.prepare('SELECT subject, state, updated_at FROM dock_states WHERE subject = ?').all(u.subject_id) : []);
     // The consent registry (L24): every choice and every change, the person's own rows (revoked ones included).
@@ -341,6 +346,20 @@ async function networkPart(db, userId) {
     // Presence (plan X9): the chosen state, status line, emoji, switch and the heartbeat times. No last seen
     // beyond the heartbeat the person's own tabs sent.
     add('presence.json', (await rowsFor('presence.json', 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
+    // Sharing (design 2026-11-06): the same rows erasure deletes, for the person and every folded account: what was
+    // shared with them, what they shared and with whom, the ownership transfers either way and their @name checks.
+    const inShare = `(${subjects.map(() => '?').join(',')})`;
+    const shareRows = async (table, where, twice) => subjects.length
+        ? await rowsFor('sharing.json', table, where, twice ? [...subjects, ...subjects] : subjects) : { rows: [], truncated: false };
+    const sharedWithMe = await shareRows('share_grants', `recipient_subject IN ${inShare}`);
+    const sharedByMe = await shareRows('share_grants', `owner_subject IN ${inShare}`);
+    const transfers = await shareRows('share_transfers', `from_subject IN ${inShare} OR to_subject IN ${inShare}`, true);
+    // The @name checks are keyed by account, not subject: every folded account's checks, as erasure deletes them.
+    const accountIds = await foldedAccountIds(db, u.id);
+    const nameChecks = await rowsFor('sharing.json', 'share_name_checks', `user_id IN (${accountIds.map(() => '?').join(',')})`, accountIds);
+    add('sharing.json', {
+        shared_with_me: sharedWithMe.rows, shared_by_me: sharedByMe.rows, transfers: transfers.rows, name_checks: nameChecks.rows,
+    });
     // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
     add('today_streams.json', (await rowsFor('today_streams.json', 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
     add('developer_projects.json', {
@@ -527,6 +546,10 @@ async function cancelDeletion(db, userId, { now, requestId, operator, reason } =
             }
         }
         const by = operator ? 'staff:' + (operator.subject_id || operator.id) : 'person';
+        const released = await db.prepare(`SELECT 1 FROM account_restart_tokens
+            WHERE user_id = ? AND used_at IS NOT NULL LIMIT 1`).get(userId);
+        if (released) throw new AccountDataError(409, 'deletion.restart_in_progress',
+            'This account is being deleted after its address was released for a new account.');
         // A delayed staff action for a cancelled request cannot cancel a replacement.
         const row = await db.prepare(`UPDATE account_deletions SET status = 'cancelled', cancelled_at = ?, cancelled_by = ?
             WHERE user_id = ? AND status = 'scheduled' ${requestId ? 'AND id = ?' : ''} RETURNING *`)
@@ -535,6 +558,55 @@ async function cancelDeletion(db, userId, { now, requestId, operator, reason } =
         if (operator) await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
             .run(operator.id, 'account_deletion_cancelled', JSON.stringify({ deletion_id: row.id, subject: row.subject, reason: reason.slice(0, 500) }));
         return deletionView(row);
+    });
+}
+
+/** Mail a one-use proof to the verified primary address before releasing it for a new account. */
+async function requestRestart(db, user, claims, emailService, baseUrl, { now = Date.now() } = {}) {
+    assertPerson(user);
+    const age = now / 1000 - Number(claims?.auth_time);
+    if (!Number.isFinite(age) || age < -5 || age > FRESH_SIGN_IN_S) {
+        throw new AccountDataError(401, 'deletion.sign_in_again', 'Sign in again, then choose Start a new account.');
+    }
+    const row = await db.prepare(`SELECT u.id, u.email, u.email_verified, d.id AS deletion_id FROM users u
+        JOIN account_deletions d ON d.user_id = u.id AND d.status = 'scheduled'
+        WHERE u.id = ? AND u.deleted_at IS NULL`).get(user.id);
+    if (!row || !row.email || !row.email_verified) {
+        throw new AccountDataError(409, 'deletion.restart_unavailable', 'This account needs a verified address and a scheduled deletion.');
+    }
+    const anotherHolder = await db.prepare(`SELECT 1 FROM users WHERE lower(email) = lower(?) AND id <> ? AND deleted_at IS NULL
+        UNION SELECT 1 FROM account_emails ae JOIN users owner ON owner.id = ae.user_id
+        WHERE lower(ae.email) = lower(?) AND ae.user_id <> ? AND ae.verified = 1 AND owner.deleted_at IS NULL LIMIT 1`)
+        .get(row.email, row.id, row.email, row.id);
+    if (anotherHolder) throw new AccountDataError(409, 'deletion.address_shared',
+        'This address is also verified on another account. Sign in to that account by username and choose which account should keep the address.');
+    const recent = await db.prepare('SELECT created_at FROM account_restart_tokens WHERE user_id = ? ORDER BY created_at DESC LIMIT 1').get(user.id);
+    if (recent && Date.parse(recent.created_at) > now - 10 * 60_000) {
+        throw new AccountDataError(429, 'deletion.restart_wait', 'Please wait ten minutes before asking for another link.');
+    }
+    const token = crypto.randomBytes(32).toString('base64url');
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    await db.prepare('INSERT INTO account_restart_tokens (token_hash, user_id, email, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
+        .run(hash, row.id, row.email, iso(now), iso(now + 60 * 60_000));
+    const url = `${String(baseUrl).replace(/\/$/, '')}/login?restart=${encodeURIComponent(token)}`;
+    const sent = await emailService.sendAccountRestartEmail({ to: row.email, url });
+    if (!sent) throw new AccountDataError(503, 'deletion.restart_mail_unavailable', 'The email could not be sent. Please try again later.');
+    return { sent: true };
+}
+
+async function finishRestart(db, token, { now = Date.now() } = {}) {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(String(token || ''))) return false;
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    return db.tx(async () => {
+        const proof = await db.prepare('SELECT * FROM account_restart_tokens WHERE token_hash = ? FOR UPDATE').get(hash);
+        if (!proof || proof.used_at || Date.parse(proof.expires_at) <= now) return false;
+        const user = await db.prepare('SELECT id, email, email_verified FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE').get(proof.user_id);
+        const deletion = await db.prepare("SELECT id FROM account_deletions WHERE user_id = ? AND status = 'scheduled'").get(proof.user_id);
+        if (!user || !deletion || !user.email_verified || user.email?.toLowerCase() !== proof.email.toLowerCase()) return false;
+        await db.prepare('UPDATE users SET email = NULL, email_verified = 0 WHERE id = ?').run(user.id);
+        await db.prepare('DELETE FROM account_emails WHERE user_id = ? AND lower(email) = lower(?)').run(user.id, proof.email);
+        await db.prepare('UPDATE account_restart_tokens SET used_at = ? WHERE token_hash = ?').run(iso(now), hash);
+        return true;
     });
 }
 
@@ -585,7 +657,7 @@ async function eraseOnce(db, candidate, at, now) {
         const del = async (table, where, params, key = table) => { if (await tableExists(db, table)) count(key, (await db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...params)).changes); };
 
         await require('./usernames').retire(db, locked, now);
-        for (const t of ['username_legacy_display', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'password_reset_tokens', 'notifications',
+        for (const t of ['account_restart_tokens', 'username_legacy_display', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'password_reset_tokens', 'notifications',
             'notification_preferences', 'notification_quiet_hours', 'notification_digest_runs', 'user_preferences', 'user_effects', 'push_subscriptions', 'user_history', 'username_history', 'user_profile_changes',
             'ip_log', 'email_delivery_log', 'user_theme_history', 'user_theme_site_overrides']) await del(t, `user_id IN ${inU}`, userIds);
         await del('stream_live_ends', `streamer_key IN ${inK}`, userKeys, 'stream_live_ends');
@@ -624,6 +696,9 @@ async function eraseOnce(db, candidate, at, now) {
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
         // The Dock's state (the Dock plan 2026-10-30, K-D1): the person's own row, gone with them.
+        await del('action_failure_dismissals', `subject IN ${inS}`, subjects, 'action_failure_dismissals');
+        await del('action_retry_results', `subject IN ${inS}`, subjects, 'action_retry_results');
+        await del('speech_allowance_pauses', `subject IN ${inS}`, subjects, 'speech_allowance_pauses');
         await del('dock_states', `subject IN ${inS}`, subjects, 'dock_states');
         // Group conversations (plan §AD.19): their places in groups and the runs kept for them go; what they said is
         // emptied (the thread keeps its order for the others), and agent answers they started no longer name them.
@@ -652,6 +727,12 @@ async function eraseOnce(db, candidate, at, now) {
         // Reports by or about the person go. user_report_intake stays: a count per month and reason naming nobody, which
         // the public transparency counts read, so this erasure cannot be seen there (server/identity/report-transparency.js).
         await del('user_reports', `reporter_subject IN ${inS} OR target_subject IN ${inS}`, [...subjects, ...subjects], 'reports');
+        // Sharing (design 2026-11-06): Network's index of what was shared with or by them, the transfers either way
+        // (a pending offer from or to them no longer waits in anyone's list) and their @name checks. A late share
+        // event naming an erased account is refused (server/sharing/store.anyErased), so none of it comes back.
+        await del('share_grants', `recipient_subject IN ${inS} OR owner_subject IN ${inS}`, [...subjects, ...subjects], 'share_grants');
+        await del('share_transfers', `from_subject IN ${inS} OR to_subject IN ${inS}`, [...subjects, ...subjects], 'share_transfers');
+        await del('share_name_checks', `user_id IN ${inU}`, userIds, 'share_name_checks');
         // The person's agents first (WS-Z2), then the agents of the projects archived below.
         // Their projects' locks first, as agent creation takes them (developer/store.lockProject): no agent of theirs is created after this.
         if (await tableExists(db, 'dev_projects')) {
@@ -780,7 +861,7 @@ function sendError(res, e) {
  * Routers: `me` under /api/v1/account (the person), `internal` under /internal (service tokens: contributeGuard,
  * confirmGuard) and `admin` under /api/admin/account-deletions (staff.users.manage).
  */
-function routers({ requireAuth, staffClaims, contributeGuard, confirmGuard, dir, notify }) {
+function routers({ requireAuth, staffClaims, contributeGuard, confirmGuard, dir, notify, emailService, baseUrl }) {
     const me = express.Router();
     me.use(express.json({ limit: '8kb' }));
     const noStore = (res) => res.set('Cache-Control', cache.htmlHeaders({ private: true }));
@@ -832,6 +913,17 @@ function routers({ requireAuth, staffClaims, contributeGuard, confirmGuard, dir,
             noStore(res).json(out);
         } catch (e) { sendError(res, e); }
     });
+    me.post('/deletion/start-new', requireAuth, async (req, res) => {
+        try { noStore(res).json(await requestRestart(req.app.locals.db, req.user, req.tokenClaims, emailService, baseUrl)); }
+        catch (e) { sendError(res, e); }
+    });
+    me.post('/deletion/start-new/confirm', async (req, res) => {
+        try {
+            const done = await finishRestart(req.app.locals.db, req.body?.token);
+            if (!done) return noStore(res).status(400).json({ error: 'deletion.restart_link_invalid', detail: 'This link has expired or has already been used.' });
+            noStore(res).json({ done: true });
+        } catch (e) { sendError(res, e); }
+    });
 
     const internal = express.Router();
     const service = (req) => String((req.principal && req.principal.sub) || '').replace(/^svc:/, '');
@@ -879,5 +971,5 @@ function routers({ requireAuth, staffClaims, contributeGuard, confirmGuard, dir,
 
 module.exports = {
     ensureSchema, startExport, receivePart, maybeBuild, networkPart, exportFile, exportView, scheduleDeletion, cancelDeletion, erase,
-    receiveConfirmation, sweep, routers, expectedServices, AccountDataError, GRACE_MS, EXPORT_DEADLINE_MS, EXPORT_KEEP_MS,
+    receiveConfirmation, sweep, routers, expectedServices, requestRestart, finishRestart, AccountDataError, GRACE_MS, EXPORT_DEADLINE_MS, EXPORT_KEEP_MS,
 };

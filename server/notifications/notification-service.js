@@ -282,20 +282,32 @@ class NotificationService {
         // push channel and quiet hours decide (pushHeld), read now and again by sendPush right before it sends:
         // `pref` above was read before the insert, and a "push off" saved since then must hold this push.
         if (!data.silent) {
-            const held = () => this.pushHeld(data.user_id, category, priority);
-            if (!(await held())) try {
-                const pushService = require('../push/push-service');
-                pushService.sendPush(data.user_id, {
-                    title,
-                    message: data.message,
-                    icon,
-                    url: data.url,
-                    type: data.type,
-                }, { held }).catch(() => {});
-            } catch (_) { /* push module not available */ }
+            await this._pushOnceCommitted(data.user_id, category, priority, { title, message: data.message, icon, url: data.url, type: data.type });
         }
 
         return { id, user_id: data.user_id, type: data.type, category, priority, title, message: data.message, icon, service: data.service, url: data.url, rich_content: data.rich_content, is_read: 0, created_at: createdAt };
+    }
+
+    /**
+     * The browser push for a notification just written, sent only once its row is committed. Called inside a
+     * caller's open transaction (createBulk, an Events delivery), it waits for that commit: a rollback or a
+     * restart before it sends nothing, so a redelivered event pushes nobody twice and nobody is pushed for a
+     * notice that never reaches the bell. Outside one, the row is committed already and it goes now. The
+     * held() check runs at that moment, and again inside sendPush.
+     */
+    async _pushOnceCommitted(userId, category, priority, payload) {
+        const held = () => this.pushHeld(userId, category, priority);
+        const send = async () => {
+            if (await held()) return;
+            try {
+                require('../push/push-service').sendPush(userId, payload, { held }).catch(() => {});
+            } catch (_) { /* push module not available */ }
+        };
+        if (typeof this.db.inTransaction === 'function' && this.db.inTransaction()) {
+            this.db.afterCommit(() => send().catch(() => {}));
+            return;
+        }
+        await send();
     }
 
     /**
@@ -436,10 +448,7 @@ class NotificationService {
             // updates move the badge, they never re-push (M28).
             // The channel is read at dispatch, not from `pref` above (read before the insert).
             if (!resolved && !data.silent) {
-                const held = () => this.pushHeld(userId, category, priority);
-                if (!(await held())) try {
-                    require('../push/push-service').sendPush(userId, { title, message: data.message, icon, url: data.url, type }, { held }).catch(() => {});
-                } catch (_) { /* push module not available */ }
+                await this._pushOnceCommitted(userId, category, priority, { title, message: data.message, icon, url: data.url, type });
             }
             return { notification: this._decorate(inserted), created: true };
         }
