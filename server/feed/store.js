@@ -20,7 +20,7 @@
  * account's (users.deleted_at), whatever the source said.
  */
 const LIVE_WINDOW_MS = 6 * 60 * 60 * 1000;
-const COLUMNS = 'id, source_service, source_type, source_id, kind, title, text, url, site, site_name, actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, label, starts_at, occurred_at, trend, price_amount, price_currency, was_price, store_name, stat, achievements';
+const COLUMNS = 'id, source_service, source_type, source_id, kind, title, text, url, site, site_name, actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, label, starts_at, occurred_at, trend, price_amount, price_currency, was_price, store_name, stat, achievements, alike_key, alike_count';
 
 const iso = (v) => {
     if (v == null || v === '') return null;
@@ -680,6 +680,7 @@ async function affinityServices(db, userId) {
  *   opts.since                          only this recent (the collectors read the last 7 days)
  *   opts.reach                          and, older than `since` back to this, the rows a site's latest read still
  *                                       answers for (feed_source_spans; the review of #1684)
+ *   opts.foldAlike, opts.alikeShown     pastes alike behind the newest of their key (alikeFold below)
  * → { rows, hasMore }
  */
 // What a source posts with no person behind it, in runs (a Deals poll, a News or Today import, the Work board). The
@@ -694,7 +695,38 @@ const RUN_KINDS = ['deal', 'news', 'event', 'work'];
 const ITEM_DISCUSSION_RE = '/forum/(pastes|clips|videos)/item-[0-9]+(#.*)?$';
 const isItemDiscussionUrl = (url) => new RegExp(ITEM_DISCUSSION_RE).test(String(url || ''));
 
-async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, reach = null, skipBursts = [], runsApart = false } = {}) {
+// Pastes alike (Community #819, migrations/0175_feed_alike.sql). A row with a mark stands behind the newest row of its key
+// that the same read may show: it is left out, never deleted, so its own page, the feed with ?all=1 and its counts stay.
+// The rule reads the rows, not the page, so a key folds the same way on every page; a page below a cursor folds only
+// behind a newer row below that cursor, or behind a key an earlier page showed (`alikeShown`, carried in the cursor):
+// when a newer one came in above the pages already read, the newest below still shows once, and a key never shows twice.
+// The viewer's own rows and those of people they follow neither fold nor hide another.
+function alikeFold({ viewerSubject, followed, before, alikeShown, scope }) {
+    const mine = viewerSubject ? [viewerSubject, ...followed] : [];
+    const exempt = (a) => (mine.length ? `(${a}.actor_subject IS NOT NULL AND ${a}.actor_subject IN (${mine.map(() => '?').join(', ')}))` : 'FALSE');
+    const shown = (alikeShown || []).filter((k) => typeof k === 'string').slice(0, ALIKE_SHOWN_MAX);
+    const args = [...mine, ...shown, ...mine, ...scope.args];
+    let sql = `NOT (i.alike_key IS NOT NULL AND NOT ${exempt('i')} AND (${shown.length ? `i.alike_key IN (${shown.map(() => '?').join(', ')}) OR ` : ''}EXISTS (
+        SELECT 1 FROM feed_items j WHERE j.alike_key = i.alike_key AND j.id <> i.id
+          AND (j.occurred_at > i.occurred_at OR (j.occurred_at = i.occurred_at AND j.id > i.id))
+          AND j.visibility = 'public' AND NOT ${exempt('j')}${scope.sql.map((c) => ` AND ${c}`).join('')}
+          AND (j.actor_subject IS NULL OR NOT EXISTS (SELECT 1 FROM users u WHERE u.subject_id = j.actor_subject
+              AND (u.deleted_at IS NOT NULL OR COALESCE(u.is_test, 0) = 1)))`;
+    if (before) { sql += ' AND (j.occurred_at < ? OR (j.occurred_at = ? AND j.id < ?))'; args.push(before[0], before[0], Number(before[1])); }
+    return { sql: `${sql})))`, args };
+}
+const ALIKE_SHOWN_MAX = 16;
+/** Of `keys`, the ones with a row below [at, id] (a cursor carries only those), in the order given, the last 16. */
+async function alikeKeysBelow(db, keys, [at, id]) {
+    const list = [...new Set((keys || []).filter((k) => typeof k === 'string'))].slice(-64);
+    if (!list.length) return [];
+    const rows = await db.prepare(`SELECT DISTINCT alike_key FROM feed_items WHERE alike_key IN (${list.map(() => '?').join(', ')})
+        AND (occurred_at < ? OR (occurred_at = ? AND id < ?))`).all(...list, new Date(at).toISOString(), new Date(at).toISOString(), Number(id));
+    const below = new Set(rows.map((r) => r.alike_key));
+    return list.filter((k) => below.has(k)).slice(-ALIKE_SHOWN_MAX);
+}
+
+async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, reach = null, skipBursts = [], runsApart = false, foldAlike = false, alikeShown = [] } = {}) {
     const where = [];
     const args = [];
     // A burst an earlier page showed as one card (its kind, site and UTC hour, no person): its rows are not read again.
@@ -711,6 +743,16 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
     // video etc"): several kinds or sites at once, e.g. kinds=live,video,clip,stream for a video site.
     if (Array.isArray(kinds) && kinds.length) { where.push(`i.kind IN (${kinds.map(() => '?').join(', ')})`); args.push(...kinds); }
     if (Array.isArray(sites) && sites.length) { where.push(`i.site IN (${sites.map(() => '?').join(', ')})`); args.push(...sites); }
+    if (foldAlike) {
+        // The newer row must be one this same scope shows (a chip or a site's page), or the key would have no card.
+        const scope = { sql: [], args: [] };
+        if (kind) { scope.sql.push('j.kind = ?'); scope.args.push(kind); }
+        if (site) { scope.sql.push('j.site = ?'); scope.args.push(site); }
+        if (Array.isArray(kinds) && kinds.length) { scope.sql.push(`j.kind IN (${kinds.map(() => '?').join(', ')})`); scope.args.push(...kinds); }
+        if (Array.isArray(sites) && sites.length) { scope.sql.push(`j.site IN (${sites.map(() => '?').join(', ')})`); scope.args.push(...sites); }
+        const fold = alikeFold({ viewerSubject, followed, before, alikeShown, scope });
+        where.push(fold.sql); args.push(...fold.args);
+    }
     if (q) {
         // Coupons' literal offer match also serves its hour continuation; other searches are unchanged.
         where.push(`(CASE WHEN ${COUPON_OFFER} THEN ${COUPON_TERMS} ELSE (i.title ILIKE ? OR i.text ILIKE ?) END)`);
@@ -860,7 +902,7 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, purgeTodayEvent, removeByUrl, withdrawItem, relistItem, upsertUnlessWithdrawn, removeMissing, confirmMissing, clearMisses, setSpans, newestUnnamed, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+module.exports = { COLUMNS, ALIKE_SHOWN_MAX, alikeKeysBelow, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, purgeTodayEvent, removeByUrl, withdrawItem, relistItem, upsertUnlessWithdrawn, removeMissing, confirmMissing, clearMisses, setSpans, newestUnnamed, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
 Object.assign(module.exports, { removeOwned, confirmOwnedMissing, statedAmount, statedPrice });
 
 /**

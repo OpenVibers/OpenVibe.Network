@@ -7,6 +7,7 @@
  * These jobs fill that table:
  *   - OpenVibe.Community: GET /api/v1/activity (public, direct query, no Pulse store) → posts, pastes,
  *     accepted submissions and their counts. Community's own writes are not Events topics with words.
+ *     A paste's `alike` mark (#819) is kept on its row (alike_key, alike_count).
  *   - OpenVibe.Today: GET /api/v1/events → one event card per scheduled stream or event.
  *   - OpenVibe.Network: its own users (never HTTP) → one grouped member card per day.
  *   - OpenVibe.Quest: /api/v1/profiles/:subject/badges for people recently active in the feed.
@@ -29,6 +30,7 @@ const store = require('./store');
 const peopleCounts = require('../frame/people-counts');
 const { validate } = require('openvibe-contracts');
 const { cardsKnown } = require('./achievement-contract');
+const { markOf } = require('./alike-contract');
 const { laterFrame } = require('./stream-pictures');
 
 const MINUTE = 60_000;
@@ -190,6 +192,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 counts: a.counts && typeof a.counts === 'object' ? a.counts : {}, occurred_at: sqlFrom(a.at) || new Date().toISOString(),
             });
             if (r.created) created++;
+            // Pastes alike (Community #819): the row keeps Community's mark, and a new count or key replaces it; an entry
+            // without one clears it. Only a change is written.
+            if (r.item && r.item.id) {
+                const mark = markOf(a.alike);
+                await db.prepare(`UPDATE feed_items SET alike_key = ?, alike_count = ?, updated_at = now()
+                    WHERE id = ? AND (alike_key IS DISTINCT FROM ? OR alike_count IS DISTINCT FROM ?::integer)`)
+                    .run(mark ? mark.key : null, mark ? mark.count : null, r.item.id, mark ? mark.key : null, mark ? mark.count : null);
+            }
             if (!seen.has(type)) seen.set(type, new Set());
             seen.get(type).add(id);
             const at = sqlFrom(a.at);

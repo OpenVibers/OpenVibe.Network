@@ -30,6 +30,7 @@ const { createEventsPull } = require('./events');
 const session = require('../auth/session');
 const { couponOfferPage, couponRunUrl, couponOfferMatches } = require('./coupon-offers');
 const { ACTIVE: LEVELS_ACTIVE } = require('../levels/store');
+const alikeContract = require('./alike-contract');
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const KINDS = ['post', 'pic', 'clip', 'video', 'live', 'stream', 'rundown', 'quest', 'member', 'chat', 'event', 'wiki', 'update', 'work', 'deal', 'news', 'report', 'poll', 'game', 'meme', 'paste', 'episode', 'space', 'avatar', 'banner', 'follow', 'site'];
@@ -47,21 +48,25 @@ const runKeyOf = (id) => {
 // And, from 11-20, the rows earlier pages showed below the cursor (a ranked page shows older cards ahead of newer ones,
 // and the next page, which starts at the newest row not shown, met them again: 15 of the first 120 public cards were
 // repeats). Row ids, the newest SEEN_MAX kept.
+// And, from 12-28, the keys of pastes alike earlier pages showed as one card (store.listItems foldAlike): the next pages
+// leave the rest of those keys out while they still have rows below.
 const SEEN_MAX = 60;
-const encodeCursor = ([at, id], done = [], seen = []) => {
+const encodeCursor = ([at, id], done = [], seen = [], alike = []) => {
     const parts = [new Date(at).toISOString(), Number(id)];
-    if (done.length || seen.length) parts.push(done.slice(0, 8));
-    if (seen.length) parts.push(seen.slice(-SEEN_MAX));
+    if (done.length || seen.length || alike.length) parts.push(done.slice(0, 8));
+    if (seen.length || alike.length) parts.push(seen.slice(-SEEN_MAX));
+    if (alike.length) parts.push(alike.slice(-store.ALIKE_SHOWN_MAX));
     return Buffer.from(JSON.stringify(parts)).toString('base64url');
 };
 const decodeCursor = (v) => {
-    if (!v || typeof v !== 'string' || v.length > 1600) return null;
+    if (!v || typeof v !== 'string' || v.length > 2400) return null;
     try {
-        const [at, id, done, seen] = JSON.parse(Buffer.from(v, 'base64url').toString('utf8'));
+        const [at, id, done, seen, alike] = JSON.parse(Buffer.from(v, 'base64url').toString('utf8'));
         if (typeof at !== 'string' || !Number.isSafeInteger(id) || id <= 0) return null;
         const kept = Array.isArray(done) ? done.filter((k) => typeof k === 'string' && BURST_KEY.test(k)).slice(0, 8) : [];
         const rows = Array.isArray(seen) ? seen.filter((n) => Number.isSafeInteger(n) && n > 0).slice(-SEEN_MAX) : [];
-        return Object.assign([at, id], { done: kept, seen: rows });
+        const keys = Array.isArray(alike) ? alike.filter((k) => typeof k === 'string' && alikeContract.ALIKE_KEY.test(k)).slice(-store.ALIKE_SHOWN_MAX) : [];
+        return Object.assign([at, id], { done: kept, seen: rows, alike: keys });
     } catch { return null; }
 };
 const burstsOf = (keys) => keys.map((k) => { const [kind, site, hour] = k.split('|'); return { kind, site, hour }; });
@@ -254,6 +259,13 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         if (closed) return { items: [], next_cursor: null };
         const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
         const before = decodeCursor(String(req.query.cursor || ''));
+        // Pastes alike as one card (Community #819), once the pinned feed.item@1 can say so (alike-contract.js). Not for
+        // words searched (each match is its own answer), ?all=1 (every row, e.g. the site filter Community) nor the wall
+        // (its items have no field to say "more like this").
+        const all = /^(1|true|yes|on)$/i.test(typeof req.query.all === 'string' ? req.query.all : '');
+        const foldAlike = alikeContract.cardsKnown && !q && !all && !wall;
+        const ownOrFollowed = new Set([...(viewer && viewer.subject ? [viewer.subject] : []), ...followed]);
+        const foldsAlike = (r) => foldAlike && !!r.alike_key && !(r.actor_subject && ownOrFollowed.has(r.actor_subject));
 
         // The general feed (no kind, site, search or Following) reads people's things apart from the runs sources post with
         // no person (store.RUN_KINDS), and adds the newest one or two of those below.
@@ -265,6 +277,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         const base = {
             kind, site, kinds, sites, q, followed, following, before, viewerSubject: viewer && viewer.subject,
             limit: Math.min(400, want * 6 + 40), ...(general ? { since: daysAgo(60) } : scopedWindow()), runsApart: general,
+            foldAlike, alikeShown: before ? before.alike || [] : [],
         };
         const skip = before ? burstsOf(before.done || []) : [];
         let read = await store.listItems(db, { ...base, skipBursts: skip });
@@ -332,6 +345,15 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         if (q) cards = cards.filter((c) => couponOfferMatches(c, q, now()));
         const folded = new Map();   // a watched card → the recording that took it (foldWatched)
         cards = foldCards(foldEpisodes(foldRestarts(foldWatched(oneCardPerThing(cards), folded), folded), folded), now());
+        // The newest paste of a key is the card of them all: "N more like this", opening Community's list of them.
+        const alikeRows = new Map();
+        for (const r of read.rows) if (foldsAlike(r)) alikeRows.set(`f:${r.source_service}:${r.source_type}:${r.source_id}`, r);
+        for (const c of cards) {
+            const r = !c.group && alikeRows.get(c.id);
+            if (!r || !(Number(r.alike_count) >= 2)) continue;
+            c.more_alike = Number(r.alike_count) - 1;
+            c.alike_url = alikeContract.alikeUrl(r.alike_key);
+        }
         // A page is a stretch of time, newest first (11-23, the owner: "Timestamps are still screwed up all over in the
         // feed": the menu drew Friday's cards, then "6 min ago", then Saturday's). A page used to keep the best-ranked cards
         // of what it read, and the next began at the newest card it left out, so every later page went back up to minutes
@@ -438,7 +460,13 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             for (const n of seenBefore) if (!passed.has(n)) seen.push(n);
             for (const r of read.rows) if (below(r) && rowShown(r)) seen.push(Number(r.id));
         }
-        const next = edge && (read.hasMore || read.rows.some(below)) ? encodeCursor([edge.occurred_at, edge.id], done, [...new Set(seen)]) : null;
+        // The keys of pastes alike shown so far, while rows of them are still below the next page's start.
+        let alikeShown = [];
+        if (edge && foldAlike) {
+            const keys = [...new Set([...(before ? before.alike || [] : []), ...read.rows.filter((r) => foldsAlike(r) && rowShown(r)).map((r) => r.alike_key)])];
+            try { alikeShown = await store.alikeKeysBelow(db, keys, [edge.occurred_at, edge.id]); } catch { alikeShown = keys.slice(-store.ALIKE_SHOWN_MAX); }
+        }
+        const next = edge && (read.hasMore || read.rows.some(below)) ? encodeCursor([edge.occurred_at, edge.id], done, [...new Set(seen)], alikeShown) : null;
         const current = await currentAvatars(items, read.rows, checked);
         if (wall) return { items: current.map(wallItem), next_cursor: next };
         return { items: current, next_cursor: next };
