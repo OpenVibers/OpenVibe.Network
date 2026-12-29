@@ -40,7 +40,9 @@
  * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
  * working row, counted in counts.not_working only. One provider account asked for by two services (AI's Hetzner server
  * key, Host's read-only Hetzner token) is one action too: the groups of alternatives prefer the provider they share or
- * one the owner already has, and the second service's key carries after.why 'same_account' under the first.
+ * one the owner already has, and the second service's key carries after.why 'same_account' under the first. Needed
+ * OAuth keys of two sign-ups made at one provider console share one owner sign-in record (sign_ins, each row's
+ * sign_in) and count once.
  * A saved key not tested yet is never an action either: a Not tested row, counted in counts.untested only (plan 332).
  * A provider problem (plan new 381; setup-sweep-2026-12-08: "a provider-owned broken CAPTCHA isn't solved by asking
  * the owner to retry") is a dated note the owner keeps on a Needed or Not working row: the provider's CAPTCHA is
@@ -541,6 +543,68 @@ function settleDependents(rows) {
     return rows;
 }
 
+/**
+ * One owner sign-in for dependent OAuth steps (plan new 381; owner-audit-1208: "a dependent OAuth setup should share one
+ * owner reauthentication record": Connect's Meta app waited on the same Facebook sign-in as Network's Facebook app, and
+ * both asked the owner). Needed OAuth keys (a client or app id or secret, a refresh token) of two or more sign-ups made
+ * at the same provider console (the host of get_it_at) point at one record, { id: 'sign-in:<host>', host, get_it_at,
+ * lead, rows }: every such row carries sign_in = its id, the first sign-up's lead row leads it, and each other sign-up's
+ * lead gets after: { why: 'same_sign_in' }, so the sign-in counts once in counts.actions. An unset Optional app made at the
+ * same console (Network's own sign-in apps name no feature) joins a record beside a Needed sign-up there, listed under its
+ * lead and still Optional, never counted; Optional apps alone make no record. Never a set key: a set key
+ * whose test failed is a provider or key error, not the owner's sign-in, and stays its own Not working row. The record
+ * is a pointer only: nothing here signs in, retries a login, reads a password or changes anything at the provider; an
+ * earlier prepared step (a grant, a change waiting for "Confirm it's you") is never taken as the owner's yes to do so.
+ */
+const OAUTH_KEY = /(^|[._])(client_id|client_secret|app_id|app_secret|refresh_token|oauth_[a-z_]+)$/;
+const hostOf = (url) => { try { return new URL(url).host.replace(/^www\./, ''); } catch { return null; } };
+function settleSignIns(rows) {
+    const byHost = new Map();
+    const optional = new Map();
+    for (const r of rows) {
+        if (r.kind !== 'key' || !r.get_it_at || !OAUTH_KEY.test(r.key)) continue;
+        const host = hostOf(r.get_it_at);
+        if (!host) continue;
+        if (r.state === 'needed') {
+            if (!byHost.has(host)) byHost.set(host, []);
+            byHost.get(host).push(r);
+        } else if (r.state === 'optional' && !r.set && !r.after) {
+            // An app nothing waits on yet that is made at the same console (Network's own Sign in with Facebook carries no
+            // x-required-for): the same sign-in makes it too. It joins a record only beside a Needed sign-up there, stays
+            // Optional and is never counted (12-28 review: the Facebook/Meta pair never formed with Network's real schema).
+            if (!optional.has(host)) optional.set(host, []);
+            optional.get(host).push(r);
+        }
+    }
+    const records = [];
+    for (const [host, group] of byHost) {
+        const leads = group.filter((r) => !r.after).sort(byState);
+        // An optional app's keys are one sign-up per service, namespace and account (its keys have no feature to tell them
+        // apart, so the console's host does): the first leads it, the rest come with it.
+        const extra = new Map();
+        for (const r of optional.get(host) || []) {
+            const k = `${r.service}|${r.namespace}|${r.account || ''}`;
+            if (!extra.has(k)) extra.set(k, []);
+            extra.get(k).push(r);
+        }
+        if (!leads.length || leads.length + extra.size < 2) continue;
+        const id = `sign-in:${host}`;
+        const lead = leads[0];
+        const members = group.slice();
+        for (const r of leads.slice(1)) r.after = { id: lead.id, title: lead.title, why: 'same_sign_in' };
+        for (const keys of extra.values()) {
+            const [first, ...rest] = keys;
+            first.after = { id: lead.id, title: lead.title, why: 'same_sign_in' };
+            for (const r of rest) r.after = { id: first.id, title: first.title, why: 'same_setup' };
+            members.push(...keys);
+        }
+        for (const r of members) r.sign_in = id;
+        lead.sign_in_steps = leads.length + extra.size;
+        records.push({ id, host, get_it_at: lead.get_it_at, lead: lead.id, rows: members.map((r) => r.id) });
+    }
+    return records;
+}
+
 /** The newest audit row's id, or null when it cannot be read (then nothing asked now is kept). */
 async function auditMark(db) {
     try {
@@ -571,6 +635,10 @@ async function changedSince(db, after) {
 
 /** Whether trying a service again can help: it did not answer, was slow or failed, not "it has no settings". */
 const canRetry = (a) => !!a.slow || !Number(a.status) || Number(a.status) >= 500;
+
+/** A saved value's version for the page: changes with the value (its digest) or the time it was set, says neither. */
+const VERSION_KEY = crypto.randomBytes(32);
+const versionOf = (digest, setAt) => crypto.createHmac('sha256', VERSION_KEY).update(`${digest || ''}|${setAt || ''}`).digest('hex').slice(0, 24);
 
 /** One key row from a field with x-owner-input. */
 function keyRow(service, ns, key, prop, tests) {
@@ -617,6 +685,10 @@ function keyRow(service, ns, key, prop, tests) {
     const digest = set ? triedDigest(service, ns.namespace, key, value, marker) : null;
     const tried = set ? triedNow(service, ns, key, value, marker) : null;
     Object.defineProperty(row, 'digest', { value: digest, enumerable: false });
+    // Which saved value this is, for the page's check before a queued change is written (12-28 review: the hint and the
+    // day cannot tell a key rotated the same day to one with the same last characters). Opaque: a keyed digest under a
+    // key this process makes and never sends, so it is neither the value, its marker nor anything to guess a secret from.
+    row.version = set ? versionOf(digest, marker && marker.set_at) : null;
     Object.defineProperty(row, 'tested', { value: !!(test && test.outcome === 'passed' && test.tried && test.tried === tried), enumerable: false });
     return row;
 }
@@ -856,13 +928,17 @@ function createSetupRoutes(opts = {}) {
             for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key], proof[key]));
             settleDependents(rows);
             // Registrar access before the provider notes: a noted approval the registrar is deciding is its problem too.
+            // It is made before the sign-in record, from the rows as settleDependents left them: a registrar key folded
+            // under another service's sign-in is still the key access waits on, never a reason to ask the owner for it.
             const access = registrarRow(rows, registrar.get(ACCESS));
             if (access) rows.push(access);
+            // The folds first, then the notes (as settleDependents): a sign-up whose lead waits on the provider stays under it.
+            const signIns = settleSignIns(rows);
             applyProblems(rows, problems, now());
             // Which email limit applies (plan new 332), read the way the senders read it; read only, never a row to do.
             let limits = null;
             try { limits = await emailLimits.describeLimits(db); } catch { limits = null; }
-            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null, email_limits: limits });
+            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), sign_ins: signIns, services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null, email_limits: limits });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'Setup could not be read', code: 'setup.internal' });
@@ -1120,4 +1196,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, testOf, registrarRow, settleAlternatives, settleDependents, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, proofStore, registrarStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, REGISTRAR_SCHEMA, NAMESPACE, PROOF_NAMESPACE, REGISTRAR_NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, testOf, registrarRow, settleAlternatives, settleDependents, settleSignIns, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, proofStore, registrarStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, REGISTRAR_SCHEMA, NAMESPACE, PROOF_NAMESPACE, REGISTRAR_NAMESPACE, GROUPS, STATES };

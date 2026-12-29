@@ -26,6 +26,10 @@
  */
 const { createSiteFeeds } = require('./site-feeds');
 const store = require('./store');
+const peopleCounts = require('../frame/people-counts');
+const { validate } = require('openvibe-contracts');
+const { cardsKnown } = require('./achievement-contract');
+const { laterFrame } = require('./stream-pictures');
 
 const MINUTE = 60_000;
 const PICTURE_PAGES = 40;   // 1,000 offers a run at most (Deals answers 25 to a page)
@@ -69,8 +73,11 @@ function openSites() {
     } catch { return []; }
 }
 
-function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, selfToken = null } = {}) {
+function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, selfToken = null, people = null } = {}) {
     const feed = config.feed || {};
+    // Every count of people here (the peak, the day's people, who is on now) is the one minute's reading the footer and
+    // the menu show too (frame/people-counts.js).
+    const counts = people || (presence && typeof presence.snapshot === 'function' ? peopleCounts.createPeopleCounts({ db, seen: presence, now }) : null);
     // Today keeps terminal withdrawal status (cancelled/erased) service-only. Network sends its own short-lived
     // service token only to OpenVibe.Today, never to any other site.
     const todayHeaders = () => {
@@ -125,8 +132,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     let timer = null;
     let running = null;
 
-    async function getJson(url, { timeoutMs = 10000, raw = false } = {}) {
-        const res = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+    async function getJson(url, { timeoutMs = 10000, raw = false, redirect = 'follow' } = {}) {
+        const res = await fetchImpl(url, { redirect, headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
         if (raw) return res;
         if (!res.ok) throw new Error(`${url} answered ${res.status}`);
         return await res.json();
@@ -461,27 +468,63 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             WHERE i.actor_subject IS NOT NULL AND i.origin = 'user' AND i.occurred_at >= ?
               AND (q.subject IS NULL OR q.checked_at < ?) ORDER BY i.actor_subject LIMIT 25`)
             .all(new Date(at - QUEST_RECENT_MS).toISOString(), new Date(at - QUEST_CHECK_MS).toISOString());
-        let created = 0;
+        let created = 0, read = 0;
         for (const p of people) {
             const who = subject(p.subject);
             if (!who) continue;
+            // Quest answers 429 past its reads a minute: this person and everyone after wait for the next run instead of a
+            // day. The first of a run had the whole allowance, so they are never the one who holds the others up.
+            let busy = false, begun = false;
             try {
                 const res = await fetchImpl(`${urls.quest}/api/v1/profiles/${encodeURIComponent(who)}/badges`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+                busy = res.status === 429;
+                begun = !busy;
                 if (res.ok) {
                     const body = await res.json();
                     const recent = (Array.isArray(body.badges) ? body.badges : [])
                         .filter((b) => b && typeof b.id === 'string' && b.id && typeof b.name === 'string' && b.name.trim())
                         .map((b) => ({ ...b, awarded: Date.parse(String(b.awarded_at || '')) }))
                         .filter((b) => Number.isFinite(b.awarded) && at - b.awarded <= QUEST_RECENT_MS)
-                        .sort((a, b) => b.awarded - a.awarded).slice(0, 2);
+                        .sort((a, b) => b.awarded - a.awarded).slice(0, cardsKnown ? 100 : 2);
+                    const hours = new Map();
                     for (const b of recent) {
-                        const r = await upsert({ source_service: 'quest', source_type: 'badge', source_id: `${who}:${b.id}`, kind: 'quest',
-                            title: `Finished a quest: ${clean(b.name, 90)}`, url: `${urls.quest}/`, site: 'quest', site_name: 'Quest',
-                            actor_subject: who, origin: 'user', occurred_at: new Date(b.awarded).toISOString(), text: '' });
-                        if (r.created) created++;
+                        const group = `${who}~${Math.floor(b.awarded / 3600000)}`;
+                        if (!hours.has(group)) hours.set(group, []);
+                        hours.get(group).push(b);
+                    }
+                    for (const [group, inHour] of hours) {
+                        // Until the pinned Contracts define achievement cards, the two newest badges stay sentences. After,
+                        // a badge is left out only when the stored group represents it (store.upsertAchievement); every
+                        // other badge of the hour, and every badge when Quest's group cannot be read, stays a sentence.
+                        let represented = new Set();
+                        if (cardsKnown) {
+                            const reply = await fetchImpl(`${urls.quest}/api/v1/achievements/${encodeURIComponent(group)}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) }).catch(() => null);
+                            if (reply && reply.status === 429) { busy = true; break; }
+                            if (reply && reply.ok) {
+                                const card = (await reply.json().catch(() => ({}))).item;
+                                if (card && card.id === `f:quest:achievement:${group}` && card.subject === who && validate('feed.item@1', card).valid && Array.isArray(card.achievements) && card.achievements.length) {
+                                    // Only a catalog badge (Quest names its site) can be one of the group's quests.
+                                    const badges = inHour.filter((b) => typeof b.site === 'string' && b.site).map((b) => ({ source_id: `${who}:${b.id}`, name: b.name }));
+                                    const r = await store.upsertAchievement(db, { source_service: 'quest', source_type: 'achievement', source_id: group,
+                                        kind: 'quest', title: card.title, url: card.url, site: 'quest', site_name: 'Quest', actor_subject: who,
+                                        origin: 'user', visibility: 'public', occurred_at: card.at, achievements: card.achievements }, { badges });
+                                    if (r.created) created++;
+                                    represented = new Set(r.represented || []);
+                                }
+                            }
+                        }
+                        for (const b of inHour) {
+                            if (represented.has(`${who}:${b.id}`)) continue;
+                            const r = await upsert({ source_service: 'quest', source_type: 'badge', source_id: `${who}:${b.id}`, kind: 'quest',
+                                title: `Finished a quest: ${clean(b.name, 90)}`, url: `${urls.quest}/`, site: 'quest', site_name: 'Quest',
+                                actor_subject: who, origin: 'user', occurred_at: new Date(b.awarded).toISOString(), text: '' });
+                            if (r.created) created++;
+                        }
                     }
                 }
             } catch (err) { log.warn && log.warn(`[Feed sources] Quest ${who}:`, err.message); }
+            if (busy && (read > 0 || !begun)) break;
+            read++;
             await db.prepare(`INSERT INTO feed_quest_people (subject, checked_at) VALUES (?, now()) ON CONFLICT (subject) DO UPDATE SET checked_at = now()`).run(who);
         }
         return created;
@@ -671,7 +714,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             liveIds.add(String(r.item.source_id));
             const shot = typeof s.thumbnail_url === 'string' && /^\/api\/thumbnails\/[A-Za-z0-9._-]{1,120}$/.test(s.thumbnail_url)
                 ? `${liveBase}${s.thumbnail_url}` : https(s.thumbnail_url);
-            await db.prepare("UPDATE feed_items SET live_now = true, url = ?, picture_url = COALESCE(?, picture_url), updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(url, shot || null, String(r.item.source_id));
+            const later = laterFrame(shot, r.item.source_id, started, liveBase, now());
+            await db.prepare("UPDATE feed_items SET live_now = true, url = ?, picture_url = COALESCE(?, picture_url), later_picture_url = COALESCE(?, later_picture_url), updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(url, shot || null, later, String(r.item.source_id));
         }
         // Anything no longer on Live's list is a past broadcast, not "live now".
         const onAirRows = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'live' AND source_type = 'stream' AND live_now = true").all();
@@ -733,7 +777,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                     actor_subject: who, actor_name: clean(v.channel && v.channel.display_name, 80),
                     origin: 'user', occurred_at: at, text: clean(v.excerpt, 280),
                     media_length: Number(v.duration_seconds) > 0 ? Number(v.duration_seconds) : null,
-                    counts: Number(v.view_count) > 0 ? { views: Number(v.view_count) } : {} });
+                    counts: Number(v.views) > 0 ? { views: Number(v.views) } : {} });
                 if (r.created) created++;
                 if (prior) await store.removeItem(db, 'live', 'stream', prior.source_id);
             }
@@ -779,6 +823,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 picture_url: `https://openvibe.live/api/thumbnails/first-${Number(s.stream_id)}.jpg`,
                 site: 'live', site_name: 'Live', actor_subject: who, origin: 'user', occurred_at: ended,
                 counts: { watchers: peak } });
+            if (r.item && who) await db.prepare(`UPDATE feed_items w SET later_picture_url = s.later_picture_url FROM feed_items s
+                WHERE w.source_service = 'live' AND w.source_type = 'watched' AND w.source_id = ? AND w.actor_subject = ?
+                  AND s.source_service = 'live' AND s.source_type = 'stream' AND s.source_id = w.source_id AND s.actor_subject = w.actor_subject
+                  AND s.visibility = 'public' AND s.later_picture_url IS NOT NULL`).run(String(s.stream_id), who);
             if (r.created) created++;
         }
         return created;
@@ -954,7 +1002,42 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     // ── Wiki ──────────────────────────────────────────────────
     /** Wiki's public search for a common word, filtered to pages published in the last 30 days. */
+    let wikiReconcileAfter = 0;
+    async function reconcileWikiPages() {
+        const rows = await db.prepare(`SELECT id, source_id, source_type, url, occurred_at FROM feed_items
+            WHERE source_service = 'wiki' AND source_type IN ('page', 'post') AND wiki_reconciled_at IS NULL AND id > ?
+            ORDER BY id LIMIT 100`).all(wikiReconcileAfter);
+        if (!rows.length) wikiReconcileAfter = 0;
+        let corrected = 0;
+        const deadline = Date.now() + 20000;
+        for (const row of rows) {
+            if (Date.now() >= deadline) break;
+            wikiReconcileAfter = row.id;
+            let url;
+            try { url = new URL(row.url); } catch { continue; }
+            if (url.hostname !== 'openvibe.wiki' || !/^\/w\/[^/]+\/[^/]+$/.test(url.pathname)) continue;
+            let page;
+            try { page = await getJson(`${urls.wiki}${url.pathname}.json`, { timeoutMs: Math.min(5000, deadline - Date.now()), redirect: 'error' }); }
+            catch { continue; } // Unknown is not deleted; retry when Wiki answers.
+            if (page.id !== row.source_id || page.url !== `${url.origin}${url.pathname}` || page.state !== 'published' || page.visibility !== 'public') continue;
+            const at = sqlFrom(page.revision_published_at || page.published_at);
+            if (!at) continue;
+            const automated = page.authorship?.mode === 'ai' || page.authorship?.ai_assisted === true;
+            // Compare the fetched row's timestamp: a concurrent genuine publication wins.
+            const result = await db.prepare(`UPDATE feed_items SET occurred_at = ?,
+                actor_subject = CASE WHEN ? THEN NULL ELSE actor_subject END,
+                actor_name = CASE WHEN ? THEN NULL ELSE actor_name END,
+                origin = CASE WHEN ? THEN 'system' ELSE origin END,
+                label = CASE WHEN ? THEN 'Wiki' ELSE label END, wiki_reconciled_at = NOW()
+                WHERE id = ? AND occurred_at = ? AND wiki_reconciled_at IS NULL`)
+                .run(at, automated, automated, automated, automated, row.id, row.occurred_at);
+            corrected += result.changes || 0;
+        }
+        return corrected;
+    }
+
     async function wikiPages() {
+        await reconcileWikiPages();
         const out = await getJson(`${urls.wiki}/api/v1/search?q=the&limit=50`);
         let created = 0;
         const since = now() - 30 * DAY;
@@ -992,22 +1075,17 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     // ── Report: the online peak and this window's numbers ─────
     async function samplePeak() {
-        if (!presence || typeof presence.snapshot !== 'function') return 0;
-        const snap = presence.snapshot(now());
-        const online = snap.members.size + snap.guests;
-        if (!Number.isFinite(online) || online <= 0) return 0;
-        const day = new Date(now()).toISOString().slice(0, 10);
-        // The day's distinct people beside the peak (seen.today: counts only); the larger count wins, so a restart that
-        // empties the memory never lowers it.
-        const t = typeof presence.today === 'function' ? presence.today(now()) : null;
-        const dayMembers = t && t.day === day ? Number(t.members) || 0 : 0;
-        const dayGuests = t && t.day === day ? Number(t.guests) || 0 : 0;
-        await db.prepare(`INSERT INTO feed_peaks (day, peak, peak_at, members_day, guests_day) VALUES (?, ?, now(), ?, ?)
+        if (!counts) return 0;
+        const c = await counts.read(now());
+        // A part that could not be read writes nothing: an error is never a smaller day.
+        if (!c.here_now || !c.today || c.today.peak <= 0) return 0;
+        // The day's most so far with its time, also when that was between two samples.
+        await db.prepare(`INSERT INTO feed_peaks (day, peak, peak_at, members_day, guests_day) VALUES (?, ?, ?::timestamptz, ?, ?)
             ON CONFLICT (day) DO UPDATE SET peak = GREATEST(feed_peaks.peak, excluded.peak),
                 peak_at = CASE WHEN excluded.peak > feed_peaks.peak THEN excluded.peak_at ELSE feed_peaks.peak_at END,
                 members_day = GREATEST(feed_peaks.members_day, excluded.members_day),
                 guests_day = GREATEST(feed_peaks.guests_day, excluded.guests_day),
-                updated_at = now()`).run(day, online, dayMembers, dayGuests);
+                updated_at = now()`).run(c.day, c.today.peak, c.today.peak_at, c.today.signed_in, c.today.guests);
         return 1;
     }
 
@@ -1019,40 +1097,35 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         let stats = null;
         try { stats = await getJson(`${urls.report}/api/v1/stats`); } catch (err) { log.warn && log.warn('[Feed sources] Report stats:', err.message); }
         const day = new Date(at).toISOString().slice(0, 10);
-        const peak = await db.prepare('SELECT peak, peak_at, members_day, guests_day FROM feed_peaks WHERE day = ?').get(day);
+        const c = counts ? await counts.read(at) : null;
+        const peak = c && c.today && c.today.peak > 0 ? c.today : null;
         let created = 0;
-        if (peak && Number(peak.peak) > 0) {
+        if (peak) {
             // The time is not in the words: each reader's own clock says it (feed.item@1 1.2.0 stat.at, openvibe-shared
             // 4.248.0). The side numbers are today's: people (signed in and guests), signed in, page views, new
             // accounts, streaming now. Each is there only when its source answered.
             const todayOf = (daily) => { const d = (Array.isArray(daily) ? daily : []).find((x) => x && x.day === day); return d ? countOf(d.n) : null; };
-            const people = Number(peak.members_day || 0) + Number(peak.guests_day || 0);
             const facts = [
-                people > 0 ? { label: 'people today', n: people } : null,
-                Number(peak.members_day) > 0 ? { label: 'signed in today', n: Number(peak.members_day) } : null,
+                ...peopleCounts.todayFacts(peak),
                 stats ? (todayOf(stats.pageviews_daily) != null ? { label: 'page views today', n: todayOf(stats.pageviews_daily) } : null) : null,
                 stats && stats.accounts ? (todayOf(stats.accounts.daily) != null ? { label: 'new accounts today', n: todayOf(stats.accounts.daily) } : null) : null,
                 stats && stats.live && countOf(stats.live.live_now) != null ? { label: 'live now', n: countOf(stats.live.live_now) } : null,
             ].filter(Boolean);
             const key = `peak:${day}`;
             const r = await upsert({ source_service: 'report', source_type: 'peak', source_id: key, kind: 'report',
-                title: `Most at once today: ${Number(peak.peak).toLocaleString('en-US')} ${Number(peak.peak) === 1 ? 'person' : 'people'} online together`,
+                title: peopleCounts.peakTitle(peak.peak),
                 text: 'The most people on OpenVibe at the same moment today', url: `${urls.report}/stats`, site: 'report', site_name: 'Report',
-                actor_subject: null, origin: 'system', label: 'Report', counts: { people: Number(peak.peak) },
+                actor_subject: null, origin: 'system', label: 'Report', counts: { people: peak.peak },
                 occurred_at: new Date(at).toISOString(), touch: true });
             await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'peak' AND source_id = ?")
-                .run(JSON.stringify({ at: new Date(peak.peak_at).toISOString(), facts }), key);
+                .run(JSON.stringify({ at: peak.peak_at, facts, people: 1 }), key);
             if (r.created) created++;
         }
         // Where people are right now (11-14, the owner: "show which sites people are on with this breakdown … across
         // sites"): the online count, and up to six sites with how many are on each (signed-in people and guests, counts
         // only), one card that keeps its place through the day.
-        if (presence && typeof presence.snapshot === 'function') {
-            const snap = presence.snapshot(at);
-            const by = new Map();
-            for (const e of snap.members.values()) { const k = e && e.site ? String(e.site) : ''; by.set(k, (by.get(k) || 0) + 1); }
-            for (const [k, n] of (snap.guestSites || new Map())) by.set(k || '', (by.get(k || '') || 0) + n);
-            const online = snap.members.size + snap.guests;
+        if (c && c.here_now) {
+            const online = c.here_now.n;
             // And the bots (12-11, the owner: "42 online, 20 people, 22 bots … it still counts a bot in the total"): the
             // distinct bots Report saw in its last ten minutes (OpenVibe.Report server/traffic/now.js). People are
             // presence's members and guests, and a bot is never a guest (frame/seen.js), so the total is the sum.
@@ -1061,21 +1134,17 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 const n = await getJson(`${urls.report}/api/v1/traffic/now`);
                 if (n && Array.isArray(n.bots)) botsNow = new Set(n.bots.filter((b) => b && typeof b === 'object').map((b) => `${b.who || ''}\u0001${b.agent || ''}`)).size;
             } catch (err) { log.warn && log.warn('[Feed sources] Report bots now:', err.message); }
-            const SITES = require('../frame/sites').SITES;
-            const named = [...by.entries()].filter(([k]) => k).map(([k, n]) => [k === 'tools' ? 'Tools' : ((SITES.find((x) => x.id === k) || {}).name || ''), n]).filter(([name]) => name)
-                .sort((x, y) => y[1] - x[1]).slice(0, 6);
+            const { facts: named, sites } = peopleCounts.whereOf(c.here_now);
             if (online > 0 && named.length) {
                 const key = `where:${day}`;
                 const r = await upsert({ source_service: 'report', source_type: 'where', source_id: key, kind: 'report',
-                    title: botsNow != null
-                        ? `Online now: ${(online + botsNow).toLocaleString('en-US')} online · ${online.toLocaleString('en-US')} ${online === 1 ? 'person' : 'people'} · ${botsNow.toLocaleString('en-US')} ${botsNow === 1 ? 'bot' : 'bots'}`
-                        : `Online now: ${online.toLocaleString('en-US')} ${online === 1 ? 'person' : 'people'} on ${by.size > 1 ? `${[...by.keys()].filter(Boolean).length} sites` : 'OpenVibe'}`,
+                    title: peopleCounts.whereTitle({ online, bots: botsNow, sites }),
                     text: botsNow != null ? 'People on OpenVibe right now, and the bots of the last ten minutes, counted apart' : 'Where people are on OpenVibe right now',
                     url: `${urls.report}/stats`, site: 'report', site_name: 'Report',
                     actor_subject: null, origin: 'system', label: 'Report', counts: { people: botsNow != null ? online + botsNow : online },
                     occurred_at: new Date(at).toISOString(), touch: true });
                 await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'where' AND source_id = ?")
-                    .run(JSON.stringify({ at: new Date(at).toISOString(), facts: named.map(([name, n]) => ({ label: `on ${name}`, n })) }), key);
+                    .run(JSON.stringify({ at: new Date(at).toISOString(), facts: named, people: 1, bots: botsNow, sites }), key);
                 if (r.created) created++;
             }
         }
@@ -1210,7 +1279,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return { sources: SOURCES.map((s) => s.name), runs: await db.prepare('SELECT * FROM feed_source_runs ORDER BY name').all() };
     }
 
-    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, samplePeak, reportCard };
+    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, reconcileWikiPages, samplePeak, reportCard };
 }
 
 module.exports = { createFeedSources };

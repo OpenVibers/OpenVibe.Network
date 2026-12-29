@@ -37,7 +37,8 @@ Identity and account service for the OpenVibe network. Manages user accounts, OA
 - **Public profiles** — `/@<username>`: one page per person with their picture, bio, when they joined, what they wear and the items they own in [OpenVibe.Inventory](https://inventory.openvibe.network) (plan T21). The same data is at `GET /api/v1/profiles/:username`, open to every origin. An old username answers 301 to the current one. A person can hide their profile from Edit Profile (`users.profile_public`); a hidden one shows only the name and picture and is not indexed. Items are read with the Network's own service token and kept 60 s per person (`server/profile/public.js`).
 - **OpenCoins Wallet** — Network-wide currency. User balance/history at `/api/coins/*`; atomic credit/debit/transfer for services at `/internal/coins/*` with idempotency-key dedupe.
 - **User modules** — versioned per-person preferences and summaries in namespaces owned by services (openvibe-contracts `manifests/namespaces`); see [User modules](#user-modules).
-- **Online status** — each person has a presence of online, away, do not disturb or invisible, with an optional status line and one emoji, carried across every site. `POST /api/v1/me/presence/heartbeat` keeps it fresh (the shared navbar sends it every 60 s while the page is visible), `PUT /api/v1/me/presence` sets the chosen state, and `GET /api/v1/presence?subjects=…` answers only for people who follow the caller or are their mutual friends (and themselves), never for someone the caller only follows or only shares a DM conversation with (anyone can open one with anyone), never for a stranger, never for someone who blocked the caller and never for an invisible person; last seen is never returned. `network.presence@1` and `network.presence.changed@1`, contracts 0.318.0, `server/presence/`. Chat reads it through `GET /internal/presence` (`network.presence.read`). Live streaming makes `live: true`. Every row is in the person's export and erased with the account (ADR-033).
+- **Online status** — each person has a presence of online, away, do not disturb or invisible, with an optional status line and one emoji, carried across every site. `POST /api/v1/me/presence/heartbeat` keeps it fresh (the shared navbar sends it every 60 s while the page is visible), `PUT /api/v1/me/presence` sets the chosen state, and `GET /api/v1/presence?subjects=…` answers only for people who follow the caller or are their mutual friends (and themselves), never for someone the caller only follows or only shares a DM conversation with (anyone can open one with anyone), never for a stranger, never for someone who blocked the caller or whom the caller blocked, and never for an invisible person; last seen is never returned. `network.presence@1` and `network.presence.changed@1`, contracts 0.318.0, `server/presence/`. Chat reads it through `GET /internal/presence` (`network.presence.read`). Live streaming makes `live: true` (Live's list is cached 30 s, also after Live fails to answer, and callers at the same moment share one read). Every row is in the person's export and erased with the account (ADR-033).
+- **Who's online (the footer)** — `GET /api/frame/online` (also `/api/chrome/online`) is public: it counts the signed-in people seen in the last thirty minutes and names only those who turned on "Show me in Who's online" in Edit Profile (`users.online_listed`, off by default, `PUT /api/auth/profile { online_listed }`), with their status shown and not Invisible. The server holds the list 30 s, but never answers from a list read before a change to any of those choices (`server/frame/service.js`, `server/frame/seen.js`); a browser or the edge may still show an older answer until its own cache runs out (`max-age=30, stale-while-revalidate=120`).
 - **The Dock's state** — the little floating surface every OpenVibe site draws (your agent, your chats, your activity) follows the person across every domain, because `localStorage` is per site and the state lives here instead. `GET /api/v1/me/dock` and `PUT /api/v1/me/dock` (`network.dock-state@1`, `network.dock-result@1`, contracts 0.251.0; `server/dock/`). See [docs/dock.md](docs/dock.md).
 
 ## Your account ID
@@ -464,10 +465,11 @@ The badge on other sites cannot use a cookie of openvibe.events, so it asks here
 
 ```
 POST /api/v1/realtime/ticket          (Bearer Network JWT, or the ov_token cookie here; 60/min per IP)
-→ 200 { ticket, expires_at, expires_in: 120, stream_url, topics: ["network.notification.*"], subject }
+→ 200 { ticket, expires_at, expires_in: 120, stream_url, topics: ["network.notification.*", "network.feed.seen"], subject }
 ```
 
-It then opens `${stream_url}?topics=network.notification.*&ticket=…[&last_event_id=…]`.
+It then opens `${stream_url}?topics=network.notification.*,network.feed.seen&ticket=…[&last_event_id=…]`.
+- **Topics:** every event type Network streams to the person's own browser: `network.notification.*` (the badge) and `network.feed.seen` (`PUT /api/v1/me/feed-seen`, so a menu can clear its Feed dot on the person's other tabs and sites; openvibe-shared does not listen for it yet). Both have subject visibility: Events sends each person only their own.
 - **The ticket** (`server/auth/realtime-ticket.js`, `identity.realtime-ticket-claims@1`) is an RS256 JWT: `iss <issuer>/realtime`, `sub <usr_>`, `aud [openvibe.events]`, `typ` and `purpose` `realtime`, 120 s, `jti rtk_…`. Events accepts each one once.
 - **Never a session:** its issuer, `typ` and audience each rule that out, and this session guard refuses it too.
 - **Not stored, logged or audited:** it grants the person only their own stream.
@@ -979,7 +981,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
 | `mesh_names` | The name a person proposes for one of their paired machines under a domain they proved (`<machine>.<domain>`), stored only and never published (plan 167; same switch) |
 | `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
-| `mesh_domains` | Domains a person proved with a TXT record at `_openvibe.<domain>`, for a private network on their own domain (plan 167; `NETWORK_MESH_DOMAINS`, off by default; nothing uses them yet) |
+| `mesh_domains` | Domains a person proved with a TXT record at `_openvibe.<domain>`, for a private network on their own domain (plan 167; `NETWORK_MESH_DOMAINS`, off by default; nothing uses them yet; looked up again daily; the proof ends when the record has been gone for `NETWORK_MESH_DOMAIN_LAPSE_DAYS` days, 7 by default) |
 
 ---
 
@@ -1184,7 +1186,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.511.0
-- openvibe-sdk: v0.256.0
-- openvibe-shared: v4.534.0
+- openvibe-contracts: v0.518.0
+- openvibe-sdk: v0.263.0
+- openvibe-shared: v4.563.0
 <!-- versions:end -->

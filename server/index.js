@@ -366,6 +366,8 @@ await require('./admin/site-config').init(db);
 await urlRegistry.initializeUrlRegistry(db);
 await urlRegistry.seedBootstrapRegistry(db, process.env, config.bootstrapProfile);
 await ensureAdminUser(db, config);
+// An ownership transfer (OWNER_SUBJECT now names somebody else) is another role for both people: record it before anybody asks.
+await require('./admin/staff-api').recordOwner(db);
 const resolvedRegistry = await urlRegistry.getResolvedRegistry(db, process.env);
 
 // Apply resolved network registry values to runtime config
@@ -653,6 +655,7 @@ const notifyAccountData = async (userId, n) => await notificationService.create(
     const guard = require('./identity/principals').guard;
     const dataRouters = accountData.routers({
         requireAuth, staffClaims: require('./auth/staff-claims').staffClaims, dir: ACCOUNT_EXPORT_DIR, notify: notifyAccountData,
+        emailService, baseUrl: config.baseUrl,
         contributeGuard: guard('network.account.export.contribute'), confirmGuard: guard('network.account.deletion.confirm'),
     });
     // The deletion banner on every Network page reads GET /deletion once per page; it is a read-only, signed-in
@@ -910,11 +913,11 @@ app.use(require('./search-facade').searchFacade({ config, log: console }));
 // A person whose AI training switch is off gets noai, noimageai and ai-train=no on /@name, any Markdown copy of it and its
 // JSON reads; before the agent layer, which sets its own Content-Signal on a copy.
 app.use(require('./identity/ai-training').profileSignals(db));
-// What AI did in the last day, from OpenVibe.AI's own counts: one reader for /ai and its Markdown twin.
+// One daily snapshot for /ai, its automatic Markdown twin and the feed highlight.
 const aiDay = require('./ai-activity-page').createDay({ aiUrl: config.services.ai.internalUrl });
 require('openvibe-shared/agent-layer').mount(app, {
     descriptor: require('./agent-descriptor'),
-    render: require('./agent-pages').createAgentPages({ openStats, release, aiDay }).renderPublicPage,
+    render: require('./agent-pages').createAgentPages({ openStats, release }).renderPublicPage,
 });
 // Hosted agent generators (plan-agent-web item 17): POST a descriptor to /api/v1/agent/generate and get the
 // well-known files for that site back — rate-limited like the other public API surfaces.
@@ -1066,9 +1069,15 @@ require('./developer/confirmations').start(db);
 // The Action Center (plan 2026-10-28 §3.10, server/actions): the person's agent work from Actor, Codes and AI and their
 // pending confirmations, in five buckets, for the ✦ beside the bell on every site.
 let feedApi = null;
+// How many people are here now and today: one reading a minute for the footer, the menu's Today and the feed's cards.
+const peopleCounts = require('./frame/people-counts').createPeopleCounts({ db, seen: require('./frame/seen') });
 let termDiscovery = null;
 {
-    const actions = require('./actions').createActions({ db, selfToken, urls: {
+    // The queue's sources (server/actions/sources.js): the four built in, plus any typed in OV_ACTIONS_SOURCES (empty by
+    // default), each checked against openvibe-contracts; the built-ins keep their own URLs below.
+    const actionSources = require('./actions/sources').sourcesFrom(process.env);
+    const actions = require('./actions').createActions({ db, selfToken, sources: actionSources.sources, refused: actionSources.refused, urls: {
+        ...actionSources.urls,
         actor: process.env.OV_ACTOR_INTERNAL_URL || 'http://127.0.0.1:4950',
         codes: process.env.OV_CODES_INTERNAL_URL || 'http://127.0.0.1:4900',
         ai: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700',
@@ -1089,7 +1098,7 @@ let termDiscovery = null;
     // One feed for all of OpenVibe (feed.item@1): Network reads Events and the sites' public APIs into
     // feed_items, and serves the menu's /api/frame/feed and Community's /api/v1/feed from the same rows.
     feedApi = require('./feed/api').createFeedApi({
-        db, config, privateKey, issuer: config.jwt.issuer, publicKey, presence: require('./frame/seen'), log: console,
+        db, config, privateKey, issuer: config.jwt.issuer, publicKey, presence: require('./frame/seen'), people: peopleCounts, log: console,
     });
     app.locals.feedApi = feedApi;
     app.use('/api/v1/feed', feedApi.router);
@@ -1236,6 +1245,7 @@ const avatarService = require('./profile/avatar').createAvatarService({ db, conf
 app.use('/api/profile/avatar', rateLimit({ windowMs: 60_000, max: 20 }), avatarService.api);
 app.use('/avatar', rateLimit({ windowMs: 60_000, max: 600 }), avatarService.pub);
 app.locals.avatarService = avatarService;
+app.use('/api/v1/profile-pictures', rateLimit({ windowMs: 60_000, max: 600 }), require('./profile/pictures').createPictureRoutes({ db, requireAuth }));
 // Public profiles (plan T21 step 3): openvibe.network/@<username> and GET /api/v1/profiles/:username (CORS-open,
 // server/public-cors.js), with the items from OpenVibe.Inventory (server/profile/public.js).
 const userCards = require('./profile/card').createUserCards({ db, profiles: publicProfiles, selfToken, questUrl: process.env.OV_QUEST_INTERNAL_URL || 'http://127.0.0.1:4980', liveUrl: config.services.live.internalUrl, identify: identifyCardViewer });
@@ -1269,8 +1279,8 @@ app.get('/u/:subject_id', rateLimit({ windowMs: 60_000, max: 120 }), publicProfi
 // The OpenVibe Frame: analytics-ranked navigation + footer copy for every site (server/frame).
 // /api/chrome is the old name, kept for copies of openvibe-shared older than 1.11.0.
 // The menu's day counts (Report's daily activity): the strip's "today" counts reuse the same cached read.
-const frameToday = require('./frame/today').createToday({ reportUrl: config.services.report.internalUrl });
-const frameService = await require('./frame/service').createFrameService(db, config, analytics, { privateKey, issuer: config.jwt.issuer, selfToken, requireAuth, today: () => frameToday.get(), feed: feedApi });
+const frameToday = require('./frame/today').createToday({ db, reportUrl: config.services.report.internalUrl, people: peopleCounts });
+const frameService = await require('./frame/service').createFrameService(db, config, analytics, { privateKey, issuer: config.jwt.issuer, selfToken, requireAuth, today: () => frameToday.get(), people: peopleCounts, feed: feedApi });
 app.use('/api/v1/frame/today', rateLimit({ windowMs: 60_000, max: 240 }), frameToday.router);
 const frameLimit = rateLimit({ windowMs: 60_000, max: 240 });
 app.use('/api/frame', frameLimit, frameService.router);
@@ -1362,9 +1372,10 @@ require('./home/activity').configure({
         return known.length && known.length * 2 >= live.length ? { up: known.filter((r) => r.status === 'up').length, live: known.length } : null;
     },
 });
+const homePaymentsOpen = require('./home/payments').createPaymentsStatus({ billingUrl: config.services.billing.internalUrl });
 app.get(['/', '/index.html'], (req, res) => {
     if (req.path === '/index.html') return redirectWithoutHtml(req, res, '/');
-    return require('./home/render').sendHome(req, res, { releaseId: release.release });
+    return require('./home/render').sendHome(req, res, { releaseId: release.release, paymentsOpen: homePaymentsOpen });
 });
 // The hub of the whole network (SEO-9): every open site, from the same registry the home reads, so the two cannot
 // disagree. Built at boot from the site list, so a deploy is the only thing that changes it.
@@ -1660,6 +1671,9 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
         try { const n = await consent.sweep(); if (n) console.log(`[Consent] expired ${n} choice(s)`); } catch (e) { console.warn('[Consent] expiry sweep failed:', e.message); }
     };
     timers.push(setTimeout(sweepConsent, 30 * 1000), setInterval(sweepConsent, 15 * 60 * 1000));
+    // Plan 167: verified mesh domains are looked up again once a day; a record gone for NETWORK_MESH_DOMAIN_LAPSE_DAYS days ends the
+    // proof. Runs only with NETWORK_MESH_DOMAINS on, the same switch as the routes.
+    require('./link/mesh-domains').startRecheck(db, timers);
 
     // Sign-in-on-your-phone transfers live 120 s. A sweep every minute deletes the expired rows
     // (the audit_log keeps the outcome); checks also compare expires_at, so a late sweep never matters.

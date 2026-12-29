@@ -103,22 +103,21 @@ const image = (id, state, createdAt, extra = {}) => ({
         assert.deepStrictEqual(media.seen.map((s) => [s.url, s.auth]), [['/api/v1/review-queue', 'Bearer token-2']], 'Media is asked with the person\'s own token');
         assert.ok(!p.text.includes('/admin/review/action'), 'no Approve or Keep hidden form for an image');
         assert.ok(!/Approve for search|Keep hidden/.test(p.text), 'no publication buttons');
-        assert.ok(p.text.includes('href="https://openvibe.vision/review"'), 'a pending image points at Vision\'s review');
+        assert.ok(!p.text.includes('PNG image med_a'), 'automatic Vision checks stay out of the human queue');
         assert.ok(p.text.includes('href="https://openvibe.vision/review?category=sex_acts"'), 'a hidden image points at Vision\'s hidden list');
         assert.ok(p.text.includes('Decide in OpenVibe.Vision'));
         assert.ok(!p.text.includes('evil.example'), 'a URL Media sent is never rendered');
         assert.ok(!p.text.includes('med_q'), 'a quarantined image is never shown');
-        assert.ok(p.text.indexOf('PNG image med_a') < p.text.indexOf('PNG image med_b'), 'oldest first');
-        assert.ok(p.text.includes('Reason for med_a.'), 'Media\'s reason in words');
+        assert.ok(p.text.includes('Reason for med_b.'), 'Media\'s reason in words');
 
         const c = await (await fetch(`${on.base}/admin/review/count`, { headers: mod })).json();
-        assert.deepStrictEqual([c.total, c.counts, c.unreachable], [2, { media: 2 }, []]);
+        assert.deepStrictEqual([c.total, c.counts, c.unreachable], [1, { media: 1 }, []]);
 
         // Media holds more than it lists: the count is Media's own total, and the page says it shows a part.
         media.set({ site: 'media', items: mediaItems.slice(0, 2), counts: { pending: 3, hidden: 600 }, more: true });
         const big = await (await fetch(`${on.base}/admin/review/count`, { headers: mod })).json();
-        assert.strictEqual(big.total, 603);
-        assert.ok((await get(on.base, '/admin/review', mod)).text.includes('This shows the oldest 2 of the 603 waiting.'));
+        assert.strictEqual(big.total, 600);
+        assert.ok((await get(on.base, '/admin/review', mod)).text.includes('This shows the oldest 1 of the 600 waiting.'));
 
         // A moderator cannot decide a publication with the page's own form token, nor send an image decision.
         reset();
@@ -141,17 +140,17 @@ const image = (id, state, createdAt, extra = {}) => ({
         reset();
         const e = await get(on.base, '/admin/review', editor);
         assert.strictEqual(e.status, 200);
-        assert.ok(e.text.includes('Title pg_a') && !e.text.includes('id="rq-media"'));
+        assert.ok(!e.text.includes('Title pg_a') && !e.text.includes('id="rq-media"'));
         assert.strictEqual(media.seen.length, 0);
 
         // An admin holds both: the publication keeps its forms, the image keeps none.
         media.set({ site: 'media', items: mediaItems, counts: { pending: 1, hidden: 1 } });
         const a = await get(on.base, '/admin/review', admin);
-        assert.ok(a.text.includes('Title pg_a') && a.text.includes('id="rq-media"'));
+        assert.ok(!a.text.includes('Title pg_a') && a.text.includes('id="rq-media"'));
         const mediaPart = a.text.slice(a.text.indexOf('id="rq-media"'));
         assert.ok(!mediaPart.slice(0, mediaPart.indexOf('</section>')).includes('/admin/review/action'), 'no form in the Media section');
         const adminCount = await (await fetch(`${on.base}/admin/review/count`, { headers: admin })).json();
-        assert.strictEqual(adminCount.total, 3);
+        assert.strictEqual(adminCount.total, 1);
 
         // A failed or listless answer is a visible error, never "nothing is waiting".
         for (const reply of [() => [500, { error: 'down' }], () => [200, {}]]) {
@@ -164,7 +163,7 @@ const image = (id, state, createdAt, extra = {}) => ({
         }
         // Media says some wait but sends none the page can show (an upload finished between its list and its count):
         // the section says so, never "nothing is waiting" beside a count of 3.
-        media.set({ site: 'media', items: [], counts: { pending: 3, hidden: 0 }, more: false });
+        media.set({ site: 'media', items: [], counts: { pending: 0, hidden: 3 }, more: false });
         const unshown = await get(on.base, '/admin/review', mod);
         assert.ok(unshown.text.includes('id="rq-media"'), 'the Media section is there');
         assert.ok(!unshown.text.includes('Nothing is waiting') && !unshown.text.includes('No image waits'), 'not shown as empty while Media counts 3');
@@ -175,7 +174,7 @@ const image = (id, state, createdAt, extra = {}) => ({
         // Where Media is: Network's resolved address (its URL registry, an admin's override included, in
         // config.services.media), read at each request like every other Network call to Media; not only the env.
         media.set({ site: 'media', items: mediaItems, counts: { pending: 1, hidden: 1 } });
-        const moved = await upstream({ site: 'media', items: [image('med_moved', 'pending', '2026-12-03T00:00:00Z')], counts: { pending: 1 } });
+        const moved = await upstream({ site: 'media', items: [image('med_moved', 'hidden', '2026-12-03T00:00:00Z')], counts: { hidden: 1 } });
         const liveConfig = { baseUrl: 'https://openvibe.network', services: { media: { internalUrl: media.url } } };
         const regApp = express();
         regApp.use('/admin/review', createReviewQueueRouter({ requireAuth, config: liveConfig, privateKey: key, env: { NETWORK_REVIEW_MEDIA: '1' } }));
@@ -184,7 +183,7 @@ const image = (id, state, createdAt, extra = {}) => ({
         try {
             reset();
             const r1 = await get(regBase, '/admin/review', mod);
-            assert.ok(r1.text.includes('PNG image med_a') && !r1.text.includes('did not answer'), 'the registry\'s Media is asked when the env names none');
+            assert.ok(r1.text.includes('PNG image med_b') && !r1.text.includes('did not answer'), 'the registry\'s Media is asked when the env names none');
             assert.strictEqual(media.seen.length, 1);
             liveConfig.services.media.internalUrl = `${moved.url}/`;   // an admin's registry change, applied while running
             const r2 = await get(regBase, '/admin/review', mod);
