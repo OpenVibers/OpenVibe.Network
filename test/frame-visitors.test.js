@@ -5,7 +5,8 @@
 //   or another day is another; Do Not Track and Global Privacy Control leave the visitor uncounted;
 //   the day's salt is kept for its day only (a restart keeps the count, the next day gets a new one) and the next day
 //   rolls the hashes into frame_visitor_days and deletes them; a late row for a finished day adds to its count;
-//   open stats carry unique_visitors for a site from them (summed over the window), and Live keeps its own.
+//   open stats carry unique_visitors for a site from them (summed over a window the counter saw every day of, unknown
+//   otherwise), and Live keeps its own.
 const assert = require('assert');
 const { getDb, initDb } = require('../server/db/database');
 const { createVisitors, guestsOn, declined } = require('../server/frame/visitors');
@@ -67,9 +68,16 @@ const { createOpenStats } = require('../server/stats/open');
     const by = await again.byDay('2026-11-16');
     assert.deepStrictEqual(by.map((r) => `${r.day} ${r.host} ${Number(r.n)}`).sort(), ['2026-11-16 openvibe.chat 1', '2026-11-16 openvibe.tools 3', '2026-11-17 openvibe.tools 1']);
 
-    // Open stats: a site's unique_visitors over the window.
+    // Open stats: a site's unique_visitors over the window. The counter has counted only two of the window's seven
+    // days (it started on the 16th): the window is unknown, not the sum of two days under a seven-day label.
     const stats = createOpenStats({ db, now: () => t, fetchImpl: async () => ({ ok: false }) });
-    const out = await stats.collect(7);
+    const early = await stats.collect(7);
+    assert.deepStrictEqual(['tools', 'chat'].map((id) => early.sites.find((s) => s.id === id).unique_visitors), [null, null], 'a window the counter did not see every day of is unknown');
+    // Once it has counted every day of the window (Blog's visitors on the five days before), the window is the sum.
+    for (const d of ['2026-11-11', '2026-11-12', '2026-11-13', '2026-11-14', '2026-11-15']) {
+        await db.prepare("INSERT INTO frame_visitor_days (day, host, visitors) VALUES (?, 'openvibe.blog', 2)").run(d);
+    }
+    const out = await createOpenStats({ db, now: () => t, fetchImpl: async () => ({ ok: false }) }).collect(7);
     const tools = out.sites.find((s) => s.id === 'tools');
     const chat = out.sites.find((s) => s.id === 'chat');
     assert.deepStrictEqual([tools && tools.unique_visitors, chat && chat.unique_visitors], [4, 1], `visitors per site over the window (${JSON.stringify([tools, chat].map((s) => s && s.unique_visitors))})`);

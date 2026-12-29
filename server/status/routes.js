@@ -257,10 +257,13 @@ function renderPage(list, slo, generatedAt, devPath = null, toolsJob = null, hea
     const counts = summary(list);
     const nowMs = Date.parse(generatedAt) || Date.now();
     const sorted = [...list].sort((a, b) => (ORDER[a.status] ?? 9) - (ORDER[b.status] ?? 9) || String(a.name).localeCompare(String(b.name)));
-    const trouble = counts.down + counts.degraded;
-    const banner = counts.down ? { tone: 'down', words: `${counts.down} down${counts.degraded ? `, ${counts.degraded} degraded` : ''}` }
-        : counts.degraded ? { tone: 'degraded', words: `${counts.degraded} degraded, everything else up` }
-            : { tone: 'up', words: 'Everything is up' };
+    // Green only when every service was checked and answered up (or is not meant to run): a service never checked, or
+    // whose last check is out of date (after a restart, or while the poller is stuck), is not counted as up.
+    const unchecked = counts.unknown ? `${counts.unknown} not checked recently` : '';
+    const banner = counts.down ? { tone: 'down', words: [`${counts.down} down`, counts.degraded ? `${counts.degraded} degraded` : '', unchecked].filter(Boolean).join(', ') }
+        : counts.degraded ? { tone: 'degraded', words: `${counts.degraded} degraded, ${unchecked || 'everything else up'}` }
+            : counts.up + counts['not-running'] === list.length ? { tone: 'up', words: 'Everything is up' }
+                : { tone: 'unknown', words: `${counts.unknown} service${counts.unknown === 1 ? '' : 's'} not checked recently` };
     const cards = sorted.map((r) => serviceCard(r, nowMs)).join('\n');
     const filters = [['all', `All ${list.length}`], ...STATES.filter((st) => counts[st]).map((st) => [st, `${LABEL[st]} ${counts[st]}`])];
     const sloRows = slo.categories.map((c) => `<dt>${esc(c.name)}</dt><dd>${esc(c.sli)} <br><small>Proposed: ${esc(Object.entries(c.proposed_target).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}`).join('; '))} · priority: ${esc(c.priority)} · ${esc(c.measurement_status || (c.measured_by.length ? 'measured' : 'not instrumented'))}</small></dd>`).join('\n');

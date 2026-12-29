@@ -256,8 +256,11 @@
         }
         const empty = $('w-activity-empty');
         const total = rows.length;
+        // Billing's history could not be read: that is not the empty list of someone with no activity.
+        const unread = !!(DATA && DATA.state && DATA.state.activity === 'unavailable');
         empty.hidden = total > 0;
-        if (total === 0) empty.textContent = (oneCurrency() ? 'No activity yet. Add Vibes and it will show here.' : 'No activity yet. Add money or add Vibes and it will show here.');
+        if (total === 0 && unread) empty.textContent = "Your activity couldn't load right now.";
+        else if (total === 0) empty.textContent = (oneCurrency() ? 'No activity yet. Add Vibes and it will show here.' : 'No activity yet. Add money or add Vibes and it will show here.');
         else if (shown === 0) { empty.hidden = false; empty.textContent = filter === 'balance' ? 'No Balance activity yet.' : 'No Vibes activity yet.'; }
         for (const chip of document.querySelectorAll('.w-chip')) chip.setAttribute('aria-pressed', String(chip.dataset.filter === filter));
     }
@@ -565,6 +568,15 @@
                         if (!DATA) { DATA = fresh; dataWho = who; render(); renderActions(); note('w-vibes-note', 'Checking your Vibes again…', 'quiet'); }
                         retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]);
                         return;
+                    }
+                    // A history read that failed keeps the list already on screen (this account's own: another's
+                    // went in forOther), never an empty one in its place. An earlier empty answer is not kept: it
+                    // would say "No activity yet" over a history this read could not get (Vibes just added, say).
+                    if (fresh && fresh.state && fresh.state.activity === 'unavailable' && DATA && dataWho === who
+                        && !(DATA.state && DATA.state.activity === 'unavailable') && Array.isArray(DATA.activity) && DATA.activity.length > 0) {
+                        fresh.activity = DATA.activity;
+                        fresh.activity_source = DATA.activity_source;
+                        fresh.state = { ...fresh.state, activity: 'open' };
                     }
                     DATA = fresh;
                     dataWho = who;

@@ -162,6 +162,7 @@ async function createAccount(db, providerId, identity, { ip } = {}) {
     await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(userId);
     if (linked) {
         // A verified address collision aborts account creation; do not continue in a failed transaction.
+        await require('../../identity/emails').freeErased(db, linked);
         await db.prepare('INSERT INTO account_emails (id, user_id, email, verified, verified_at, is_primary) VALUES (?, ?, ?, 1, ov_now(), 1)')
             .run(crypto.randomUUID(), userId, linked);
     }

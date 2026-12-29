@@ -24,7 +24,7 @@ assert.match(HTML, /<section class="card" id="standing-card" aria-labelledby="st
 assert.ok(HTML.indexOf('id="account-id-card"') < HTML.indexOf('id="standing-card"'), 'after the account ID');
 assert.ok(HTML.indexOf('id="standing-card"') < HTML.indexOf('id="avatar-card"'), 'before the avatar');
 assert.ok(HTML.includes('<script src="/js/my/standing.js" defer></script>'), 'its script');
-assert.match(PROFILE, /startUsernameEditor\(data\.user\);\s*loadStanding\(\);/, 'started for a signed-in person only');
+assert.match(PROFILE, /startUsernameEditor\(data\.user\);\s*myPageReads = Promise\.allSettled\(\[\s*loadStanding\(\),/, 'started for a signed-in person only');
 const fixed = HTML.slice(HTML.indexOf('id="standing-card"'), HTML.indexOf('id="avatar-card"'));
 assert.match(fixed, /file size, disk space, how many things run at once, and limits for apps, services and people who are not signed in/, 'what never scales');
 assert.match(fixed, /not what you may do/, 'a level is not access');

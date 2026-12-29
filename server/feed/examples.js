@@ -10,6 +10,7 @@
  *   - an offer: a title (or, untitled, a first line) that says invite, referral or promo code or link, in the languages
  *     OpenVibe.Community's server/pastes/alike.js reads (#816), which folds such pastes into one card;
  *   - a title several rows share once codes and numbers are left out (what Community folds as alike, #811);
+ *   - a row Community marks alike (`alike: { key, count }` on its activity, #819; feed_items.alike_key);
  *   - a code (4VVY5O, XXEPIX, 1000012166), an address (a link, an e-mail, a bare example.ai), a one-word test ("test",
  *     "hello", "A paste");
  *   - an AI or system line, or anything a signed-out person wrote in the last 24 hours.
@@ -130,6 +131,7 @@ function searchExamples(items, { now = Date.now(), languages = [] } = {}) {
         const at = Date.parse(card.at || '');
         if (!account && !(Number.isFinite(at) && now - at >= DAY)) continue;
         if ((row && row.origin && row.origin !== 'user') || card.label === 'AI' || card.label === 'System' || !KINDS.has(card.kind)) continue;
+        if (row && row.alike_key) continue;   // a paste Community marks alike (#819): one of many, never an example
         const name = account && card.actor ? card.actor.name : null;
         const had = authors.get(author);
         if (had && had.reason === 'title') continue;

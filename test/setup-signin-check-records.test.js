@@ -16,6 +16,7 @@ const { getDb } = require('../server/db/database');
 const configNs = require('../server/auth/providers/config');
 const ownerConfig = require('../server/auth/providers/owner-config');
 const { testProvider } = require('../server/auth/providers/internal');
+const watchLib = require('../server/auth/providers/watch');
 const { createSetupRoutes } = require('../server/admin/setup');
 
 (async () => {
@@ -106,6 +107,17 @@ const { createSetupRoutes } = require('../server/admin/setup');
         assert.ok(Date.parse(d.started_at) <= Date.parse(d.tested_at), 'started_at is when the app\'s check began');
     }
 
+    // ── Main's #1777 meets this: the sign-in key watch opened Google's alert (two failed runs while it was disabled);
+    //    the press that finds it fixed both keeps its answer as the rows' last test and closes that alert ──
+    const notified = [];
+    const watch = watchLib.createWatch({ db, baseUrl: BASE, fetch: fakeFetch, notify: async (uid, x) => { notified.push(uid, x); return { id: `n${notified.length}` }; },
+        env: { OWNER_SUBJECT: OWNER, OPERATOR_ALERT_SUBJECTS: '' } });
+    await hush(() => watch.run());
+    await hush(() => watch.run());
+    const alertState = async () => ((await db.prepare("SELECT state FROM operator_alerts WHERE source = 'signin-watch' AND fingerprint = 'signin:google'").get()) || {}).state;
+    assert.equal(await alertState(), 'firing', 'the watch opened Google\'s alert');
+    const rowsBeforeFix = await testRows();
+
     // ── The test belongs to the value it tried: a new secret is not judged by the old one's failure ──
     await hush(() => store.setSecret('google.client_secret', 'google-secret-fixed', { actor, reason: 'test' }));
     const after = await googleRows();
@@ -115,6 +127,13 @@ const { createSetupRoutes } = require('../server/admin/setup');
     // ── Fixed: the press makes both rows Connected with a passed test ──
     body = await press();
     assert.deepEqual(body.apps.find((a) => a.id === 'google').recorded, true);
+    assert.equal(body.apps.find((a) => a.id === 'google').alert_closed, true, 'the press that finds Google fixed closes its alert');
+    assert.equal(body.not_recorded, undefined);
+    assert.equal(body.alerts_not_closed, undefined);
+    assert.equal(await alertState(), 'resolved');
+    assert.equal(await testRows(), rowsBeforeFix + 2, 'the same press kept one row per key');
+    const fixedPress = JSON.parse((await db.prepare("SELECT details FROM audit_log WHERE action = 'setup_signin_check' ORDER BY id DESC LIMIT 1").get()).details);
+    assert.deepEqual(fixedPress.closed, ['google'], 'the audit names the close');
     const accepted = 'Google accepted the client id and secret (a test code was refused, as it should be).';
     assert.deepEqual(await googleRows(), [['google.client_id', 'connected', true, accepted], ['google.client_secret', 'connected', true, accepted]]);
     const pass = JSON.parse((await db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT 1").get()).details);

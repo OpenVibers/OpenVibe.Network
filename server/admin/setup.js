@@ -1010,13 +1010,16 @@ function createSetupRoutes(opts = {}) {
 
     // "Check all now" (plan new 31): the very check the sign-in key watch runs on its schedule, Setup's Test on every
     // sign-in app that is set up and switched on, now, with each app's answer (works, not working, or unknown). Each Test
-    // is recorded as Setup's is (health.js: a confirmed "off" hides the button, a pass brings it back); no switch, key or
-    // alert changes. A second press while one runs gets the same answer, but only while the sign-in settings are the
-    // ones that check started from: a key saved or an app switched since then (the store's revision moved) starts a
-    // check of its own, so the answer is never about keys that are no longer stored.
+    // is recorded as Setup's is (health.js: a confirmed "off" hides the button, a pass brings it back); no switch or key
+    // changes. A second press while one runs gets the same answer, but only while the sign-in settings are the ones
+    // that check started from: a key saved or an app switched since then (the store's revision moved) starts a check of
+    // its own, so the answer is never about keys that are no longer stored.
     // Each app's answer is also that app's last test, as if Test had been pressed on its key rows (recordSigninTests),
     // so its Setup row says Connected or Not working after the press. Once per check, however many presses share it.
-    let signinCheck = null;   // { revision, promise }
+    // An app that works closes the watch's open alert for it now, not at the watch's next run, but only if the settings
+    // are still the ones it was checked with, and no watch run reported it failing after the check began. An unknown
+    // answer is no pass and closes nothing; a failing app never opens one here: that stays the watch's two-runs rule.
+    let signinCheck = null;   // { revision, startedAt, promise, closing }
 
     /**
      * What a Test of each set, testable sign-in key tries now, as a one-way digest, read the way Test reads it: the
@@ -1114,6 +1117,20 @@ function createSetupRoutes(opts = {}) {
         return { recorded, why: failed ? 'a row could not be saved' : newer ? 'a Test pressed on a row while it checked answered after it, and that newer answer is kept' : null };
     }
 
+    async function closeSigninAlerts(db, baseUrl, run, out, locals) {
+        const closed = new Set();
+        const passed = out.results.filter((x) => x.ok).map((x) => x.id);
+        if (!passed.length) return { closed, failed: false };
+        const store = await require('../auth/providers/config').forDb(db, baseUrl);
+        const ns = locals.notificationService;
+        const revise = opts.signinRevise || (ns ? (uid, id, fields) => ns.revise(id, uid, fields) : null);
+        // Each close commits with its notification's revision or not at all, so `closed` is exactly what was written
+        // (the audit row says so) and an alert whose close failed is still firing for the next press to close.
+        const result = await require('../operator/alerts').resolveNow(db, require('../auth/providers/watch').SOURCE,
+            passed.map((id) => `signin:${id}`), { revise, now: now(), seenBefore: run.startedAt, still: () => store.revision() === run.revision });
+        for (const fp of result.closed) closed.add(fp.replace(/^signin:/, ''));
+        return { closed, failed: result.failed.length > 0 };
+    }
     r.post('/sign-in-check', async (req, res) => {
         try {
             const db = dbOf(req);
@@ -1123,7 +1140,7 @@ function createSetupRoutes(opts = {}) {
             const store = await signinNs.forDb(db, baseUrl);
             const revision = store.revision();
             if (!signinCheck || signinCheck.revision !== revision) {
-                const run = { revision, promise: null };
+                const run = { revision, startedAt: now(), promise: null };
                 run.promise = (async () => {
                     let tried = null;
                     try { tried = await signinTried(req); } catch (err) { log.warn(`[Setup] sign-in keys not read: ${err && err.message ? String(err.message).slice(0, 160) : 'failed'}`); }
@@ -1146,14 +1163,27 @@ function createSetupRoutes(opts = {}) {
                 })().finally(() => { if (signinCheck === run) signinCheck = null; });
                 signinCheck = run;
             }
-            const out = await signinCheck.promise;
+            const run = signinCheck;
+            const out = await run.promise;
+            // Once per check: a press that joined it gets the same closed set.
+            // One that failed is tried again by the next press that joins this check.
+            if (!run.closing) run.closing = closeSigninAlerts(db, baseUrl, run, out, locals).then((r) => {
+                if (r.failed) run.closing = null;
+                return r;
+            }, (err) => {
+                run.closing = null;
+                log.warn(`[Setup] sign-in alerts not closed: ${String(err && err.message || err).split('\n')[0].slice(0, 160)}`);
+                return { closed: new Set(), failed: true };
+            });
+            const { closed, failed: closeFailed } = await run.closing;
             try {
                 await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
-                    .run(req.user.id, 'setup_signin_check', JSON.stringify({ checked: out.results.length, failing: out.results.filter((x) => !x.ok && !x.unknown).map((x) => x.id), unknown: out.results.filter((x) => x.unknown).map((x) => x.id) }));
+                    .run(req.user.id, 'setup_signin_check', JSON.stringify({ checked: out.results.length, failing: out.results.filter((x) => !x.ok && !x.unknown).map((x) => x.id), unknown: out.results.filter((x) => x.unknown).map((x) => x.id), closed: [...closed] }));
             } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
-            const apps = out.results.map(({ unchecked, ...a }) => ({ ...a, recorded: out.recorded.has(a.id) }));
+            const apps = out.results.map(({ unchecked, ...a }) => ({ ...a, recorded: out.recorded.has(a.id), alert_closed: closed.has(a.id) }));
             const missed = apps.filter((a) => !a.recorded).length;
-            send(res, 200, { ok: true, checked_at: out.tested_at, master_on: out.master_on, apps, ...(missed && out.why ? { not_recorded: out.why } : {}) });
+            send(res, 200, { ok: true, checked_at: out.tested_at, master_on: out.master_on, apps,
+                ...(missed && out.why ? { not_recorded: out.why } : {}), ...(closeFailed ? { alerts_not_closed: true } : {}) });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'The sign-in apps could not be checked', code: 'setup.internal' });
