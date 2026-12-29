@@ -43,6 +43,7 @@ const EXECUTE = {
     annotations: { title: 'Run a script over OpenVibe tools', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 };
 const TTL_MS = 10 * 60 * 1000;
+const RETRY_MS = 60 * 1000;
 const NAME = /^[a-z][a-z0-9_]{0,20}$/;
 // A first-party server is only the intended service endpoint when its URL is the exact trusted HTTPS origin and path.
 // Delegated person tokens are sent only there; a stray `media=https://…` in CONNECT_MCP_ALL_SERVERS cannot collect them.
@@ -104,9 +105,14 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         if (j.error) throw new Error(`${server.prefix}: ${String(j.error.message || 'an error').slice(0, 200)}`);
         return j.result;
     }
-    async function remoteTools(server) {
+    const asking = new Map();   // prefix → the tools/list in flight, shared by the searches that come meanwhile
+    function remoteTools(server) {
         const k = kept.get(server.prefix);
-        if (k && now() - k.at < TTL_MS) return k.tools;
+        if (k && now() - k.at < TTL_MS) return Promise.resolve(k.tools);
+        if (!asking.has(server.prefix)) asking.set(server.prefix, listTools(server, k).finally(() => asking.delete(server.prefix)));
+        return asking.get(server.prefix);
+    }
+    async function listTools(server, k) {
         try {
             const r = await rpc(server, 'tools/list', {});
             const tools = (Array.isArray(r && r.tools) ? r.tools : []).filter((t) => t && typeof t.name === 'string' && t.name)
@@ -122,7 +128,10 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
             return tools;
         } catch (err) {
             if (log && log.warn) log.warn(`[mcp/all] ${server.prefix} did not list its tools: ${String(err && err.message).slice(0, 160)}`);
-            return k ? k.tools : [];
+            // A server that is down is asked again in about a minute, not on every search, script and call meanwhile.
+            const tools = k ? k.tools : [];
+            kept.set(server.prefix, { at: now() - TTL_MS + RETRY_MS, tools });
+            return tools;
         }
     }
     /** This caller's grant in each first-party app it may use, for one request. */

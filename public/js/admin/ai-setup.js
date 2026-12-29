@@ -142,14 +142,24 @@ function aiSetupIsChoice(step, offer) {
 
 /* 12-24 (plan new 305): "working" or "failing" beside each recommended offer, from evidence only, and what "Use the
    recommended set" kept with its reason. An offer nobody can vouch for says "Not checked", never "working". */
-// 'step|provider|model' -> the latest test on this page of that offer: 'passed' (a real answer from it) or 'failed'. A
-// later test replaces an earlier one: a pass then a failure is a failure now, never "Working" beside "It did not work".
+// 'step|provider|model' -> the latest test on this page of that offer: { said: 'passed' (a real answer from it) or
+// 'failed', mark: the provider's saved key it ran with }. A later test replaces an earlier one: a pass then a failure is
+// a failure now, never "Working" beside "It did not work"; a key replaced or removed since makes it "Not checked" again.
 let aiSetupTested = {};
-let aiSetupFill = null;      // the last "Use the recommended set": { at, filled, kept: [{ id, name, reason }] } or { at, unread }
+let aiSetupFill = null;      // the last "Use the recommended set": { at, filled, kept: [{ id, name, reason }], wrote } or { at, unread }
 
 const aiSetupSame = (a, b) => !!(a && b) && a.provider === b.provider && (a.model || null) === (b.model || null);
 
 const aiSetupTestKey = (step, o) => `${step.id}|${o.provider}|${o.model || ''}`;
+
+/** The saved key a provider has in this state (its last four and when it was set), '' for none or not said: a test
+ *  speaks for that key only, so one replaced or removed (here, on /admin/ai or anywhere else) is not checked again. */
+function aiSetupKeyMark(step, provider) {
+    const all = [step.recommended, ...(step.alternatives || []), ...(step.options || [])];
+    const o = all.find((x) => x && x.provider === provider && x.key_hint);
+    const h = o ? o.key_hint : (step.recommended && step.recommended.provider === provider ? step.key_hint : null);
+    return h ? `${h.last4 || ''}|${h.set_at || ''}` : '';
+}
 
 /** The latest test of `asked` on this step. A real answer named for what answered vouches for that offer (a fallback
  *  vouches for itself only); a stub, a fallback or a key not proven is no longer proof for the offer asked, so its
@@ -159,14 +169,16 @@ function aiSetupNoteTest(step, asked, r, failed) {
     const key = aiSetupTestKey(step, asked);
     // The key's own verdict, as the test result shows it: refused is a failure, neither accepted nor refused is no proof.
     const said = r && aiSetupKeyFacts(r) ? r.authorization : 'accepted';
-    if (failed || said === 'refused') { aiSetupTested[key] = 'failed'; return; }
+    // `step` is the state the test was asked from: the key it holds is the one the test ran with.
+    if (failed || said === 'refused') { aiSetupTested[key] = { said: 'failed', mark: aiSetupKeyMark(step, asked.provider) }; return; }
     delete aiSetupTested[key];
-    if (said === 'accepted' && r && r.ok === true && !r.synthetic && r.provider) aiSetupTested[aiSetupTestKey(step, r)] = 'passed';
+    if (said === 'accepted' && r && r.ok === true && !r.synthetic && r.provider) aiSetupTested[aiSetupTestKey(step, r)] = { said: 'passed', mark: aiSetupKeyMark(step, r.provider) };
 }
 
-/** 'failing' (AI's circuit is open for it), 'test-failed' (its latest test on this page did not work, whatever passed
- *  before), 'working' (its latest test here answered, or it is the route's pick and the route answered in the last 30
- *  days with nothing failing), or null: not known. An older AI without these fields is null. */
+/** 'failing' (AI's circuit is open for it), 'test-failed' (its latest test on this page, with the key it has now, did
+ *  not work, whatever passed before), 'working' (its latest test here answered with the key it has now), or null: not
+ *  known. The route's run count is no proof: it counts every answer on the route, from a previous pick, a fallback or
+ *  the stub alike, so it never vouches for one offer. An older AI without these fields is null. */
 function aiSetupOfferHealth(step, offer) {
     if (!step || !offer) return null;
     const onRoute = Array.isArray(step.offers) && step.offers.some((o) => aiSetupSame(o, offer));
@@ -174,10 +186,9 @@ function aiSetupOfferHealth(step, offer) {
     if (listed && step.failing_offers.some((f) => f && f.provider === offer.provider && (f.model == null || f.model === offer.model))) return 'failing';
     if (step.state === 'failing' && onRoute) return 'failing';
     const tested = aiSetupTested[aiSetupTestKey(step, offer)];
-    if (tested === 'failed') return 'test-failed';
-    if (tested === 'passed') return 'working';
-    if (listed && onRoute && step.state === 'ready' && offer.configured && aiSetupSame(step.current, offer)
-        && step.spend && Number(step.spend.calls_30d) > 0) return 'working';
+    if (!tested || tested.mark !== aiSetupKeyMark(step, offer.provider)) return null;
+    if (tested.said === 'failed') return 'test-failed';
+    if (tested.said === 'passed' && offer.configured === true) return 'working';
     return null;
 }
 
@@ -191,28 +202,46 @@ function aiSetupHealthPill(step, offer) {
 
 const AI_SETUP_KEPT_WORDS = { 'no route': 'This job has no route yet' };
 
-/** The steps a "Use the recommended set" answer kept as they were, with AI's reason; null when the answer is unreadable. */
+/** The jobs "Use the recommended set" fills: the ones with a route (AI fills nothing else; Web search has none). */
+const aiSetupFillable = (steps) => (steps || []).filter((s) => s && s.route);
+
+/** The routed jobs a "Use the recommended set" answer kept as they were, with AI's reason; null when it is unreadable. */
 function aiSetupFillKept(out, steps) {
     if (!out || !Array.isArray(out.applied)) return null;
     const byId = new Map(out.applied.filter((x) => x && typeof x.step === 'string').map((x) => [x.step, x]));
-    return (steps || []).filter((s) => { const x = byId.get(s.id); return !x || x.ok !== true; }).map((s) => {
+    return aiSetupFillable(steps).filter((s) => { const x = byId.get(s.id); return !x || x.ok !== true; }).map((s) => {
         const x = byId.get(s.id);
-        const reason = !x ? (s.route ? 'OpenVibe.AI did not say it filled this job' : 'This job has no route to fill; set it in its step')
-            : AI_SETUP_KEPT_WORDS[x.error] || String(x.error || 'OpenVibe.AI did not say why');
+        const reason = !x ? 'OpenVibe.AI did not say it filled this job' : AI_SETUP_KEPT_WORDS[x.error] || String(x.error || 'OpenVibe.AI did not say why');
         return { id: s.id, name: aiSetupStepName(s), reason };
     });
 }
 
-/** Start: what the last fill did, every job with its recommended offer and health, the kept ones with their reasons. */
+/** The offer AI says it wrote, or would have, for each job (Decisions gets its route's own model, not the recommended). */
+function aiSetupFillNamed(out) {
+    const named = {};
+    for (const x of (out && Array.isArray(out.applied) ? out.applied : [])) {
+        if (x && typeof x.step === 'string' && typeof x.provider === 'string') named[x.step] = { provider: x.provider, model: x.model || null };
+    }
+    return named;
+}
+
+/** The step's own view of an offer (its label, key and health), or a bare one when the step does not list it. */
+function aiSetupOfferOf(step, o) {
+    const all = [step.recommended, ...(step.alternatives || []), ...(step.options || [])];
+    return all.find((x) => aiSetupSame(x, o)) || { provider: o.provider, provider_name: o.provider, model: o.model, label: o.model };
+}
+
+/** Start: what the last fill did, every job with the offer AI named and its health, the kept ones with their reasons. */
 function aiSetupFillHtml() {
     if (!aiSetupFill || !aiSetupState) return '';
     const at = new Date(aiSetupFill.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     if (aiSetupFill.unread) return `<section class="setup-fill" aria-label="What the recommended set did"><h3>The recommended set, at ${esc(at)}</h3>
         <p class="setup-note bad">OpenVibe.AI did not say which jobs it filled. Open each job to check it.</p></section>`;
     const kept = new Map(aiSetupFill.kept.map((k) => [k.id, k]));
-    const rows = aiSetupState.steps.map((s) => {
+    const rows = aiSetupFillable(aiSetupState.steps).map((s) => {
         const k = kept.get(s.id);
-        const rec = s.recommended || {};
+        const named = aiSetupFill.wrote && aiSetupFill.wrote[s.id];
+        const rec = named ? aiSetupOfferOf(s, named) : (s.recommended || {});
         return `<li class="setup-fill-row" data-step="${esc(s.id)}"><span class="setup-done-name"><strong>${esc(aiSetupStepName(s))}</strong>
             <span class="muted">${esc(rec.provider_name || rec.provider || '')} · ${esc(rec.label || rec.model || '')}</span></span>
             ${aiSetupHealthPill(s, rec)}
@@ -876,7 +905,7 @@ async function applyAiSetupRecommended() {
     try {
         const out = await api('/api/admin/ai/setup/recommended', { method: 'POST', body: {} });
         const kept = aiSetupFillKept(out, steps);
-        aiSetupFill = kept ? { at: Date.now(), kept, filled: steps.length - kept.length } : { at: Date.now(), unread: true };
+        aiSetupFill = kept ? { at: Date.now(), kept, filled: aiSetupFillable(steps).length - kept.length, wrote: aiSetupFillNamed(out) } : { at: Date.now(), unread: true };
         if (!kept) toast('OpenVibe.AI did not say which jobs it filled', 'warning');
         else toast(kept.length ? `Recommended set filled ${aiSetupFill.filled}; ${kept.length} kept as they were (see Start)` : `Recommended set filled all ${aiSetupFill.filled} jobs`, kept.length ? 'warning' : undefined);
         aiSetupState = null;
