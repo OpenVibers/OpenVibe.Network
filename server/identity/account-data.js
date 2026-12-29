@@ -657,7 +657,9 @@ async function eraseOnce(db, candidate, at, now) {
         const del = async (table, where, params, key = table) => { if (await tableExists(db, table)) count(key, (await db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...params)).changes); };
 
         await require('./usernames').retire(db, locked, now);
-        for (const t of ['account_restart_tokens', 'username_legacy_display', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'password_reset_tokens', 'notifications',
+        // The account's email addresses go too (their per-app grants with them, ON DELETE CASCADE): a deleted account
+        // does not stay verified for an address, so the person can use it again on a new account.
+        for (const t of ['account_restart_tokens', 'username_legacy_display', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'account_emails', 'password_reset_tokens', 'notifications',
             'notification_preferences', 'notification_quiet_hours', 'notification_digest_runs', 'user_preferences', 'user_effects', 'push_subscriptions', 'user_history', 'username_history', 'user_profile_changes',
             'ip_log', 'email_delivery_log', 'user_theme_history', 'user_theme_site_overrides']) await del(t, `user_id IN ${inU}`, userIds);
         await del('stream_live_ends', `streamer_key IN ${inK}`, userKeys, 'stream_live_ends');

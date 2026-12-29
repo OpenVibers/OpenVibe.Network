@@ -473,6 +473,7 @@
                 </span>
             </div>
             <p id="hist-agents-note" class="hist-agents-note" role="status" hidden></p>
+            <p id="hist-ai-note" class="hist-agents-note" role="status" hidden></p>
             <p id="hist-summary" role="status" hidden></p>
             <div id="hist-ai-out" class="hist-ai-out" role="status" hidden></div>
             <div id="hist-list"><div class="loading-spinner"><span class="ov-mark" data-state="busy" data-size="32" aria-hidden="true"></span></div></div>
@@ -579,6 +580,16 @@
             <p class="grants-note">What you let run without asking again, where it runs and what it may do. Revoke one and it asks you next time.</p>
             <div id="grants-list" aria-live="polite"></div>
         </div>
+        <!-- App access requests (plan new 328): only for an owner or admin of a developer project, from
+             /admin/review/count?only=grants (my/approvals.js). The decisions are made in the review queue. -->
+        <section class="card" id="app-access-card" aria-labelledby="app-access-title" hidden>
+            <h3 id="app-access-title"><span class="icon"><i class="fa-solid fa-key"></i></span> App access requests</h3>
+            <p id="app-access-text" role="status" aria-live="polite"></p>
+            <div class="btn-row">
+                <a class="btn btn-primary" id="app-access-open" href="/admin/review#rq-grants">Open the review queue</a>
+                <button type="button" class="btn btn-outline" id="app-access-retry" hidden>Try again</button>
+            </div>
+        </section>
     </div>
 
     <!-- Apps Section (Compute plan E7): the apps a person's agents act in, with their own keys. -->

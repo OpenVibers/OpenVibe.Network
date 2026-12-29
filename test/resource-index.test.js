@@ -143,6 +143,44 @@ const resourceIndex = require('../server/registry/resource-index');
                 if (++pages > 50) assert.fail('the cursor chain never ended');
             }
             assert.deepStrictEqual(seen, expected.map((r) => r.id), 'no duplicates, none skipped, order preserved');
+
+            // Each page reads about `limit` rows, not the whole index: the cursor and the limit go into SQL, a table
+            // whose kind is before the cursor's is not read, and the walk stops once limit + 1 rows are in.
+            const reads = [];
+            app.locals.db = new Proxy(db, { get(target, prop) {
+                if (prop !== 'prepare') { const v = Reflect.get(target, prop); return typeof v === 'function' ? v.bind(target) : v; }
+                return (sql) => {
+                    const st = target.prepare(sql);
+                    const table = (String(sql).match(/FROM (dev_projects|dev_apps|platform_node_principals)\b/) || [])[1];
+                    if (!table) return st;
+                    return { ...st, get: (...a) => st.get(...a), run: (...a) => st.run(...a), all: async (...a) => { const rows = await st.all(...a); reads.push({ table, rows: rows.length }); return rows; } };
+                };
+            } });
+            try {
+                const walked = [];
+                let at = null;
+                for (let n = 0; n < 20; n++) {
+                    reads.length = 0;
+                    const y = await get(`/api/v1/resources?limit=2${at ? `&cursor=${encodeURIComponent(at)}` : ''}`, auth);
+                    assert.strictEqual(y.status, 200);
+                    walked.push(...y.body.resources.map((r) => r.id));
+                    const rowsRead = reads.reduce((sum, x) => sum + x.rows, 0);
+                    assert.ok(rowsRead <= 3, `a page of 2 reads at most 3 rows, read ${rowsRead} (${JSON.stringify(reads)})`);
+                    if (at) {
+                        const atKind = JSON.parse(Buffer.from(at, 'base64url').toString())[0];
+                        const skipped = { 'network.link': ['dev_apps'], 'network.project': ['dev_apps', 'platform_node_principals'] }[atKind] || [];
+                        skipped.forEach((t) => assert.ok(!reads.some((x) => x.table === t), `a cursor in ${atKind} does not read ${t}`));
+                    }
+                    if (y.body.next_cursor === null) break;
+                    at = y.body.next_cursor;
+                }
+                assert.deepStrictEqual(walked, expected.map((r) => r.id), 'paging from SQL visits every row once, in (kind, id) order');
+                reads.length = 0;
+                await get('/api/v1/resources?limit=1', auth);
+                assert.deepStrictEqual(reads.map((x) => x.table), ['dev_apps'], 'a first page filled by the first kind reads no other table');
+            } finally {
+                app.locals.db = db;
+            }
             assert.deepStrictEqual(await aIds(`?project=${prjA}&limit=1000`), [appA, appA2, nodA, prjA].sort(), 'a large limit still pages one result');
 
             const one = await get(`/api/v1/resources/${encodeURIComponent(ovrnOfNode(prjA, nodA))}`, auth);

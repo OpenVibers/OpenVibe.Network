@@ -517,6 +517,9 @@ let _histOffset = 0, _histService = '', _histTimer = null, _histLoaded = false;
 // of leaving the last ones in view. _histReadSeq numbers the reads, _histSettingsGen the settings changes sent,
 // _histPutsOut the changes not answered yet.
 let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = null, _histForgotAt = null;
+// What the newest read said about AI looks (plan 372): whether the server offers them, the person's choice and the last
+// look (`ai_last_read`). A settings answer that leaves the choice out keeps the last one known.
+let _histAi = { analysis: false, allowed: false, last: null };
 const HIST_TOGGLES = [['hist-pause', (d) => !d.paused], ['hist-agents', (d) => !!d.agents_allowed], ['hist-private', (d) => !!d.keep_private], ['hist-mature', (d) => !!d.keep_mature], ['hist-ai', (d) => !!d.ai_allowed]];
 function histShowToggles(data) {
     for (const [id, on] of HIST_TOGGLES) { const cb = document.getElementById(id); cb.checked = on(data); cb.indeterminate = false; }
@@ -527,6 +530,9 @@ function histSettingsUnknown() {
     note.textContent = 'Could not check your history settings, so whether your agents may read your history is unknown. Reload the page to check.';
     note.dataset.state = 'unknown';
     note.hidden = false;
+    // A past AI look that was in view is not dropped as if there were none: its record is unknown now too.
+    const ai = document.getElementById('hist-ai-note');
+    if (_histAi.analysis || _histAi.last) { ai.textContent = 'Could not check when AI last looked at your visits.'; ai.dataset.state = 'unknown'; ai.hidden = false; }
 }
 function histDebounce() { clearTimeout(_histTimer); _histTimer = setTimeout(() => loadHistory(false), 250); }
 function histFilter(svc, btn) { _histService = svc; document.querySelectorAll('#hist-chips button').forEach(b => b.classList.toggle('active', b === btn)); loadHistory(false); }
@@ -543,7 +549,10 @@ async function loadHistory(more) {
         const data = await apiFetch('/api/history?' + q);
         if (seq !== _histReadSeq) return; // a newer read owns the list and the settings
         // A settings change out when this read started or sent since: its answer, and the read after it, are newer.
-        if (gen === _histSettingsGen) { histShowToggles(data); _histLastRead = data.agents_last_read || null; _histForgotAt = data.agents_forgot_at || null; histAgentsNote(data); }
+        if (gen === _histSettingsGen) {
+            histShowToggles(data); _histLastRead = data.agents_last_read || null; _histForgotAt = data.agents_forgot_at || null; histAgentsNote(data);
+            _histAi = { analysis: data.ai_analysis === true, allowed: data.ai_allowed === true, last: data.ai_last_read || null }; histAiNote(data);
+        }
         document.getElementById('hist-ai-row').hidden = !data.ai_analysis;
         if (!_histLoaded || !more) {
             const chips = document.getElementById('hist-chips');
@@ -582,7 +591,11 @@ async function histPutSettings(cb, body, done) {
     try {
         const settings = await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify(body) });
         _histPutsOut--;
-        if (gen === _histSettingsGen && !_histPutsOut) { histShowToggles(settings); _histForgotAt = settings.agents_forgot_at || _histForgotAt; histAgentsNote({ ...settings, agents_last_read: _histLastRead }); }
+        if (gen === _histSettingsGen && !_histPutsOut) {
+            histShowToggles(settings); _histForgotAt = settings.agents_forgot_at || _histForgotAt; histAgentsNote({ ...settings, agents_last_read: _histLastRead });
+            if ('ai_allowed' in settings) _histAi.allowed = settings.ai_allowed === true;
+            histAiNote({ ...settings, ai_allowed: _histAi.allowed });
+        }
         if (done) done();
     } catch (e) { _histPutsOut--; if (gen === _histSettingsGen) cb.checked = !cb.checked; toast(e.message, 'error'); }
     loadHistory(false);
@@ -607,6 +620,26 @@ function histAgentsNote(data) {
     if (forgot && last) {
         const when = new Date(forgot).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         text += ` Agents were told to forget what they read on ${when}.`;
+    }
+    note.textContent = text;
+    delete note.dataset.state;
+    note.hidden = !text;
+}
+// The last AI look at the visits (plan 372), to review like the agents note: when it ran and how many titles it saw.
+// Network keeps only those two; nothing shows when the server sends no AI look (before it, or with no look yet).
+function histAiNote(data) {
+    const note = document.getElementById('hist-ai-note');
+    const last = _histAi.last;
+    // AI may look only while the server offers it and the choice is on: with the server off, a choice still stored as
+    // on is not "AI looks" (GET /api/history sends ai_allowed from the stored choice either way).
+    const on = _histAi.analysis && !!data.ai_allowed;
+    let text = '';
+    if (on) text = data.paused ? 'History is paused, so AI can\'t look at it.' : (last ? '' : 'AI hasn\'t looked at your visits yet.');
+    if (last) {
+        const at = new Date(last.at), items = Number(last.items) || 0;
+        const when = Number.isNaN(at.getTime()) ? 'at a time we could not read' : 'on ' + at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const saw = `${when} and saw ${items} ${items === 1 ? 'title' : 'titles'}.`;
+        text = text ? `${text} It last looked ${saw}` : (on ? `AI last looked ${saw}` : `AI can't look at your visits now. It last looked ${saw}`);
     }
     note.textContent = text;
     delete note.dataset.state;
@@ -649,7 +682,11 @@ async function historyAnalysis() {
     } catch (e) {
         const words = { not_allowed: 'Turn on "Let AI look at my recent visits" first.', paused: 'Your history is paused, so AI can\'t look at it.', busy: 'Still working on the last one.', forgotten: 'Your history changed while this ran, so nothing was sent. Try again.', changed: 'Your history changed while AI answered, so the answer was dropped.' };
         toast(words[e.message] || e.message, 'error');
-    } finally { btn.disabled = false; }
+    } finally {
+        btn.disabled = false;
+        // A send leaves its mark (when, how many titles) also when AI then fails: a fresh read shows it in the AI note.
+        loadHistory(false);
+    }
 }
 async function clearHistory() {
     if (!confirm('Delete your whole OpenVibe history? This cannot be undone.')) return;
@@ -661,18 +698,40 @@ async function removeHistoryItem(ev, id) {
     try { await apiFetch('/api/history/' + id, { method: 'DELETE' }); if (el) { el.style.transition = 'opacity .2s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 200); } } catch (e) { toast(e.message, 'error'); }
 }
 
-// The Security section's cards, in page order and two reads at a time (plan new 32). All five used to start at once
-// with the rest of the page, so a phone and a desktop on one address went over the request limit.
-// A card waiting its turn reads with whichever account is active when it starts, so each one first checks that this is
-// still the header's account (myPageAccount): with A's header on screen, another tab switching to B (or to anonymous
-// mode) while the first cards loaded made the later ones list B's sessions, apps and blocks, with B's Revoke buttons.
-// The same account with a renewed token is still the same account.
-function securityCardsOwnerActive(owner) {
-    const active = localStorage.getItem('openvibe_active_account');
-    if (!owner || isAnonSession() || String(active ?? '') !== String(owner.active ?? '')) return false;
-    return active != null || getAuthToken() === owner.token;   // no account list: only the very same token
+// The Security section's cards read the first time the section is shown, once (plan new 32), not with the page's
+// fifteen other first reads: all of them at once from a phone and a desktop on one address failed some cards. Opened
+// as the page loads (/security, #security), the cards wait for those reads, at most SECURITY_FIRST_WAIT_MS.
+// Before they read, the active account must still be the header's (myPageAccount): another tab switching to B while
+// this page sat on Profile must not list B's sessions, apps and blocks, with B's Revoke buttons, under A's name.
+const SECURITY_FIRST_WAIT_MS = 3000;
+let securitySectionLoad = null;
+function loadSecuritySection() {
+    // Signed out, an anonymous page, or this account not known yet: loadUser starts it once it is (if the section is
+    // open then). A page of a full account whose tab went anonymous since is a switch, said below.
+    if (securitySectionLoad || typeof myPageAccount === 'undefined' || !myPageAccount) return securitySectionLoad;
+    securitySectionLoad = (async () => {
+        if (myPageReads) await Promise.race([myPageReads, new Promise((r) => setTimeout(r, SECURITY_FIRST_WAIT_MS))]);
+        await loadSecurityCards();
+    })();
+    return securitySectionLoad;
 }
-function showSecurityCardSwitched(id) {
+// The Security section's cards, in page order and two reads at a time (SECURITY_READS_AT_ONCE): five at once still went
+// over the request limit from a phone and a desktop on one address. A card waiting its turn would read with whichever
+// account is active when it starts, so each loader checks the account itself (securityReadToken) right before its read:
+// this first read, a card's Try again and the refresh after a Revoke, Block or Unblock all read as the header's account
+// or not at all. The same account with a renewed token is still the same account.
+function loadSecurityCards() {
+    return loadInTurn([loadMfaSettings, loadPasskeySettings, loadSessions, loadApps, loadBlocks], SECURITY_READS_AT_ONCE);
+}
+// The token a Security card reads with: the header's account's (notifAccountToken), taken as the read leaves. Another
+// tab switched to B (or to anonymous mode): null, and the card says so and offers Reload instead of drawing B's
+// sessions, apps or blocks, with B's Revoke and Unblock buttons, under A's name.
+function securityReadToken(id, title) {
+    const token = notifAccountToken();
+    if (!token) showSecuritySwitched(id, title);
+    return token;
+}
+function showSecuritySwitched(id, title) {
     const box = document.getElementById(id);
     if (!box) return;
     const p = document.createElement('p');
@@ -685,26 +744,22 @@ function showSecurityCardSwitched(id) {
     again.textContent = 'Reload';
     again.addEventListener('click', () => location.reload());
     p.append(' ', again);
+    const head = title ? document.createElement('h3') : null;
+    if (head) head.textContent = title;
     box.hidden = false;
-    box.replaceChildren(p);
-}
-function loadSecurityCards() {
-    const owner = (typeof myPageAccount !== 'undefined' && myPageAccount)
-        || { active: localStorage.getItem('openvibe_active_account'), token: getAuthToken() };
-    const cards = [[loadMfaSettings, 'mfa-settings'], [loadPasskeySettings, 'passkey-settings'],
-        [loadSessions, 'sessions-list'], [loadApps, 'apps-list'], [loadBlocks, 'blocks-list']];
-    return loadInTurn(cards.map(([load, id]) => () => (securityCardsOwnerActive(owner) ? load() : showSecurityCardSwitched(id))),
-        SECURITY_READS_AT_ONCE);
+    box.replaceChildren(...(head ? [head, p] : [p]));
 }
 
 // Sessions
 async function loadSessions() {
+    const token = securityReadToken('sessions-list', '');
+    if (!token) return;
     if (isAnonSession()) {
         document.getElementById('sessions-list').innerHTML = '<p style="color:var(--text-muted);font-size:13px">Anonymous mode does not create device sessions.</p>';
         return;
     }
     try {
-        const data = await apiFetch('/api/auth/sessions');
+        const data = await apiFetch('/api/auth/sessions', { token });
         const list = document.getElementById('sessions-list');
         list.replaceChildren();
         if (!(data.sessions || []).length) {
@@ -735,9 +790,11 @@ async function loadSessions() {
 async function loadBlocks() {
     const box = document.getElementById('blocks-list');
     if (!box) return;
+    const token = securityReadToken('blocks-list', '');
+    if (!token) return;
     if (isAnonSession()) { box.textContent = 'Anonymous identities cannot block people.'; return; }
     try {
-        const data = await apiFetch('/api/v1/me/blocks');
+        const data = await apiFetch('/api/v1/me/blocks', { token });
         box.replaceChildren();
         if (!(data.blocks || []).length) {
             const p = document.createElement('p'); p.style.cssText = 'color:var(--text-muted);font-size:13px'; p.textContent = 'You have not blocked anyone.';
@@ -768,8 +825,11 @@ async function blockPerson(e) {
     const status = document.getElementById('blocks-status');
     const name = input.value.trim().replace(/^@/, '');
     if (!name) return;
+    // As the header's account, like the list it adds to: with B made active in another tab, A's form blocks nobody for B.
+    const token = securityReadToken('blocks-list', '');
+    if (!token) return;
     try {
-        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(name), { method: 'PUT' });
+        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(name), { method: 'PUT', token });
         if (status) status.textContent = `Blocked @${name}.`;
         input.value = '';
     } catch (err) {
@@ -779,9 +839,13 @@ async function blockPerson(e) {
 }
 async function unblockPerson(b, btn) {
     const status = document.getElementById('blocks-status');
+    // The Unblock of A's list goes as A or not at all: as B (made active in another tab) it would lift B's block of the
+    // same person.
+    const token = securityReadToken('blocks-list', '');
+    if (!token) return;
     btn.disabled = true;
     try {
-        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(b.subject), { method: 'DELETE' });
+        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(b.subject), { method: 'DELETE', token });
         if (status) status.textContent = `Unblocked ${b.username ? '@' + (b.display_name || b.username) : 'that account'}.`;
     } catch (e) {
         if (status) status.textContent = e.status === 404 ? 'Already unblocked.' : 'Could not unblock. Try again.';
@@ -790,31 +854,46 @@ async function unblockPerson(b, btn) {
 }
 
 async function revokeSession(id, btn) {
+    const token = securityReadToken('sessions-list', '');
+    if (!token) return;
     if (btn) btn.disabled = true;   // one press, one revoke
-    try { await apiFetch('/api/auth/sessions/' + encodeURIComponent(id), { method: 'DELETE' }); loadSessions(); }
+    try { await apiFetch('/api/auth/sessions/' + encodeURIComponent(id), { method: 'DELETE', token }); loadSessions(); }
     catch (err) { if (btn) btn.disabled = false; alert('Error: ' + err.message); }
 }
 
 async function revokeAllSessions() {
     if (!confirm('Sign out every other device? They will need to sign in again. You stay signed in here.')) return;
+    // A's page signs out A's other devices, never those of B (made active in another tab).
+    const token = securityReadToken('sessions-list', '');
+    if (!token) return;
     try {
-        const data = await apiFetch('/api/auth/sessions', { method: 'DELETE' });
-        if (data.token) {
-            localStorage.setItem('ov_token', data.token);
-            document.cookie = `ov_token=${data.token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
-        }
+        const data = await apiFetch('/api/auth/sessions', { method: 'DELETE', token });
+        keepRenewedToken(data.token);
         loadSessions();
         alert('Signed out everywhere else.');
     } catch (err) { alert('Error: ' + err.message); }
+}
+
+// A fresh token for this page's own account (Sign out other devices, a password change: every older one has ended),
+// from a request sent with the header's account's token (notifAccountToken). It stays the header's account: a page
+// without an account list knows its account only by that token, so the page keeps the new one too, or the next read
+// of a card (the blocks list after a Block) would take the renewal for another tab's switch and offer Reload.
+function keepRenewedToken(token) {
+    if (!token) return;
+    if (typeof myPageAccount !== 'undefined' && myPageAccount) myPageAccount = { ...myPageAccount, token };
+    localStorage.setItem('ov_token', token);
+    document.cookie = `ov_token=${token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
 }
 
 // Signed-in apps (public OAuth clients; the extension's Dock sign-in)
 async function loadApps() {
     const list = document.getElementById('apps-list');
     if (!list) return;
+    const token = securityReadToken('apps-list', '');
+    if (!token) return;
     if (isAnonSession()) { list.textContent = 'Anonymous mode has no app sign-ins.'; return; }
     try {
-        const data = await apiFetch('/api/auth/apps');
+        const data = await apiFetch('/api/auth/apps', { token });
         list.replaceChildren();
         const apps = data.apps || [];
         if (!apps.length) {
@@ -946,13 +1025,16 @@ document.getElementById('password-form').addEventListener('submit', async (e) =>
     if (isAnonSession()) { alert('Anonymous identities do not have passwords.'); return; }
     const newPw = document.getElementById('sec-new-pw').value;
     if (newPw !== document.getElementById('sec-confirm-pw').value) { alert('Passwords do not match'); return; }
+    // The header's account's password: with B made active in another tab, nothing is sent.
+    if (typeof myPageAccount === 'undefined' || !myPageAccount) { alert('Your account is still loading. Try again in a moment.'); return; }
+    const token = notifAccountToken();
+    if (!token) { alert('You switched accounts in another tab. Reload this page to change your password.'); return; }
     try {
-        const data = await apiFetch('/api/auth/change-password', { method: 'POST', body: JSON.stringify({
+        const data = await apiFetch('/api/auth/change-password', { method: 'POST', token, body: JSON.stringify({
             current_password: document.getElementById('sec-current-pw').value,
             new_password: newPw,
         })});
-        localStorage.setItem('ov_token', data.token);
-        document.cookie = `ov_token=${data.token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
+        keepRenewedToken(data.token);
         alert(data.message || 'Password changed!');
         document.getElementById('password-form').reset();
     } catch (err) { alert('Error: ' + err.message); }
