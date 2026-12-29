@@ -374,6 +374,44 @@ const { newUserSubjectId } = require('../server/identity/subjects');
             };
             assert.strictEqual((await page.mirrorSsoCookie()).settled, true, 'asked again: settled');
             assert.deepStrictEqual([jar.get('ov_sso'), jar.get('ov_sso_unsettled')], [undefined, undefined]);
+
+            // Review 12-28 (c3f55a48) point 4: signed out here, the page's sync clears ov_sso; before it reads the answer,
+            // B's late sync lands (ov_sso = B and B's mark) and a retry on the sign-in page (settleSsoCookie, another tab)
+            // writes the page's mark over B's and leaves, then gets no answer. Before, every page mark was '1': the earlier
+            // sync took the retry's '1' for its own and took it away, the failed retry put nothing back, and B's ov_sso
+            // stood unmarked, so a hidden frame got B's code. Now each write is its own value and the earlier sync
+            // settles nothing over another's.
+            jar.delete('ov_token'); jar.delete('ov_sso_unsettled'); jar.delete('ov_sso');
+            const lateB2 = await post('/sso/sync', `ov_token=${B}; ov_sso=${B}`);
+            let retrying = false, retry = null, failRetry = null;
+            page.fetch = async (url, opts) => {
+                if (retrying) return new Promise((_, reject) => { failRetry = () => reject(new TypeError('Failed to fetch')); });
+                const res = await fetch(url, { method: opts.method, body: opts.body, headers: { ...opts.headers, cookie: jar.header(), 'sec-fetch-site': 'same-origin', origin: base } });
+                jar.apply(res.headers.getSetCookie());
+                jar.apply(lateB2);
+                assert.strictEqual(jar.get('ov_sso_unsettled'), ssoMarkFor(B), 'B’s late answer and its mark');
+                retrying = true;
+                retry = page.mirrorSsoCookie();
+                const body = await res.json();
+                return { ok: res.ok, status: res.status, json: async () => body };
+            };
+            const first = await page.mirrorSsoCookie();
+            assert.strictEqual(first.settled, false, 'the earlier sync does not settle over the retry’s mark');
+            failRetry();
+            assert.strictEqual(await retry, null, 'the retry gets no answer');
+            assert.strictEqual(jar.get('ov_sso'), B, 'B’s late ov_sso stands');
+            assert.ok(jar.get('ov_sso_unsettled'), 'and stays marked');
+            assert.strictEqual((await silentSet(jar.header(true), 'iframe')).code, null, 'no code for B after the sign-out');
+            assert.strictEqual(await seenAs(jar), null, '/sso/check shows no one');
+            // Asked again with nothing else out: cleared together, settled.
+            page.fetch = async (url, opts) => {
+                const res = await fetch(url, { method: opts.method, body: opts.body, headers: { ...opts.headers, cookie: jar.header(), 'sec-fetch-site': 'same-origin', origin: base } });
+                jar.apply(res.headers.getSetCookie());
+                const body = await res.json();
+                return { ok: res.ok, status: res.status, json: async () => body };
+            };
+            assert.strictEqual((await page.mirrorSsoCookie()).settled, true, 'asked again: settled');
+            assert.deepStrictEqual([jar.get('ov_sso'), jar.get('ov_sso_unsettled')], [undefined, undefined]);
         }
 
         // No cookie at all: nobody.

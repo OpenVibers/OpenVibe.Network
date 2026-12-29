@@ -99,8 +99,10 @@ const SSO_COOKIE = { httpOnly: true, maxAge: 90 * 24 * 60 * 60 * 1000, sameSite:
 // Set while the httpOnly ov_sso cookie may name an account the page cookie is not; while it stands no request takes that
 // ov_sso for a session (requestToken, silentSignInToken). Readable by the page and SameSite=None, so a hidden frame from
 // another site carries it beside ov_sso. Two kinds:
-// - '1', the sign-in page's (public/js/login.js): from before each POST /sso/sync leaves until an answer shows ov_sso
-//   follows the page cookie. It stands for whatever ov_sso is.
+// - 'p…', the sign-in page's (public/js/login.js setSsoMarkCookie, a new value each write): from before each POST
+//   /sso/sync leaves until an answer shows ov_sso follows the page cookie. It stands for whatever ov_sso is, and only the
+//   request that wrote it takes it back, so an earlier request never takes away a retry's mark (written over the
+//   server's mark for a late answer's ov_sso).
 // - bound to one ov_sso (ssoMarkFor: the SHA-256 of that token), the server's; it stands for that ov_sso alone. The
 //   answer of POST /sso/sync that writes ov_sso sets it beside it, so an answer that lands after a sign-in as another
 //   account (which set both cookies and took the mark away) or after a sign-out, and writes the account before back,
@@ -123,7 +125,7 @@ function ssoMarkFor(token) {
 function hasSsoMark(req) {
     return !!(req && req.cookies && req.cookies[SSO_UNSETTLED_COOKIE]);
 }
-/** Whether the request's ov_sso is unsettled: the page's mark ('1', or any value but a bound one) or one bound to it. */
+/** Whether the request's ov_sso is unsettled: the page's mark ('p…', or any value but a bound one) or one bound to it. */
 function ssoUnsettled(req) {
     if (!hasSsoMark(req)) return false;
     const mark = String(req.cookies[SSO_UNSETTLED_COOKIE]);

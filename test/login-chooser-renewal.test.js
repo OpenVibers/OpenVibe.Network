@@ -119,9 +119,10 @@ function harness({ renews = () => null, deletion = null, before = () => {}, afte
         localStorage: { setItem: (k, v) => store.set(k, String(v)), getItem: (k) => (store.has(k) ? store.get(k) : null), removeItem: (k) => store.delete(k) },
         setAuthCookie: (t) => { ctx.document.cookie = `ov_token=${t}`; },
         clearAuthCookie: () => { ctx.document.cookie = ''; },
-        setSsoMarkCookie: () => { mark = true; }, clearSsoMarkCookie: () => { mark = false; }, ssoMarkCookie: () => mark,
+        // The real one writes a new value each time and returns it (the page settles only its own); one value is enough here.
+        setSsoMarkCookie: () => { mark = true; return 'p1'; }, clearSsoMarkCookie: () => { mark = false; }, ssoMarkCookie: () => mark,
         // The page's own mark only: this stand-in's /sso/sync leaves none of its own (the real one's: test/silent-sso-stale-cookie.test.js).
-        ssoMarkValue: () => (mark ? '1' : ''),
+        ssoMarkValue: () => (mark ? 'p1' : ''),
         saveAccount: (user, token) => {
             const list = JSON.parse(store.get('openvibe_accounts') || '[]').filter((a) => a.id !== user.id);
             const entry = { id: user.id, username: user.username, token };
