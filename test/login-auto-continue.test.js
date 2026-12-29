@@ -72,8 +72,9 @@ assert.deepStrictEqual(run({ chosen: 7, query: 'return=/my' }).picked, [], 'not 
 // Every way off this page to a site remembers the account, so that site's sign-in continues as it. A scheduled
 // deletion is asked first (guardScheduledDeletion), so the continuation lives in its own function.
 const select = block('async function selectAccount(account)', 'selectAccount');
-assert.match(select, /guardScheduledDeletion\(validToken, \(\) => continueAsAccount\(account, validToken\)\)/, 'a saved account checks for a scheduled deletion first');
-const cont = block('async function continueAsAccount(account, validToken)', 'continueAsAccount');
+// It carries the browser's session as the chooser was pressed (`at`): the switch's cookies are checked against it.
+assert.match(select, /guardScheduledDeletion\(validToken, \(\) => continueAsAccount\(account, validToken, at\)\)/, 'a saved account checks for a scheduled deletion first');
+const cont = block('async function continueAsAccount(account, validToken, at)', 'continueAsAccount');
 assert.match(cont, /\} else \{[\s\S]*rememberChoice\(account\.id\);[\s\S]*goBack\(/, 'switching (not an app) remembers the account and goes back');
 const login = block('async function handleLogin(e)', 'handleLogin');
 assert.match(login, /guardScheduledDeletion\(data\.token, \(\) => finishSignIn\(data\)\)/, 'a password sign-in checks for a scheduled deletion first');

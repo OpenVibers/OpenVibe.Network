@@ -61,8 +61,10 @@ const MAIN_LAST = '0165';       // main's last migration below it (0165_wiki_fee
             (71, 'publicface', 'PublicFace', 'x', ?, ?, 1, 0), (72, 'privateface', 'PrivateFace', 'x', ?, ?, 0, 0),
             (74, 'testface', 'TestFace', 'x', ?, ?, 1, 1), (75, 'legacyface', 'LegacyFace', 'x', ?, ?, 1, 0)`)
             .run(pub, media(A), priv, media(B), tester, media(T), legacy, legacyUrl);
-        // Today's store writes the seed rows and knows a column a later migration (0168) brings: it stands here first.
-        await asOwner((o) => o.exec("ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS achievements jsonb NOT NULL DEFAULT '[]'::jsonb"));
+        // Today's store writes the seed rows and knows columns later migrations (0168, 0176) bring: they stand here first.
+        await asOwner((o) => o.exec(`ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS achievements jsonb NOT NULL DEFAULT '[]'::jsonb;
+            ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS alike_key text COLLATE "C";
+            ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS alike_count integer;`));
         const old = (id, subject, picture) => ({ source_service: 'network', source_type: 'avatar', source_id: String(id), kind: 'pic', title: 'A new profile picture',
             url: `https://openvibe.network/u/${subject}`, picture_url: picture, actor_subject: subject, site: 'network', visibility: 'public', occurred_at: new Date().toISOString() });
         await upsertItem(db, old(71, pub, media(A)));

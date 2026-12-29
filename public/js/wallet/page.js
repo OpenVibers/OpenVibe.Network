@@ -26,7 +26,10 @@
     let dataWho;
     const NOBODY = Symbol('nobody');
     let filter = 'all';
-    let transfer = { project: null, key: null, fixed: false };
+    let transfer = { project: null, fixed: false };
+    // Move money's key for each account and project, kept until a move under it is known to be made: closing and opening
+    // the dialog again, or another amount, sends the same key, so a retry after an answer that never came moves once.
+    const transferKeys = new Map();
 
     function randomKey() {
         try { if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID(); } catch { /* older browser */ }
@@ -253,8 +256,11 @@
         }
         const empty = $('w-activity-empty');
         const total = rows.length;
+        // Billing's history could not be read: that is not the empty list of someone with no activity.
+        const unread = !!(DATA && DATA.state && DATA.state.activity === 'unavailable');
         empty.hidden = total > 0;
-        if (total === 0) empty.textContent = (oneCurrency() ? 'No activity yet. Add Vibes and it will show here.' : 'No activity yet. Add money or add Vibes and it will show here.');
+        if (total === 0 && unread) empty.textContent = "Your activity couldn't load right now.";
+        else if (total === 0) empty.textContent = (oneCurrency() ? 'No activity yet. Add Vibes and it will show here.' : 'No activity yet. Add money or add Vibes and it will show here.');
         else if (shown === 0) { empty.hidden = false; empty.textContent = filter === 'balance' ? 'No Balance activity yet.' : 'No Vibes activity yet.'; }
         for (const chip of document.querySelectorAll('.w-chip')) chip.setAttribute('aria-pressed', String(chip.dataset.filter === filter));
     }
@@ -275,7 +281,7 @@
 
     function openTransfer(projectId) {
         const dialog = $('w-transfer-dialog');
-        transfer = { project: projectId || '', key: randomKey(), fixed: !!projectId };
+        transfer = { project: projectId || '', fixed: !!projectId };
         const select = $('w-transfer-project');
         select.replaceChildren();
         for (const p of projects()) {
@@ -318,19 +324,36 @@
         const state = $('w-transfer-state');
         go.disabled = true;
         state.textContent = 'Moving…';
+        const who = W.account();
+        const slot = `${who}\n${projectId}`;
+        if (!transferKeys.has(slot)) transferKeys.set(slot, randomKey());
+        const key = transferKeys.get(slot);
+        const made = () => { if (transferKeys.get(slot) === key) transferKeys.delete(slot); };
+        const name = () => (projects().find((p) => p.id === projectId) || {}).name || 'the project';
         try {
-            const who = W.account();
-            await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: transfer.key } });
+            await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: key } });
+            made();
             $('w-transfer-dialog').close();
-            const name = (projects().find((p) => p.id === projectId) || {}).name || 'the project';
+            const to = name();
             await load();
             // The move and its project are the account's that made it: not said on another account's page.
-            if (W.account() === who) banner(`Moved ${M.money(nano)} to ${name}.`);
+            if (W.account() === who) banner(`Moved ${M.money(nano)} to ${to}.`);
         } catch (e) {
+            // A move under this key was made already (its answer was lost), so this one was not: nothing moved twice.
+            if (e.status === 409 && ((e.body && e.body.code) || e.code) === 'billing.idempotency_key_reused') {
+                made();
+                $('w-transfer-dialog').close();
+                const to = name();
+                await load();
+                if (W.account() === who) banner(`Your last move to ${to} went through.`);
+                return;
+            }
+            const known = e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
             state.textContent = e.status === 402 ? "There isn't enough Balance for that."
                 : e.status === 403 ? "You're not an admin of that project."
                     : e.status === 422 ? 'That amount is not valid.'
-                        : 'The money could not be moved. Try again in a moment.';
+                        : known ? 'The money could not be moved. Try again in a moment.'
+                            : "We couldn't confirm that move. Try again: it won't move twice.";
             go.disabled = false;
         }
     }
@@ -545,6 +568,15 @@
                         if (!DATA) { DATA = fresh; dataWho = who; render(); renderActions(); note('w-vibes-note', 'Checking your Vibes again…', 'quiet'); }
                         retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]);
                         return;
+                    }
+                    // A history read that failed keeps the list already on screen (this account's own: another's
+                    // went in forOther), never an empty one in its place. An earlier empty answer is not kept: it
+                    // would say "No activity yet" over a history this read could not get (Vibes just added, say).
+                    if (fresh && fresh.state && fresh.state.activity === 'unavailable' && DATA && dataWho === who
+                        && !(DATA.state && DATA.state.activity === 'unavailable') && Array.isArray(DATA.activity) && DATA.activity.length > 0) {
+                        fresh.activity = DATA.activity;
+                        fresh.activity_source = DATA.activity_source;
+                        fresh.state = { ...fresh.state, activity: 'open' };
                     }
                     DATA = fresh;
                     dataWho = who;

@@ -26,6 +26,8 @@
 //   (9) a site read whose acknowledgement fails still alerts the rows it committed, once.
 // Merge with main's partial updates and sticky withdrawals (#1595):
 //   (10) an event older than a withdrawal stores and alerts nothing; a partial update's notice names the card's title.
+// Merge with main's recording news (#1903):
+//   (11) one events pull alerts a story's topic followers and still hands a recording made public to onDocument.
 //   node test/topic-alerts.test.js
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -53,19 +55,19 @@ const { getDb } = require('../server/db/database');
     const alerts = require('../server/notifications/topic-alerts');
     const events = require('../server/feed/events');
     const { createSiteFeeds } = require('../server/feed/site-feeds');
-    // No ensureSchema call: the tables are migrations/0174-0177, applied by getDb (request-time
+    // No ensureSchema call: the tables are migrations/0181-0184, applied by getDb (request-time
     // DDL fails for the non-owner app role).
     {
         // The topic migrations keep numbers of their own: the runner keys the ledger by the four-digit id, so a number
-        // main already took (0129-0171 went to push channels, stream-live, Today states, analytics, term discovery, Today tombstones, the AI training switch, feed source spans, term request days, the erasure sweeps, per-app coin keys, experience refusals, the feed's content clocks, field clocks, one Wiki row, withdrawals and the site sweep, sign-in provider health, report sites, mesh domains, the digest zone, featured profile items, used connect approvals, Link Send withdrawals, AI activity rollups history agents' forget, linked guests, mesh names, term mentions and their publication, sharing erasure, the feed's later picture, online listing, the Wiki feed reconciliation, profile pictures on Pics, achievement cards, cleared action failures, account restarts, term clicks and the staff role's since) would collide.
+        // main already took (0129-0180 went to push channels, stream-live, Today states, analytics, term discovery, Today tombstones, the AI training switch, feed source spans, term request days, the erasure sweeps, per-app coin keys, experience refusals, the feed's content clocks, field clocks, one Wiki row, withdrawals and the site sweep, sign-in provider health, report sites, mesh domains, the digest zone, featured profile items, used connect approvals, Link Send withdrawals, AI activity rollups history agents' forget, linked guests, mesh names, term mentions and their publication, sharing erasure, the feed's later picture, online listing, the Wiki feed reconciliation, profile pictures on Pics, achievement cards, cleared action failures, account restarts, term clicks, the staff role's since, the mesh domains recheck, daily push uptake, feed pastes alike, erased account emails and the history AI analysis) would collide.
         const fs = require('fs');
         const path = require('path');
         const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
         const idOf = (f) => f.slice(0, f.indexOf('_'));
         const dupes = files.map(idOf).filter((id, i, all) => all.indexOf(id) !== i);
         assert.deepStrictEqual(dupes, [], 'every migration id is used once');
-        const topicFiles = ['0174_topic_follows.sql', '0175_topic_alert_sent.sql', '0176_topic_alert_items.sql', '0177_topic_alert_retention.sql'];
-        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0174-0177');
+        const topicFiles = ['0181_topic_follows.sql', '0182_topic_alert_sent.sql', '0183_topic_alert_items.sql', '0184_topic_alert_retention.sql'];
+        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0181-0184');
         const applied = (await db.prepare('SELECT id FROM ov_migrations').all()).map((r) => String(r.id));
         assert.ok(topicFiles.every((f) => applied.includes(idOf(f))), 'getDb applied every topic migration');
     }
@@ -356,6 +358,28 @@ const { getDb } = require('../server/db/database');
     assert.strictEqual((await db.prepare("SELECT title FROM feed_items WHERE source_service = 'deals' AND source_id = 'off_kettle'").get()).title, 'Blue kettle, half off', 'the card keeps its title');
     const kettleNotes = await topicNotifs(2, 'kettles');
     assert.deepStrictEqual(kettleNotes.map((x) => x.message), ['Blue kettle, half off'], 'the notice names the card\'s title');
+
+    // ── (11) Main's recording news (#1903) and topic alerts in one events pull ────────────────────
+    // createEventsPull takes main's onDocument (a recording made public is news to the sources) and this PR's
+    // notifications: the same page alerts a story's followers once and still tells the sources about the recording.
+    for (const id of [2, 3]) await alerts.followTopic(db, id, 'tides');
+    const { privateKey: pullKey } = require('crypto').generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+    await db.prepare(`INSERT INTO feed_state (key, value, updated_at) VALUES ('events_cursor', ?, now())
+        ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(JSON.stringify({ cursor: 'c1' }));
+    const tideStory = envelope('news.story.published', { canonical_url: 'https://openvibe.news/s/sty_tide', publication_state: 'published',
+        indexability: { decision: 'index', reasons: [] }, topic: 'tides' }, { subject: { type: 'story', id: 'sty_tide' } });
+    const vodPublic = envelope('live.index_document.upserted', {}, { subject: { type: 'vod', id: '31' } });
+    const pages = { c1: { events: [{ event: tideStory }, { event: vodPublic }], next_cursor: 'c2' }, c2: { events: [], next_cursor: null } };
+    const heardNews = [];
+    const pull = events.createEventsPull({ db, eventsUrl: 'http://events.test', privateKey: pullKey, issuer: 'https://openvibe.network', log: quiet, now: () => NOW,
+        notifications, onDocument: async (x) => { heardNews.push(x); },
+        fetchImpl: async (url) => new Response(JSON.stringify(pages[new URL(url).searchParams.get('after')]), { status: 200, headers: { 'content-type': 'application/json' } }) });
+    await pull.pullOnce();
+    assert.deepStrictEqual([await count(2, 'tides'), await count(3, 'tides')], [1, 1], 'the pull alerts the story\'s topic followers');
+    assert.deepStrictEqual(heardNews, [{ type: 'recording', id: '31', listed: true }], 'and tells the sources a recording became public');
+    await db.prepare("UPDATE feed_state SET value = ? WHERE key = 'events_cursor'").run(JSON.stringify({ cursor: 'c1' }));
+    await pull.pullOnce();
+    assert.deepStrictEqual([await count(2, 'tides'), await count(3, 'tides')], [1, 1], 'a replayed page alerts nobody twice');
 
     // ── (7) Tracking parameters, retries past freshness, undated items, the sweep ────────────
     assert.strictEqual(alerts.canonicalUrl('https://openvibe.video/watch/v9/?utm_source=feed&b=2&fbclid=x&a=1#t'), '//openvibe.video/watch/v9?a=1&b=2', 'tracking dropped, the rest ordered');

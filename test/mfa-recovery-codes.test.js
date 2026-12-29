@@ -153,8 +153,9 @@ async function pagePart() {
     const ctx = {
         document, window, navigator: { onLine: true }, console, Date, Number, Object, JSON, FormData: class { constructor() {} get() { return ''; } },
         isAnonSession: () => false, isRetryableLoadError: () => false, showLoadFailed: () => {},
+        securityReadToken: () => 'tok',   // the header's account (security-section-on-open.test.js tests the check)
         apiFetch: async (p, opts) => {
-            if (!opts) return state;
+            if (!opts || !opts.method) return state;
             sent.push({ p, body: JSON.parse(opts.body) });
             if (answer instanceof Error) throw answer;
             return answer;

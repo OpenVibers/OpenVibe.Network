@@ -1055,17 +1055,18 @@ router.get('/users/:id/card', async (req, res) => {
     const followers = (await db.prepare('SELECT COUNT(*) as cnt FROM follows WHERE followed_id = ?').get(userId))?.cnt || 0;
     const following = (await db.prepare('SELECT COUNT(*) as cnt FROM follows WHERE follower_id = ?').get(userId))?.cnt || 0;
 
-    // Is current user following this user?
+    // Is current user following this user? Only for the person's own Network session (session.js verifySession): an
+    // app's OIDC id_token, a typed or service token, a token for another reader, or a revoked, banned or deleted
+    // account's token is not that person here, so it learns nothing of whom they follow. Read only, never renewed.
     let isFollowing = false;
-    if (req.headers.authorization) {
+    const h = req.headers.authorization;
+    if (h && h.startsWith('Bearer ')) {
         try {
-            const publicKey = req.app.locals.publicKey;
-            const config = getConfig(req);
-            const algorithm = publicKey.includes('BEGIN') ? 'RS256' : 'HS256';
-            const token = req.headers.authorization.replace('Bearer ', '');
-            const decoded = jwt.verify(token, publicKey, { algorithms: [algorithm], issuer: config.jwt.issuer });
-            const follow = await db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND followed_id = ?').get(decoded.sub || decoded.id, userId);
-            isFollowing = !!follow;
+            const out = await require('./session').verifySession(h.slice(7), { db, publicKey: req.app.locals.publicKey, config: getConfig(req) });
+            if (!out.error) {
+                const follow = await db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND followed_id = ?').get(out.user.id, userId);
+                isFollowing = !!follow;
+            }
         } catch { /* not logged in, fine */ }
     }
 

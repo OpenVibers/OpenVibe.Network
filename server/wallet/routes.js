@@ -452,34 +452,38 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
         }
     }
 
+    // The answer's `state` is 'open' when a read answered (its rows, maybe none: a person with no history) and
+    // 'unavailable' when neither read did, so the page never says "No activity yet" for a history it could not read.
+    // Without a subject there is no Billing history to read: an empty, answered list.
     async function activityOf(req) {
         const subject = req.user && req.user.subject_id;
-        if (!subject) return { rows: [], source: 'none' };
+        if (!subject) return { rows: [], source: 'none', state: 'open' };
         const auth = personToken(req);
         if (auth) {
             try {
                 const out = await ask(`${billingUrl}/api/me/activity?limit=80`, { authorization: auth, timeoutMs: 2500 });
                 if (out.status === 200) {
                     const rows = mapPersonActivity(subject, out.body);
-                    if (rows) return { rows, source: 'person' };
+                    if (rows) return { rows, source: 'person', state: 'open' };
                 }
             } catch { /* the fallback below covers a Network error */ }
         }
         // TEMPORARY FALLBACK — Billing has no person-token activity route yet. Remove it when /api/me/activity ships;
         // it is a service read (billing.balance.read) scoped to this signed-in person's subject, and Network does not
         // seed that capability by default.
-        if (!selfToken) return { rows: [], source: 'none' };
+        const unread = { rows: [], source: 'none', state: 'unavailable' };
+        if (!selfToken) return unread;
         const token = selfToken(SERVICE_AUDIENCE, BALANCE_READ);
-        if (!token) return { rows: [], source: 'none' };
+        if (!token) return unread;
         try {
             // The person's own assertion: Network reads their journal with its service token, so it
             // shows Billing the person's own answer instead of Network's word (ADR-003, plan H1).
             const assertion = await mintAssertion(req, subject);
             const out = await ask(`${billingUrl}/api/v1/transactions?subject=${encodeURIComponent(subject)}&limit=80`, { authorization: `Bearer ${token}`, assertion });
-            if (out.status !== 200 || !out.body) return { rows: [], source: 'none' };
-            return { rows: mapActivity(subject, out.body.transactions), source: 'journal' };
+            if (out.status !== 200 || !out.body || !Array.isArray(out.body.transactions)) return unread;
+            return { rows: mapActivity(subject, out.body.transactions), source: 'journal', state: 'open' };
         } catch {
-            return { rows: [], source: 'none' };
+            return unread;
         }
     }
 
@@ -506,7 +510,7 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
             activity: activityAnswer.rows,
             activity_source: activityAnswer.source,
             rates: priceList,
-            state: { balance: 'unavailable', vibes: 'unavailable' },
+            state: { balance: 'unavailable', vibes: 'unavailable', activity: activityAnswer.state },
         };
 
         if (balance && balance.status === 200 && balance.body && balance.body.personal) {

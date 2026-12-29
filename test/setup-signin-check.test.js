@@ -75,7 +75,7 @@ const { checkAll } = require('../server/auth/providers/watch');
     assert.ok(!r.text.includes('sentinel'), 'no client id or secret in the answer');
     const audit = await db.prepare("SELECT details FROM audit_log WHERE action = 'setup_signin_check'").all();
     assert.equal(audit.length, 1, 'the press is in the audit log');
-    assert.deepEqual(JSON.parse(audit[0].details), { checked: 2, failing: ['google'], unknown: [] });
+    assert.deepEqual(JSON.parse(audit[0].details), { checked: 2, failing: ['google'], unknown: [], closed: [] });
     const alerts = await db.prepare("SELECT COUNT(*) AS n FROM operator_alerts WHERE source = 'signin-watch'").get();
     assert.equal(Number(alerts.n), 0, 'no alert is opened');
     assert.equal(store.get()['google.enabled'] === false, false, 'and no switch changes');
@@ -155,7 +155,7 @@ const { checkAll } = require('../server/auth/providers/watch');
     srv2.close();
     assert.deepEqual(body.apps.map((a) => [a.id, a.ok, a.unknown]), [['google', false, true], ['steam', true, undefined]]);
     const lastAudit = await db.prepare("SELECT details FROM audit_log WHERE action = 'setup_signin_check' ORDER BY id DESC LIMIT 1").get();
-    assert.deepEqual(JSON.parse(lastAudit.details), { checked: 2, failing: [], unknown: ['google'] }, 'an unknown answer is not audited as failing');
+    assert.deepEqual(JSON.parse(lastAudit.details), { checked: 2, failing: [], unknown: ['google'], closed: [] }, 'an unknown answer is not audited as failing');
 
     // ── Google switched off: not asked ──
     console.log = () => {};

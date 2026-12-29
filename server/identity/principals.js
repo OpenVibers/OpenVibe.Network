@@ -372,6 +372,11 @@ const DEFAULT_GRANTS = [
     ['trade', 'events.event.publish', 'openvibe.events', []],
     ['trade', 'sources.item.read', 'openvibe.sources', []],
     ['trade', 'sources.source.read', 'openvibe.sources', []],
+    // Trade sends the companies its people follow to Sources' SEC watchlist (PUT /api/v1/sources/:key/watchlist,
+    // contracts 0.518.0). Only that one route: Trade still holds no sources.source.manage, and no other client
+    // holds this grant. A new row (never granted or revoked before, no namespaces): the boot seed inserts it, so no
+    // RESTORED_GRANTS or CHANGED_DEFAULT_NAMESPACES entry.
+    ['trade', 'sources.watchlist.write', 'openvibe.sources', []],
     // Trade's scripts/subscribe.js (Trade #9) manages its own Events subscriptions.
     ['trade', 'events.subscription.manage', 'openvibe.events', []],
     // Trade's AI briefs (trade.summarize_market_context over SEC's filed numbers; Trade server/domain/briefs.js, 2026-10-15).
