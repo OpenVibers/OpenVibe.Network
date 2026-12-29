@@ -17,6 +17,8 @@ const emailLimits = require('./email-limits');
 
 // Staff and platform notices: never hidden by a block.
 const BLOCK_EXEMPT_CATEGORIES = new Set(['moderation', 'system', 'admin']);
+// One page of the email queue's pending read (getPendingEmails).
+const EMAIL_PAGE = 200;
 
 /** A validation failure the routes answer 400 to. */
 /** The default expiry instant for a type that carries expiryDays: that many days from
@@ -172,7 +174,10 @@ class NotificationService {
                 end_min = excluded.end_min, tz = excluded.tz, updated_at = ov_now()
         `);
 
-        this._getPendingEmails = db.prepare(`
+        // The pending read, one page at a time, critical first. The queue pages on past rows it may not send yet (quiet
+        // hours, a daily cap): a full page of one person's held rows must not keep everyone else's email waiting. The
+        // order has a tie-break on id so the next page starts exactly after the last row of this one.
+        const pendingEmails = (after) => `
             SELECT n.*, u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at FROM notifications n
             JOIN users u ON u.id = n.user_id
             WHERE n.is_emailed = 0 AND n.is_dismissed = 0
@@ -182,9 +187,14 @@ class NotificationService {
             AND (n.priority = 'critical' OR NOT EXISTS (
                 SELECT 1 FROM notification_preferences p
                 WHERE p.user_id = n.user_id AND p.category = n.category AND p.digest IN ('hourly', 'daily', 'weekly')))
-            ORDER BY n.created_at ASC
-            LIMIT 200
-        `);
+            ${after}
+            -- Critical first: a full page of normal rows held for quiet hours must not keep a critical email waiting.
+            ORDER BY CASE WHEN n.priority = 'critical' THEN 0 ELSE 1 END, n.created_at ASC, n.id ASC
+            LIMIT ${EMAIL_PAGE}
+        `;
+        this._getPendingEmails = db.prepare(pendingEmails(''));
+        this._getPendingEmailsAfter = db.prepare(pendingEmails(
+            "AND (CASE WHEN n.priority = 'critical' THEN 0 ELSE 1 END, n.created_at, n.id) > (?, ?, ?)"));
         // Dedupe: an unread go-live from the same streamer within the hour means the viewer
         // already has the alert — reconnects/restarts must not stack ten of them.
         this._recentFromSender = db.prepare(`
@@ -764,8 +774,10 @@ class NotificationService {
     // ─── Email Queue ──────────────────────────────────────────
 
     /**\n     * Get notifications that should be emailed.\n     * Now checks ALL un-emailed notifications (not just critical),\n     * because shouldEmail() will filter by user preference.\n     */
-    async getPendingEmails() {
-        return await this._getPendingEmails.all();
+    async getPendingEmails(after = null) {
+        if (!after) return await this._getPendingEmails.all();
+        // The page after `after` (the last row of the previous page), in the same order.
+        return await this._getPendingEmailsAfter.all(after.priority === 'critical' ? 0 : 1, after.created_at, after.id);
     }
 
     /**
@@ -859,4 +871,4 @@ class NotificationService {
     }
 }
 
-module.exports = { NotificationService, NOTIFICATION_EVENT };
+module.exports = { NotificationService, NOTIFICATION_EVENT, EMAIL_PAGE };
