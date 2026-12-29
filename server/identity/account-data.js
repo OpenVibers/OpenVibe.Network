@@ -228,7 +228,7 @@ async function networkPart(db, userId) {
     // complete while one of its files holds only the first ROW_LIMIT rows.
     const rowsFor = async (name, table, where, params, opts) => { const r = await rowsOf(db, table, where, params, opts); if (r.truncated) cutFile(name); return r; };
     const keep = ['id', 'username', 'email', 'display_name', 'avatar_url', 'bio', 'role', 'profile_color', 'created_at', 'updated_at', 'last_seen',
-        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'history_agents_forget_seq', 'history_agents_forget_at', 'card_visibility', 'subject_id',
+        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'history_agents_forget_seq', 'history_agents_forget_at', 'history_ai_allowed', 'history_ai_read_at', 'history_ai_read_items', 'card_visibility', 'subject_id',
         'ai_training_opt_out', 'ai_training_revision', 'profile_pics_share'];
     const account = {};
     for (const k of keep) if (k in u) account[k] = u[k];
@@ -786,7 +786,11 @@ async function eraseOnce(db, candidate, at, now) {
             const u = await db.prepare('SELECT subject_id FROM users WHERE id = ?').get(id);
             const name = `deleted-${String(u.subject_id || id).slice(-12).toLowerCase()}`;
             const set = { username: name, email: null, password_hash: '!deleted', display_name: null, avatar_url: null, bio: '', card_visibility: '{}', profile_color: null, ban_reason: null,
-                name_effect: null, particle_effect: null, email_verified: 0, email_verified_at: null, email_bounced_at: null, email_bounce_reason: null, deleted_at: at };
+                name_effect: null, particle_effect: null, email_verified: 0, email_verified_at: null, email_bounced_at: null, email_bounce_reason: null,
+                // History's AI analysis (plan 372): the choice, when and how many it last looked at, and a run a retry
+                // could replay (its key and the hash of what was sent) go with the person.
+                history_ai_allowed: 0, history_ai_read_at: null, history_ai_read_items: 0, history_ai_pending_key: null, history_ai_pending_hash: null, history_ai_pending_at: null,
+                deleted_at: at };
             const keys = Object.keys(set).filter((k) => cols.includes(k));
             await db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => set[k]), id);
             count('accounts', 1);

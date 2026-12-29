@@ -19,7 +19,7 @@ const ROOT = path.join(__dirname, '..');
 const src = fs.readFileSync(path.join(ROOT, 'public', 'js', 'my', 'security.js'), 'utf8');
 const html = fs.readFileSync(path.join(ROOT, 'public', 'my.html'), 'utf8');
 const css = fs.readFileSync(path.join(ROOT, 'public', 'css', 'my.css'), 'utf8');
-const block = src.slice(src.indexOf('// ── History across the network ──'), src.indexOf('\nasync function historySummary'));
+const block = src.slice(src.indexOf('// ── History across the network ──'), src.indexOf('\nasync function clearHistory'));
 const section = html.slice(html.indexOf('<!-- History Section -->'), html.indexOf('<!-- AI & Data Section'));
 assert.ok(block.includes('async function loadHistory'), 'the history code is found');
 assert.ok(section.includes('id="hist-agents-note"'), 'the history markup is found');
@@ -178,6 +178,17 @@ const look = (items, at = '2026-12-20T10:00:00Z') => ({ at, items });
         await load();
         s = await answer(0, aiRead({ ai_last_read: look(4, 'not a time') }));
         assert.strictEqual(s.ai, 'AI last looked at a time we could not read and saw 4 titles.');
+
+        // 7b. Asking AI reads the history again, so the note shows the look just made, not "hasn't looked yet".
+        await fresh();
+        await load();
+        s = await answer(0, aiRead());
+        assert.strictEqual(s.ai, 'AI hasn\'t looked at your visits yet.');
+        await click('hist-ai-go');                        // call 1: the ask
+        await answer(1, { period: 'day', items: [{}, {}], text: 'Mostly games.' });
+        s = await run('const c = __calls[2]; if (!c || c.method !== "GET" || !c.url.startsWith("/api/history?")) throw new Error("no read after the ask")');
+        s = await answer(2, aiRead({ ai_last_read: look(2) }));
+        assert.match(s.ai, /^AI last looked on .+ and saw 2 titles\.$/, 'the new look shows after asking');
 
         // 8. Wide and dark: no sideways scroll at 1280 px.
         await fresh(1280, 'dark');

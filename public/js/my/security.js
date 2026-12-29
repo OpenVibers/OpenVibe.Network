@@ -520,7 +520,7 @@ let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = nu
 // What the newest read said about AI looks (plan 372): whether the server offers them, the person's choice and the last
 // look (`ai_last_read`). A settings answer that leaves the choice out keeps the last one known.
 let _histAi = { analysis: false, allowed: false, last: null };
-const HIST_TOGGLES = [['hist-pause', (d) => !d.paused], ['hist-agents', (d) => !!d.agents_allowed], ['hist-private', (d) => !!d.keep_private], ['hist-mature', (d) => !!d.keep_mature]];
+const HIST_TOGGLES = [['hist-pause', (d) => !d.paused], ['hist-agents', (d) => !!d.agents_allowed], ['hist-private', (d) => !!d.keep_private], ['hist-mature', (d) => !!d.keep_mature], ['hist-ai', (d) => !!d.ai_allowed]];
 function histShowToggles(data) {
     for (const [id, on] of HIST_TOGGLES) { const cb = document.getElementById(id); cb.checked = on(data); cb.indeterminate = false; }
 }
@@ -553,6 +553,7 @@ async function loadHistory(more) {
             histShowToggles(data); _histLastRead = data.agents_last_read || null; _histForgotAt = data.agents_forgot_at || null; histAgentsNote(data);
             _histAi = { analysis: data.ai_analysis === true, allowed: data.ai_allowed === true, last: data.ai_last_read || null }; histAiNote(data);
         }
+        document.getElementById('hist-ai-row').hidden = !data.ai_analysis;
         if (!_histLoaded || !more) {
             const chips = document.getElementById('hist-chips');
             chips.innerHTML = `<button class="${_histService ? '' : 'active'}" onclick="histFilter('', this)">All</button>` + (data.services || []).map(s => `<button class="${_histService === s.service ? 'active' : ''}" onclick="histFilter('${esc(s.service)}', this)">${esc(s.label || s.service)} <span style="opacity:.6">${s.count}</span></button>`).join('');
@@ -659,9 +660,37 @@ async function historySummary() {
         box.hidden = false;
     } catch (e) { toast(e.message, 'error'); }
 }
+// AI analysis of recent visits (plan 372): only kinds and titles go; the answer shows once here. Network keeps only when
+// and how many; OpenVibe.AI keeps the request (the titles and its answer) with the person's other AI runs.
+function toggleHistoryAi(cb) {
+    return histPutSettings(cb, { ai_allowed: cb.checked }, () => { if (!cb.checked) document.getElementById('hist-ai-out').hidden = true; });
+}
+async function historyAnalysis() {
+    const out = document.getElementById('hist-ai-out'), btn = document.getElementById('hist-ai-go');
+    const period = document.getElementById('hist-summary-period').value === 'week' ? 'week' : 'day';
+    btn.disabled = true;
+    try {
+        const r = await apiFetch('/api/v1/history/analysis', { method: 'POST', body: JSON.stringify({ period }) });
+        out.replaceChildren();
+        if (!r.text) out.textContent = 'Nothing to look at in this period.';
+        else {
+            const note = document.createElement('small');
+            note.textContent = `OpenVibe.AI saw ${r.items.length} ${r.items.length === 1 ? 'title' : 'titles'} and their kinds, no addresses, searches, private or mature pages. OpenVibe.AI keeps this request, the titles and its answer, with your other AI runs (30 days by default).`;
+            out.append(r.text, note);
+        }
+        out.hidden = false;
+    } catch (e) {
+        const words = { not_allowed: 'Turn on "Let AI look at my recent visits" first.', paused: 'Your history is paused, so AI can\'t look at it.', busy: 'Still working on the last one.', forgotten: 'Your history changed while this ran, so nothing was sent. Try again.', changed: 'Your history changed while AI answered, so the answer was dropped.' };
+        toast(words[e.message] || e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        // A send leaves its mark (when, how many titles) also when AI then fails: a fresh read shows it in the AI note.
+        loadHistory(false);
+    }
+}
 async function clearHistory() {
     if (!confirm('Delete your whole OpenVibe history? This cannot be undone.')) return;
-    try { await apiFetch('/api/history', { method: 'DELETE' }); _histLoaded = false; loadHistory(false); toast('History cleared.', 'success'); } catch (e) { toast(e.message, 'error'); }
+    try { await apiFetch('/api/history', { method: 'DELETE' }); _histLoaded = false; document.getElementById('hist-ai-out').hidden = true; loadHistory(false); toast('History cleared.', 'success'); } catch (e) { toast(e.message, 'error'); }
 }
 async function removeHistoryItem(ev, id) {
     ev.preventDefault(); ev.stopPropagation();

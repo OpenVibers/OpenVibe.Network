@@ -18,8 +18,9 @@ const GRACE_MS = 60 * 24 * 60 * 60 * 1000;      // renewable for 60 days after t
 // A session is what Network's own sign-in made, and every one of those names Network among its audiences: the session
 // of auth/routes.js signToken (sign-in, refresh, account switch, QR, MFA) and the OAuth session of oauth-routes.js
 // issueTokenPair (a site's or the phone's), both since the start of this repository. The other person tokens the same
-// key signs name only their reader: an app's OIDC id_token (aud = its client id) and a shared item's viewer token (aud
-// = that service). Those are for their reader alone, never a Network session.
+// key signs name only their reader: an app's OIDC id_token (aud = its client id), history's minute-long openvibe.ai
+// token (history/routes.js) and a shared item's viewer token (aud = that service). Those are for their reader alone,
+// never a Network session.
 const NETWORK_AUDIENCE = 'openvibe.network';
 function namesNetwork(aud) {
     if (aud === undefined) return true;   // nothing Network signs for a person lacks aud; hand-made test tokens do
