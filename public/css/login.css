@@ -86,7 +86,9 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
     flex:1;padding:8px;border:none;border-radius:8px;font-size:13px;font-weight:600;
     background:transparent;color:var(--text-muted);cursor:pointer;transition:all var(--ov-dur-2, .2s);
 }
-.tab-bar button.active{background:var(--accent-dark);color:#fff;box-shadow:0 4px 14px -6px color-mix(in srgb,var(--accent) 80%,transparent)}
+/* The chosen tab is a filled control: openvibe-shared's pair for one (--accent-strong under --on-accent-strong, 4.5:1 or
+   better in every theme). White on --accent-dark read 3.33:1 in Frost (12-29, Host's axe check), 2.2 in Forest. */
+.tab-bar button.active{background:var(--accent-strong,var(--accent-dark));color:var(--on-accent-strong,#fff);box-shadow:0 4px 14px -6px color-mix(in srgb,var(--accent) 80%,transparent)}
 .tab-bar button:hover:not(.active){color:var(--text)}
 
 /* Forms */
