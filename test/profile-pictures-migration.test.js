@@ -61,7 +61,7 @@ const MAIN_LAST = '0165';       // main's last migration below it (0165_wiki_fee
             (71, 'publicface', 'PublicFace', 'x', ?, ?, 1, 0), (72, 'privateface', 'PrivateFace', 'x', ?, ?, 0, 0),
             (74, 'testface', 'TestFace', 'x', ?, ?, 1, 1), (75, 'legacyface', 'LegacyFace', 'x', ?, ?, 1, 0)`)
             .run(pub, media(A), priv, media(B), tester, media(T), legacy, legacyUrl);
-        // Today's store writes the seed rows and knows columns later migrations (0168, 0175) bring: they stand here first.
+        // Today's store writes the seed rows and knows columns later migrations (0168, 0176) bring: they stand here first.
         await asOwner((o) => o.exec(`ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS achievements jsonb NOT NULL DEFAULT '[]'::jsonb;
             ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS alike_key text COLLATE "C";
             ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS alike_count integer;`));

@@ -695,7 +695,7 @@ const RUN_KINDS = ['deal', 'news', 'event', 'work'];
 const ITEM_DISCUSSION_RE = '/forum/(pastes|clips|videos)/item-[0-9]+(#.*)?$';
 const isItemDiscussionUrl = (url) => new RegExp(ITEM_DISCUSSION_RE).test(String(url || ''));
 
-// Pastes alike (Community #819, migrations/0175_feed_alike.sql). A row with a mark stands behind the newest row of its key
+// Pastes alike (Community #819, migrations/0176_feed_alike.sql). A row with a mark stands behind the newest row of its key
 // that the same read may show: it is left out, never deleted, so its own page, the feed with ?all=1 and its counts stay.
 // The rule reads the rows, not the page, so a key folds the same way on every page; a page below a cursor folds only
 // behind a newer row below that cursor, or behind a key an earlier page showed (`alikeShown`, carried in the cursor):
