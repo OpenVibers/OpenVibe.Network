@@ -26,6 +26,9 @@ app.use(createLinkRoutes({ releaseId: 'rel_test', releaseApi }));
 // The hub is for a signed-in person (signed out, its script goes to /login): this stub account is who it shows.
 app.get('/api/auth/me', (req, res) => res.json({ user: { id: 7, username: 'linker', display_name: 'Linker' }, features: {} }));
 app.use('/shared', express.static(path.dirname(require.resolve('openvibe-shared/package.json'))));
+// What no file holds, Shared answers itself, as server/index.js serveShared does: theme-season.css (4.575) is today's
+// season, which the hub's head links first so a default look paints it before any script.
+app.use('/shared', require('openvibe-shared/serve').handler());
 app.use(express.static(path.join(__dirname, '..', 'public')));
 app.use((req, res) => res.status(404).json({ error: 'not_found' }));
 
