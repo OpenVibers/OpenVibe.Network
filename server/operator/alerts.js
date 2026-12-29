@@ -332,8 +332,7 @@ async function applyReport(db, body, { notify, revise = null, now = Date.now(), 
         const r = readable(a);
         const browser = browserCheck(a);
         const fields = kind === 'resolved'
-            ? { title: `Resolved: ${humanize(a.name)}`.slice(0, 120), icon: '✅', is_read: 1, rich_content: opsContent(a, 'resolved', r),
-                message: `${r.message || a.summary} (resolved after ${ago(now - (prev.opened_at || now))}${prev.reopened ? `; it fired ${prev.reopened + 1} times` : ''}).`.slice(0, 500) }
+            ? resolvedFields(a, prev, now)
             : { title: (browser ? browser.title : humanize(a.name)).slice(0, 120), icon: critical ? '🚨' : '⚠️', is_read: critical ? 0 : 1, rich_content: opsContent(a, 'firing', r),
                 message: `${browser ? browser.message : (r.message || a.summary)}. Fired again ${(prev.reopened || 0) + 1} time(s) within 12 h of resolving.`.slice(0, 500) };
         for (const [uid, id] of notices(prev)) {
@@ -343,10 +342,57 @@ async function applyReport(db, body, { notify, revise = null, now = Date.now(), 
     return out;
 }
 
+/** The notification of an alert that resolved, revised in place: the same words wherever it closed. */
+function resolvedFields(a, prev, now) {
+    const r = readable(a);
+    return { title: `Resolved: ${humanize(a.name)}`.slice(0, 120), icon: '✅', is_read: 1, rich_content: opsContent(a, 'resolved', r),
+        message: `${r.message || a.summary} (resolved after ${ago(now - (prev.opened_at || now))}${prev.reopened ? `; it fired ${prev.reopened + 1} times` : ''}).`.slice(0, 500) };
+}
+
+/**
+ * Close some of one source's alerts now, because the check behind them passed outside that source's own report
+ * (Setup's "Check all now" for the sign-in key watch). Only an alert that is still firing and was last reported failing
+ * no later than `seenBefore` (when the passing check began) closes: a report made since then is newer than the pass,
+ * so it stays open. `still()`, asked right before each close, says the pass still holds (false: nothing more closes).
+ * Each close and the revision of its notifications to Resolved are one transaction, under the lock receive() takes:
+ * if any part fails, nothing of that alert is written, so it stays firing with its notification as it was and the next
+ * try (another press, or the source's next passing report) closes both. → { closed, failed }: the fingerprints whose
+ * close committed, and those whose close was undone.
+ */
+async function resolveNow(db, source, fingerprints, { revise = null, now = Date.now(), seenBefore = now, still = null } = {}) {
+    const closed = [];
+    const failed = [];
+    for (const fp of fingerprints) {
+        try {
+            if (still && !still()) break;
+            const done = await db.tx(async () => {
+                await db.prepare('SELECT pg_advisory_xact_lock(hashtext(?::text)) AS locked').get(`network.operator-alerts:${source}`);
+                const out = await db.prepare("UPDATE operator_alerts SET state = 'resolved', resolved_at = ? WHERE source = ? AND fingerprint = ? AND state = 'firing' AND last_seen_at <= ?")
+                    .run(now, source, fp, seenBefore);
+                if (!out || !Number(out.changes)) return false;
+                const row = await db.prepare('SELECT * FROM operator_alerts WHERE source = ? AND fingerprint = ?').get(source, fp);
+                if (!row) throw new Error('the closed alert could not be read back');
+                if (row.severity === 'info' || typeof revise !== 'function') return true;
+                let notices = [];
+                try { notices = JSON.parse(row.notices || '[]'); } catch { notices = []; }
+                const fields = resolvedFields(row, { ...row, opened_at: Number(row.opened_at) || now, reopened: Number(row.reopened) || 0 }, now);
+                // A failed revision undoes the close: a resolved alert never keeps a notification that still says firing.
+                for (const [uid, id] of notices) await revise(uid, id, fields);
+                return true;
+            });
+            if (done) closed.push(fp);
+        } catch (e) {
+            failed.push(fp);
+            console.warn('[operator-alerts] close failed, nothing written:', String(e && e.message || e).split('\n')[0].slice(0, 160));
+        }
+    }
+    return { closed, failed };
+}
+
 /** Firing and recently resolved alerts, newest first (the admin view and /status). */
 async function list(db, { limit = 100 } = {}) {
     ensureTables(db);
     return await db.prepare("SELECT source, fingerprint, name, severity, summary, service, state, started_at, opened_at, last_seen_at, notified_at, resolved_at FROM operator_alerts ORDER BY state = 'firing' DESC, COALESCE(resolved_at, last_seen_at) DESC LIMIT ?").all(limit);
 }
 
-module.exports = { ensureTables, receive, list, operatorUserIds, humanize, readable, browserCheck, REMIND_MS, FLAP_MS };
+module.exports = { ensureTables, receive, resolveNow, list, operatorUserIds, humanize, readable, browserCheck, REMIND_MS, FLAP_MS };
