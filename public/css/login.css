@@ -127,6 +127,7 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .submit-btn:hover{transform:translateY(-1px);filter:brightness(1.06);box-shadow:0 12px 28px -12px color-mix(in srgb,var(--accent) 90%,transparent)}
 .submit-btn:active{transform:translateY(0)}
 .submit-btn.loading{pointer-events:none;opacity:.7}
+#panel-keep #start-new-account-btn{margin-top:10px}
 .submit-btn .ripple{
     position:absolute;border-radius:50%;background:rgba(255,255,255,0.3);
     transform:scale(0);animation:btn-ripple var(--ov-dur-4, .6s) var(--ov-ease-out, ease-out);

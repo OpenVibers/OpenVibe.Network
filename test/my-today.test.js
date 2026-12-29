@@ -220,6 +220,85 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     p.sandbox.renderMachineSummary({ machines: [{ name: 'Studio PC', online: true }, { name: 'Laptop', online: false }, { id: 'revoked', revoked_at: 'x', online: true }] });
     assert.strictEqual(p.ids['td-machines-count'].textContent, '2 paired');
     assert.strictEqual(p.ids['td-machines-state'].textContent, '1 online now · Studio PC');
+    assert.strictEqual(p.ids['td-machines-summary'].hidden, false);
+    // The list could not be read (OpenVibe.Bot slow or down: the read failed, or a 200 that was not JSON gave {}):
+    // the card goes away, never "0 paired" and an offer to pair.
+    for (const unread of [null, {}, { machines: 'x' }]) {
+        p.sandbox.renderMachineSummary({ machines: [{ name: 'Studio PC', online: true }] });
+        p.sandbox.renderMachineSummary(unread);
+        assert.strictEqual(p.ids['td-machines-summary'].hidden, true, `no card for ${JSON.stringify(unread)}`);
+        assert.doesNotMatch(p.ids['td-machines-count'].textContent, /0 paired/);
+        assert.doesNotMatch(p.ids['td-machines-state'].textContent, /Pair a computer/);
+    }
+    // Truly none: the card says so and offers pairing.
+    p.sandbox.renderMachineSummary({ machines: [] });
+    assert.deepStrictEqual([p.ids['td-machines-summary'].hidden, p.ids['td-machines-count'].textContent], [false, '0 paired']);
+    assert.match(p.ids['td-machines-state'].textContent, /Pair a computer/);
+
+    // upstream-missing-list-is-unavailable (review of #1865): the card as the page draws it from the real route. The
+    // hub's GET /api/v1/machines and its Bot client run as they do in Network; only Bot's HTTP answer is made up. A 200
+    // from Bot without a list was turned into {"machines":[]} by the route, so the card said "0 paired" and offered
+    // to pair: now the route answers 503 and the card stays hidden. Bot's own [] is still none, and a list still counts.
+    {
+        const crypto = require('crypto');
+        const http = require('http');
+        const express = require('express');
+        const { ids, serviceAuth } = require('openvibe-contracts');
+        const machines = require('../server/registry/machines');
+        const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+        const issuer = 'https://openvibe.network';
+        let botSays = null;   // { status, body } Bot answers to GET /api/v1/machines
+        const fetchImpl = async () => new Response(typeof botSays.body === 'string' ? botSays.body : JSON.stringify(botSays.body),
+            { status: botSays.status, headers: { 'content-type': 'application/json' } });
+        const bot = machines.createBotClient({ baseUrl: 'http://bot.test', privateKey: keys.privateKey, issuer, fetchImpl });
+        const app = express();
+        app.use('/api/v1/machines', machines.routers({ bot, requireAuth: (req, res) => res.status(401).end(), publicKey: keys.publicKey, issuer }).hub);
+        const server = http.createServer(app);
+        await new Promise((r) => server.listen(0, '127.0.0.1', r));
+        const person = `usr_${ids.ulid()}`;
+        const token = serviceAuth.signServiceToken({ iss: issuer, sub: 'svc:codes', actor_type: 'service', aud: ['openvibe.network'],
+            cap: [machines.READ], on_behalf_of: person, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 300, jti: `tok_${ids.ulid()}` }, keys.privateKey);
+        // core.js's apiFetch, as it treats an answer: the JSON, {} for a body that is not JSON, and a throw when not ok.
+        const asked = [];
+        const apiFetch = async (p) => {
+            if (p !== '/api/v1/machines') throw Object.assign(new Error('down'), { status: 503 });
+            const res = await fetch(`http://127.0.0.1:${server.address().port}${p}`, { headers: { authorization: `Bearer ${token}` } });
+            let data = {};
+            try { data = await res.json(); } catch { /* */ }
+            asked.push(res.status);
+            if (!res.ok) throw Object.assign(new Error(data.detail || 'Request failed'), { status: res.status });
+            return data;
+        };
+        const drawn = async (status, body) => {
+            botSays = { status, body };
+            const q = page();
+            q.sandbox.apiFetch = apiFetch;
+            await q.sandbox.loadToday();
+            return q.ids;
+        };
+        const dev = () => `dev_${ids.ulid()}`;
+        try {
+            for (const body of [{}, { machines: null }, { machines: 'x' }, { machines: { a: 1 } }, { devices: [{ id: dev(), online: true }] }]) {
+                const t = await drawn(200, body);
+                assert.strictEqual(asked.at(-1), 503, `the route does not invent a list from ${JSON.stringify(body)}`);
+                assert.strictEqual(t['td-machines-summary'].hidden, true, `no card for Bot's ${JSON.stringify(body)}`);
+                assert.doesNotMatch(t['td-machines-count'].textContent, /paired/);
+                assert.doesNotMatch(t['td-machines-state'].textContent, /Pair a computer/);
+            }
+            let t = await drawn(200, 'not json');
+            assert.deepStrictEqual([asked.at(-1), t['td-machines-summary'].hidden], [503, true], 'a 200 that is not JSON is not read either');
+            t = await drawn(503, { code: 'registry.bot_unavailable' });
+            assert.deepStrictEqual([asked.at(-1), t['td-machines-summary'].hidden], [503, true], 'Bot down: no card');
+            t = await drawn(200, { machines: [{ id: dev(), name: 'Studio PC', online: true }, { id: dev(), name: 'Laptop', online: false }] });
+            assert.deepStrictEqual([asked.at(-1), t['td-machines-summary'].hidden, t['td-machines-count'].textContent, t['td-machines-state'].textContent],
+                [200, false, '2 paired', '1 online now · Studio PC'], 'a list read still counts');
+            t = await drawn(200, { machines: [] });
+            assert.deepStrictEqual([asked.at(-1), t['td-machines-summary'].hidden, t['td-machines-count'].textContent], [200, false, '0 paired'], "Bot's own [] is none");
+            assert.match(t['td-machines-state'].textContent, /Pair a computer/);
+        } finally {
+            await new Promise((r) => server.close(r));
+        }
+    }
 
     // ── Needs you (plan §4): the Action Center's waiting items, one button each, above the hero ──
     p = page();

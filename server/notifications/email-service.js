@@ -306,6 +306,29 @@ class EmailService {
         return this._sendEmail({ to, subject: 'OpenVibe — primary email changed', htmlBody, textBody, emailType: 'account_security' });
     }
 
+    async sendAccountRestartEmail({ to, url }) {
+        const safeUrl = this._escapeHtml(url);
+        return this._sendEmail({
+            to,
+            subject: 'OpenVibe — start a new account',
+            htmlBody: `<p>You asked to start a new account with this address. Your old account will still be deleted on its scheduled day.</p><p><a href="${safeUrl}">Confirm and start a new account</a></p><p>This link expires in one hour. If you did not ask for this, ignore it.</p>`,
+            textBody: `You asked to start a new account with this address. Your old account will still be deleted on its scheduled day.\n\nConfirm: ${url}\n\nThis link expires in one hour. If you did not ask for this, ignore it.`,
+            emailType: 'account_security',
+        });
+    }
+
+    async sendHelpGuestReplyEmail({ to, subject, url }) {
+        const safeSubject = this._escapeHtml(subject);
+        const safeUrl = this._escapeHtml(url);
+        return this._sendEmail({
+            to,
+            subject: `OpenVibe.Help answered: ${subject}`,
+            htmlBody: `<p>OpenVibe support answered your ticket, “${safeSubject}”.</p><p><a href="${safeUrl}">Read the answer and reply</a></p><p>Keep this link private. This is the one email about this answer.</p>`,
+            textBody: `OpenVibe support answered your ticket, “${subject}”.\n\nRead the answer and reply: ${url}\n\nKeep this link private. This is the one email about this answer.`,
+            emailType: 'help_guest_answer',
+        });
+    }
+
     async sendPasswordResetEmail({ to, username, resetUrl, expiresMinutes = 60 }) {
         const htmlBody = this._buildPasswordResetHtml({ username, resetUrl, expiresMinutes });
         const textBody = this._buildPasswordResetText({ username, resetUrl, expiresMinutes });

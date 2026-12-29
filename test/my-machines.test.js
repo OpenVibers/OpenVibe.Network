@@ -334,6 +334,12 @@ assert.ok(NOT_FOUND.ACCOUNT_HUB_PATHS.includes('/machines'), '/machines is the a
     await p.sandbox.loadMachines();
     assert.match(p.ids['mc-list'].textContent, /Sign in to see your machines/);
 
+    // ── A list that was not read (apiFetch gives {} for a 200 that was not JSON): it says so, never "No machines yet" ──
+    p = page({ answers: (m, url) => (url === '/api/v1/machines/roles' ? { roles: [] } : {}) });
+    await p.sandbox.loadMachines();
+    assert.match(p.ids['mc-list'].textContent, /Your machines could not be read just now/);
+    assert.doesNotMatch(p.ids['mc-list'].textContent, /No machines yet/);
+
     // §Y.1 A3 (11-13): a machine's system shows its maker's mark. Apple, Linux, Windows and Android are brand glyphs
     // (fa-brands): written as fa-solid they resolved to nothing and the cards showed a blank.
     {
