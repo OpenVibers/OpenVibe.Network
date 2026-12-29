@@ -30,6 +30,7 @@ class Node {
         if (sel === '.mc-role-set input') return this.all((n) => n.tagName === 'INPUT' && n.parent && n.parent.className === 'mc-role' && n.parent.parent && n.parent.parent.className.split(' ').includes('mc-role-set'));
         if (sel === '.mc-role input') return this.all((n) => n.tagName === 'INPUT' && n.parent && n.parent.className === 'mc-role');
         if (sel === 'input') return this.all((n) => n.tagName === 'INPUT');
+        if (sel === '[data-machine]') return this.all((n) => n.getAttribute('data-machine') != null);
         if (sel === '.mc-role-input') return this.all((n) => n.tagName === 'INPUT' && String(n.className || '').split(' ').includes('mc-role-input'));
         return [];
     }
