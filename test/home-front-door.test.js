@@ -28,13 +28,15 @@ assert.strictEqual(live[1].url, 'https://openvibe.live/@alice');
 // host itself, and the card had an empty circle (12-29). OpenVibe's own stay as they are; without a door there is none.
 {
     const twitch = 'https://static-cdn.jtvnw.net/jtv_user_pictures/x-profile_image-150x150.png';
-    assert.strictEqual(activity.withFace({ avatar: twitch }).avatar, null, 'no door: no face, never a blocked address');
+    assert.strictEqual(activity.withPictures({ avatar: twitch }).avatar, null, 'no door: no face, never a blocked address');
     activity.configure({ picture: require('../server/feed/pictures').createPictures({ privateKey: 'k', baseUrl: 'https://openvibe.network' }).addressOf });
-    const face = new URL(activity.withFace({ avatar: twitch }).avatar);
+    const face = new URL(activity.withPictures({ avatar: twitch }).avatar);
     assert.strictEqual(face.origin + face.pathname, 'https://openvibe.network/api/v1/feed/picture');
     assert.strictEqual(face.searchParams.get('u'), twitch);
     assert.ok(face.searchParams.get('s'), 'signed');
-    for (const own of ['https://openvibe.media/o/med_1', 'https://openvibe.live/a.png', null]) assert.strictEqual(activity.withFace({ avatar: own }).avatar, own);
+    const still = 'https://static-cdn.jtvnw.net/previews-ttv/live_user_x-320x180.jpg';
+    assert.strictEqual(new URL(activity.withPictures({ avatar: null, thumb: still }).thumb).searchParams.get('u'), still, 'a thumbnail from there the same way');
+    for (const own of ['https://openvibe.media/o/med_1', 'https://openvibe.live/a.png', null]) assert.deepStrictEqual(activity.withPictures({ avatar: own, thumb: own }), { avatar: own, thumb: own });
 }
 // No thumbnail is no picture (it was openvibe.live's home page, drawn as a blank box): the card falls back to the avatar.
 const bare = activity.liveStreams({ streams: [{ is_live: 1, username: 'cara', title: 't', thumbnail_url: null, avatar_url: 'https://openvibe.media/o/med_1' }, { is_live: 1, username: 'dee', title: 't', thumbnail_url: '', avatar_url: '' }] });

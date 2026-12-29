@@ -61,11 +61,12 @@ async function getJson(url, fetchImpl) {
     } catch { return null; }
 }
 
-/** A streamer's picture may live elsewhere (a Twitch avatar): this page's img-src allows OpenVibe's own hosts, so another one goes
- *  through Network's signed picture address, as in the feed (readers.picture, server/feed/pictures.js). Before 12-29 it was an empty circle. */
-function withFace(s) {
-    if (!s.avatar || ours(s.avatar)) return s;
-    return { ...s, avatar: readers.picture ? readers.picture(s.avatar) : null };
+/** A streamer's picture may live elsewhere (a Twitch avatar, the thumbnail of a stream imported from there): this page's img-src allows
+ *  OpenVibe's own hosts, so another one goes through Network's signed picture address, as in the feed (readers.picture,
+ *  server/feed/pictures.js). Before 12-29 it was an empty circle. */
+function withPictures(s) {
+    const shown = (u) => (!u || ours(u) ? u : readers.picture ? readers.picture(u) : null);
+    return { ...s, avatar: shown(s.avatar), thumb: shown(s.thumb) };
 }
 
 function liveRows(body) {
@@ -282,7 +283,7 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
         const counts = { ...state.counts };
         if (Number.isFinite(Number(accounts)) && Number(accounts) > 0) counts.accounts = Number(accounts);
         if (services && Number(services.live) > 0) counts.services = { up: Math.max(0, Number(services.up) || 0), live: Number(services.live) };
-        const liveNow = live ? liveStreams(live).map(withFace) : state.live;
+        const liveNow = live ? liveStreams(live).map(withPictures) : state.live;
         const recordingsNow = vods ? recordings(vods) : state.recordings;
         const pastesNow = pastes ? publicPastes(pastes) : state.pastes;
         // The one public view store gives the cards their counts; a Media outage keeps each source's own number.
@@ -335,7 +336,7 @@ function peek() {
 }
 
 module.exports = {
-    peek, refresh, liveNow, liveStreams, withFace, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
+    peek, refresh, liveNow, liveStreams, withPictures, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
     /** server/index.js: Network's own numbers, read on each refresh ({ accounts: async () => n, services: () => ({ up, live }),
      *  popularity: async () => ({ siteId: visits this week }), picture: (url) => an address this page may show }). */
     configure(r) { readers = { ...readers, ...(r || {}) }; },
