@@ -25,8 +25,9 @@ const loginCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'lo
 // A token may follow the theme with its own colour as the fallback (--bg:var(--bg-primary,#0d0d14), UI note #435).
 const token = (name) => loginCss.match(new RegExp(`--${name}:(?:var\\(--[a-z-]+,)?(#[0-9a-f]{6})`, 'i'))[1];
 for (const bg of ['bg', 'bg-card', 'bg-input']) assert.ok(ratio(token('text-muted'), token(bg)) >= 4.5, `muted text on --${bg} reads at 4.5:1`);
-assert.match(loginCss, /\.tab-bar button\.active\{background:var\(--accent-dark\);color:#fff;/);
-assert.ok(ratio(token('accent-dark'), '#ffffff') >= 4.5, 'the active tab reads at 4.5:1');
+// The active tab wears openvibe-shared's filled-control pair; every theme is measured in login-tab-contrast.test.js.
+assert.match(loginCss, /\.tab-bar button\.active\{background:var\(--accent-strong,var\(--accent-dark\)\);color:var\(--on-accent-strong,#fff\);/);
+assert.ok(ratio(token('accent-dark'), '#ffffff') >= 4.5, 'the active tab reads at 4.5:1 before the theme arrives');
 
 const updates = fs.readFileSync(path.join(__dirname, '..', 'server', 'updates', 'routes.js'), 'utf8');
 assert.match(updates, /\.up-sites a\[aria-current\]\{background:var\(--accent-strong,#1d4ed8\);border-color:var\(--accent-strong,#1d4ed8\);color:var\(--on-accent-strong,#fff\)\}/);
