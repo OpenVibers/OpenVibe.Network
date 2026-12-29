@@ -98,6 +98,7 @@ async function pagePart() {
         navigator: { onLine: true },
         window: { PublicKeyCredential: function PublicKeyCredential() {} },
         isAnonSession: () => false,
+        securityReadToken: () => 'tok',   // the header's account (security-section-on-open.test.js tests the check)
         apiFetch: async (p) => { const a = answers[p].shift(); if (a instanceof Error) throw a; return a; },
         Date, Number, console,
     };
@@ -135,7 +136,7 @@ async function pagePart() {
     sessionsAgain.click(); again(els['blocks-list']).click(); again(els['mfa-settings']).click();
     assert.strictEqual(sessionsAgain.disabled, true, 'one press, one read');
     await tick(); await tick();
-    assert.match(els['sessions-list'].innerHTML, /No active sessions\./);
+    assert.match(els['sessions-list'].textContent, /No active sessions\./);
     assert.match(els['blocks-list'].textContent, /You have not blocked anyone\./);
     assert.strictEqual(els['mfa-settings'].hidden, true, 'an authenticator that is off is hidden again');
 
@@ -161,6 +162,7 @@ async function recoveryNoticePart() {
     const ctx = {
         document, window, navigator: { onLine: true }, console, Date, Number, Object, JSON,
         isAnonSession: () => false,
+        securityReadToken: () => 'tok',
         apiFetch: async (p) => { assert.strictEqual(p, '/api/auth/passkeys'); const a = reads.shift(); if (a instanceof Error) throw a; return a; },
         networkPasskeys: { register: async () => ({ recovery_codes: CODES }), explain: (e) => e.message, authenticate: async () => ({}) },
     };

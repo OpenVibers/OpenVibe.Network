@@ -74,6 +74,7 @@ const SKIP = [
     { file: 'ai-setup.js', re: /class="setup-agent-pick" role="radio"/, why: 'a radio row picks a model for an agent' },
     { file: 'moderation.js', re: /\$\{esc\(label\)\}\$\{s === 'open' \?/, why: 'a filter tab names a queue state, not an action' },
     { file: 'moderation.js', re: /onclick="loadArchiveRemovalRequests\('\$\{s\}'\)">\$\{esc\(label\)\}<\/button>/, why: 'an archive-removal filter tab names a queue state, not an action' },
+    { file: 'moderation.js', re: /onclick="loadUserReports\('\$\{s\}'\)">\$\{esc\(label\)\}<\/button>/, why: 'a user-report filter tab names a queue state, not an action' },
     { file: 'admin.html', re: /onclick="showSettingsSub\([^"]*\)">[^<]*<\/button>/, why: 'the button names a settings section, not an action' },
     { file: 'admin.html', re: /onclick="showAnalyticsSubTab\([^"]*\)">[^<]*<\/button>/, why: 'the button names an analytics section, not an action' },
     { file: 'ai.js', re: /onclick="aiExplorerLoad\(\$\{u\.id\}\)">@\$\{esc\(u\.username\)\}/, why: 'the chip is a person (a username), not an action' },
@@ -87,6 +88,8 @@ const DOM_BUILDERS = [
     { file: 'moderation.js', re: /ok\.innerHTML = '<i class="fa-solid fa-check"><\/i> Approve';/, why: 'the theme approve button wears an icon' },
     { file: 'moderation.js', re: /no\.innerHTML = '<i class="fa-solid fa-circle-xmark"><\/i> Reject';/, why: 'the theme reject button wears an icon' },
     { file: 'moderation.js', re: /el\.innerHTML = '<i class="fa-solid fa-arrow-up-right-from-square"><\/i> Open ' \+ esc\(w\.tab\);/, why: 'the checklist open button wears an icon' },
+    { file: 'moderation.js', re: /first\.innerHTML = '<i class="fa-solid fa-chevron-left"><\/i> Back to the oldest';/, why: 'the theme queue\'s back-to-the-oldest button wears an icon' },
+    { file: 'moderation.js', re: /more\.innerHTML = '<i class="fa-solid fa-chevron-right"><\/i> Next page';/, why: 'the theme queue\'s next-page button wears an icon' },
 ];
 
 // The Font Awesome modifiers: they say how to draw the glyph, not which glyph.

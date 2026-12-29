@@ -5,8 +5,10 @@
    list with the grants per caller, the log and the approvals. Everything here
    is a small, quiet piece of the page: the page itself is the kit's own markup.
 
-   Classic script, no modules. The token is the person's own (the same one the
-   account hub uses): the cookie first, then localStorage.
+   Classic script, no modules. The token is the page cookie (ov_token), the
+   session the server drew this page for (server/connect/page.js), and nothing
+   else: a token kept in localStorage outlives a sign-out that cleared only the
+   cookies, and would go on acting (and reading) as the person signed out.
    ═══════════════════════════════════════════════════════════════ */
 (function () {
     'use strict';
@@ -16,20 +18,35 @@
     function token() {
         try {
             var m = document.cookie.match(/(?:^|; )ov_token=([^;]*)/);
-            if (m) return decodeURIComponent(m[1]);
+            if (m && m[1]) return decodeURIComponent(m[1]);
         } catch (e) { /* no cookie */ }
-        try { return localStorage.getItem('ov_token') || null; } catch (e) { return null; }
+        return null;
+    }
+
+    /**
+     * The account a session token is for: its `sub` (the server checks the token; this only tells one account from
+     * another, so a renewal of the same session is the same account). Null when it cannot be read.
+     */
+    function accountOf(t) {
+        try {
+            var part = String(t).split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+            var claims = JSON.parse(atob(part + '==='.slice((part.length + 3) % 4)));
+            var id = claims.sub !== undefined && claims.sub !== null ? claims.sub : claims.id;
+            return id === undefined || id === null ? null : String(id);
+        } catch (e) { return null; }
     }
 
     function api(path, opts) {
         opts = opts || {};
         var headers = { 'Content-Type': 'application/json' };
-        var t = token();
+        // opts.token: the session a caller already checked (watchApprovals). The cookie is read again otherwise, and
+        // another tab can move it in between: the request would then go as an account the caller never checked.
+        var t = opts.token || token();
         if (t) headers.Authorization = 'Bearer ' + t;
         return fetch(API + path, {
             method: opts.method || 'GET',
             headers: headers,
-            credentials: 'include',
+            credentials: opts.credentials || 'include',
             body: opts.body ? JSON.stringify(opts.body) : undefined,
         }).then(function (res) {
             return res.text().then(function (text) {
@@ -268,30 +285,67 @@
         });
     }
 
-    /** New approvals can arrive while the page is open: look now and then. */
+    /**
+     * New approvals can arrive while the page is open: look now and then. The section is always on the page (hidden
+     * while nothing waits): it shows when something waits, and empties and hides again at 0.
+     *
+     * The rows are the asks of the account the page was drawn for (the section's data-ovk-for), and only that account's
+     * session looks: one the page cookie no longer holds (signed out, or switched to another account, here or in another
+     * tab) sends no look, and the rows shown go at once, whatever a later look answers or fails with. A look answered
+     * after the page cookie moved is not painted, and a refused session (401/403) takes the rows away too.
+     */
     function watchApprovals() {
         var section = document.getElementById('ovk-needs-you');
         if (!section) return;
+        var owner = section.getAttribute('data-ovk-for');
+        var asked = 0, painted = 0;
+        function paint(pending) {
+            var count = section.querySelector('.ovk-count');
+            if (count) count.textContent = String(pending.length);
+            var list = section.querySelector('.ovk-list');
+            if (!list) { list = el('ul', { class: 'ovk-list' }); section.append(list); }
+            // 11-18: el() takes its children as a list; these rows passed them one by one and threw, so an
+            // approval that arrived while the page was open never showed until a reload.
+            list.replaceChildren.apply(list, pending.map(function (a) {
+                return el('li', { class: 'ovk-row ovk-row--static' }, [
+                    el('span', { class: 'ovk-row-main' }, [
+                        el('span', { class: 'ovk-row-top' }, [el('strong', { text: a.summary || a.action })]),
+                        el('span', { class: 'ovk-row-sub' }, [el('span', { text: a.action })])]),
+                    el('span', { class: 'ovk-row-trail' }, [
+                        el('button', { class: 'ovk-btn ovk-btn--primary ovk-btn--small', type: 'button', text: 'Allow', onclick: function (ev) { decide(a.id, 'approve', ev.currentTarget); } }),
+                        el('button', { class: 'ovk-btn ovk-btn--quiet ovk-btn--small', type: 'button', text: 'Deny', onclick: function (ev) { decide(a.id, 'deny', ev.currentTarget); } })])]);
+            }));
+            section.hidden = !pending.length;
+        }
+        // The page's own session, now: the page cookie, when it is still the account the page was drawn for.
+        function ownSession() {
+            var t = token();
+            return t && owner && accountOf(t) === owner ? t : null;
+        }
+        // Signed out, switched, or the session refused: every look still out is older than this, so none of them paints.
+        function forget() { painted = asked; paint([]); }
         setInterval(function () {
-            api('/approvals?state=pending').then(function (out) {
-                var pending = (out && out.approvals) || [];
-                var count = section.querySelector('.ovk-count');
-                if (count) count.textContent = String(pending.length);
-                var list = section.querySelector('.ovk-list');
-                if (list && pending.length) {
-                    // 11-18: el() takes its children as a list; these rows passed them one by one and threw, so an
-                    // approval that arrived while the page was open never showed until a reload.
-                    list.replaceChildren.apply(list, pending.map(function (a) {
-                        return el('li', { class: 'ovk-row ovk-row--static' }, [
-                            el('span', { class: 'ovk-row-main' }, [
-                                el('span', { class: 'ovk-row-top' }, [el('strong', { text: a.summary || a.action })]),
-                                el('span', { class: 'ovk-row-sub' }, [el('span', { text: a.action })])]),
-                            el('span', { class: 'ovk-row-trail' }, [
-                                el('button', { class: 'ovk-btn ovk-btn--primary ovk-btn--small', type: 'button', text: 'Allow', onclick: function (ev) { decide(a.id, 'approve', ev.currentTarget); } }),
-                                el('button', { class: 'ovk-btn ovk-btn--quiet ovk-btn--small', type: 'button', text: 'Deny', onclick: function (ev) { decide(a.id, 'deny', ev.currentTarget); } })])]);
-                    }));
-                }
-            }).catch(function () { /* offline: the page keeps what it has */ });
+            var as = ownSession();
+            if (!as) { forget(); return; }
+            var mine = ++asked;
+            // The look goes with the Bearer alone, never the cookies: a look that renews the session answers with both
+            // session cookies, and one that lands after a sign-out would write them back (signed in again, here and on
+            // every site). With credentials 'omit' the browser neither sends nor stores a cookie for it. It goes as `as`,
+            // the session just checked: api() reading the cookie again could find another account there (a switch in
+            // another tab between the two reads, and back before the answer), whose asks would then be painted here.
+            api('/approvals?state=pending', { credentials: 'omit', token: as }).then(function (out) {
+                // A read that left before the one already shown says nothing newer; a reply without a list is no answer.
+                if (mine <= painted || !out || !Array.isArray(out.approvals)) return;
+                // Answered after the page cookie left the page's account (signed out or switched while it was out): not
+                // painted, and what was shown goes too. A renewal of the same session meanwhile is still the account.
+                if (!ownSession()) { forget(); return; }
+                painted = mine;
+                paint(out.approvals.filter(function (a) { return a && a.state === 'pending'; }));
+            }).catch(function (e) {
+                // The session is refused: what it showed is not the page's to show. Offline: the page keeps what it has
+                // (the next look without the page's own session takes it away).
+                if (e && (e.status === 401 || e.status === 403) && mine > painted) forget();
+            });
         }, 5000);
     }
 

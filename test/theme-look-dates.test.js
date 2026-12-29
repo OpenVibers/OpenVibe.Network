@@ -59,6 +59,13 @@ const { getDb } = require('../server/db/database');
     // nobody knows is dropped.
     r = await call('PUT', '/api/themes/me/display', { seasonal: 'off', clock: '24', tz: 'Europe/Berlin', window: 'solid' });
     assert.deepStrictEqual([r.body.display.clock, r.body.display.tz, r.body.display.window], ['24', 'Europe/Berlin', 'solid']);
+    // Low-bandwidth mode (plan 215): the data choice follows the account; anything else is dropped.
+    r = await call('PUT', '/api/themes/me/display', { seasonal: 'off', data: 'saver' });
+    assert.strictEqual(r.body.display.data, 'saver', 'the data saver choice is kept');
+    r = await call('GET', '/api/themes/me/active');
+    assert.strictEqual(r.body.display.data, 'saver', 'and handed to the next device');
+    r = await call('PUT', '/api/themes/me/display', { seasonal: 'off', data: 'tiny' });
+    assert.strictEqual(r.body.display.data, undefined, 'an unknown data choice is not kept');
     r = await call('PUT', '/api/themes/me/display', { seasonal: 'off', tz: 'Mars/Olympus_Mons' });
     assert.strictEqual(r.body.display.tz, undefined, 'an unknown zone is not kept');
     r = await call('PUT', '/api/themes/me/display', { seasonal: 'off', at: now + 86400000 * 365 });

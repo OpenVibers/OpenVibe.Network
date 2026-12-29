@@ -89,6 +89,9 @@ function signToken(user, privateKey, config, { renew = null, authTime, stepUp = 
             // Standing (12-11, server/identity/standing.js): 0 Limited … 4 Trusted; every site scales its limits by it
             // (openvibe-sdk/standing).
             stn: require('../identity/standing').levelForToken(user),
+            // When the evidence for stn was read: a level kept for what cannot be read lasts a week from it, not from
+            // each renewal (server/identity/standing.js).
+            stn_at: require('../identity/standing').evidenceAtForToken(user),
             auth_time: signInTime,
             // Only a completed factor ceremony can assert step-up. Renewals retain the old time.
             mfa_time: stepUp ? signInTime : renew?.mfa_time,
@@ -226,6 +229,17 @@ router.post('/login', async (req, res) => {
 });
 
 // ── Forgot Password ─────────────────────────────────────────
+async function uniqueResetHolder(db, email) {
+    const holders = await db.prepare(`SELECT u.id, u.username, u.display_name,
+        CASE WHEN LOWER(u.email) = LOWER(?) THEN u.email ELSE
+            (SELECT ae.email FROM account_emails ae WHERE ae.user_id = u.id AND LOWER(ae.email) = LOWER(?)
+                AND ae.verified = 1 ORDER BY ae.id LIMIT 1) END AS matched_email
+        FROM users u WHERE u.deleted_at IS NULL AND (LOWER(u.email) = LOWER(?) OR EXISTS (
+            SELECT 1 FROM account_emails ae WHERE ae.user_id = u.id AND LOWER(ae.email) = LOWER(?) AND ae.verified = 1))
+        ORDER BY u.id LIMIT 2`).all(email, email, email, email);
+    return holders.length === 1 ? holders[0] : null;
+}
+
 router.post('/forgot-password', async (req, res) => {
     const db = await getDb(req);
     const emailService = req.app.locals.emailService;
@@ -239,16 +253,17 @@ router.post('/forgot-password', async (req, res) => {
         return res.status(400).json({ error: 'Email required' });
     }
 
-    const user = await db.prepare('SELECT id, username, display_name, email FROM users WHERE LOWER(email) = LOWER(?)').get(email);
+    // A historically shared verified address must not choose an arbitrary account for a reset.
+    const user = await uniqueResetHolder(db, email);
 
-    if (!user || !user.email || !emailService?.isEnabled) {
+    if (!user || !user.matched_email || !emailService?.isEnabled) {
         return res.json(genericResponse);
     }
 
     // Shared with the owner-initiated admin flow so both mint tokens identically.
     const { resetUrl, expiresMinutes } = await issueResetToken(db, req, user.id);
     await emailService.sendPasswordResetEmail({
-        to: user.email,
+        to: user.matched_email,
         username: user.display_name || user.username,
         resetUrl,
         expiresMinutes,
@@ -373,15 +388,18 @@ router.post('/refresh', async (req, res) => {
         if (tokenIat < validAfter) return res.status(401).json({ error: 'Token revoked' });
     }
 
-    // Issue fresh token (a renewal: the sign-in time stays)
-    const newToken = signToken(user, req.app.locals.privateKey, config, { renew: decoded });
+    // Issue fresh token (a renewal: the sign-in time stays), carrying the standing read now; the account is checked
+    // again after that look waited (a ban or a sign-out everywhere meanwhile gets no fresh token)
+    const again = await require('./session').readyToRenew(db, user, decoded);
+    if (again.error) return res.status(again.status).json({ error: again.error });
+    const newToken = signToken(again.user, req.app.locals.privateKey, config, { renew: decoded });
 
     // Update session cookies — host-only on openvibe.network (NO Domain attribute)
     require('./session').setSessionCookies(res, newToken);
 
     res.json({
         token: newToken,
-        user: sanitizeUser(user),
+        user: sanitizeUser(again.user),
         expires_in: 86400,
     });
 });
@@ -393,10 +411,11 @@ router.get('/me', requireAuth, async (req, res) => {
     await subjects.ensureUserSubject(db, req.user);
     // The shared menu reads feed_previews here: on | wifi | off, default on (server/preferences/feed-previews.js).
     const feedPreviews = await require('../preferences/feed-previews').read(db, req.user.id);
-    const aiActivity = await require('../preferences/ai-activity').read(db, req.user.id);
+    // ai_activity_rev: each switch's revision, which /my sends back with a save so an older save is never stored last.
+    const aiActivity = await require('../preferences/ai-activity').readState(db, req.user.id);
     res.json({
         user: { ...sanitizeUser(req.user), level: await require('../levels/store').total(db, req.user.id) },
-        preferences: { ...(prefs || { theme_id: 'vibe' }), feed_previews: feedPreviews, ai_activity: aiActivity },
+        preferences: { ...(prefs || { theme_id: 'vibe' }), feed_previews: feedPreviews, ai_activity: aiActivity.choices, ai_activity_rev: aiActivity.revs },
         features: { qr_signin: require('./qr-signin').enabled(getConfig(req)) },
     });
 });
@@ -431,23 +450,72 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
     if (hasFeed && !require('../preferences/feed-previews').VALUES.includes(String(feed))) {
         return res.status(400).json({ error: 'feed_previews must be on, wifi or off', code: 'preferences.feed_previews' });
     }
-    let normalizedAi = null;
+    const aiActivity = require('../preferences/ai-activity');
+    let normalizedAi = null, ifRev = null;
     if (hasAi) {
-        try { normalizedAi = require('../preferences/ai-activity').normalizePatch(aiPatch); }
+        try { normalizedAi = aiActivity.normalizePatch(aiPatch); ifRev = aiActivity.normalizeIfRev(body.ai_activity_if_rev, normalizedAi); }
         catch (err) { return res.status(err.status || 400).json({ error: err.message, code: 'preferences.ai_activity' }); }
+    } else if (body.ai_activity_if_rev !== undefined) {
+        return res.status(400).json({ error: 'ai_activity_if_rev needs ai_activity', code: 'preferences.ai_activity' });
     }
     const userId = req.user.sub || req.user.id;
+    // expect_user_id: the account the page verified as its own (the /my header). A session that is someone else's (a
+    // token another tab or a late answer put in place while the account entry still names the page's account) is
+    // refused before anything is written, so one person's click never sets another person's choices.
+    if (body.expect_user_id !== undefined) {
+        if (typeof body.expect_user_id !== 'string' && !Number.isSafeInteger(body.expect_user_id)) {
+            return res.status(400).json({ error: 'expect_user_id must be an account id', code: 'preferences.invalid' });
+        }
+        if (String(body.expect_user_id) !== String(req.user.id)) {
+            return res.status(409).set('Cache-Control', 'private, no-store').json({ error: 'This page belongs to another account. Reload it.', code: 'preferences.account_mismatch' });
+        }
+    }
     const out = { ok: true };
+    // The AI activity choices first: a write refused as older than the stored one changes nothing, the feed choice
+    // beside it included. ai_activity_if_rev is optional, so a page loaded before this release still saves,
+    // except a turn-on of a switch the account holds off (it needs the revision; server/preferences/ai-activity.js).
+    if (hasAi) {
+        // owner: the page named this account (checked above). A write without it turns on only a switch already on.
+        const saved = await aiActivity.writeChecked(db, userId, normalizedAi, ifRev, { owner: body.expect_user_id !== undefined });
+        if (saved.stale) {
+            // needsRevision: a turn-on without the switch's revision (a page from before revisions) over a stored off.
+            const error = saved.needsRevision ? 'This page is out of date. Reload it to turn this choice on.' : 'This choice was changed since this page loaded it.';
+            return res.status(409).set('Cache-Control', 'private, no-store').json({ error, code: 'preferences.ai_activity_stale', ai_activity: saved.choices, ai_activity_rev: saved.revs });
+        }
+        out.ai_activity = saved.choices;
+        out.ai_activity_rev = saved.revs;
+    }
     if (hasFeed) out.feed_previews = await require('../preferences/feed-previews').write(db, userId, feed);
-    if (hasAi) out.ai_activity = await require('../preferences/ai-activity').write(db, userId, normalizedAi);
     res.set('Cache-Control', 'private, no-store').json(out);
 });
 
+// What you may pin as your featured video (plan 196): your own public videos and clips, and your pin now.
+router.get('/profile/featured', requireAuth, async (req, res) => {
+    const featured = require('../profile/featured');
+    res.set('Cache-Control', 'private, no-store');
+    if (!featured.readBase(getConfig(req))) return res.json({ on: false, current: null, choices: [] });
+    const db = await getDb(req);
+    const row = await db.prepare('SELECT public_page_featured FROM users WHERE id = ?').get(req.user.id);
+    res.json({ on: true, current: (row && row.public_page_featured) || null, choices: await featured.choices(db, req.user.subject_id) });
+});
+
 // ── Update Profile ───────────────────────────────────────────
-router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name === undefined
+// expect_user_id: the account the /my page verified as its own (its header). Edit Profile carries "Show me in Who's
+// online": a save from A's page that leaves with B's session (another tab switched accounts) is refused before anything
+// is written, so A's choice never names B to every visitor.
+function profileOwner(req, res, next) {
+    const expected = req.body?.expect_user_id;
+    if (expected === undefined) return next();
+    if (typeof expected !== 'string' && !Number.isSafeInteger(expected)) return res.status(400).json({ error: 'expect_user_id must be an account id' });
+    if (String(expected) !== String(req.user.id)) {
+        return res.status(409).set('Cache-Control', 'private, no-store').json({ error: 'This page belongs to another account. Reload it.', code: 'profile.account_mismatch' });
+    }
+    next();
+}
+router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.display_name === undefined
     ? next() : usernameRoutes.guard(req, res, next), async (req, res) => {
     const db = await getDb(req);
-    const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places } = req.body;
+    const { display_name, bio, avatar_url, email, profile_color, profile_public, online_listed, public_page_bio, public_page_links, public_page_places, public_page_featured } = req.body;
     const updates = [];
     const params = [];
 
@@ -473,6 +541,12 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
     if (profile_color !== undefined) { updates.push('profile_color = ?'); params.push(profile_color); }
     // openvibe.network/@you (server/profile/public.js): shown to everyone, or only your name and picture.
     if (profile_public !== undefined) { updates.push('profile_public = ?'); params.push(profile_public ? 1 : 0); }
+    // The footer's "who is online" list (server/frame/service.js) names a person to every visitor only after this
+    // opt-in (off by default); only true turns it on.
+    if (online_listed !== undefined) {
+        if (typeof online_listed !== 'boolean') return res.status(400).json({ error: 'online_listed must be true or false' });
+        updates.push('online_listed = ?'); params.push(online_listed ? 1 : 0);
+    }
     if (public_page_bio !== undefined) {
         const text = String(public_page_bio || '').trim();
         if (text.length > 280) return res.status(400).json({ error: 'Your public page bio can be up to 280 characters' });
@@ -496,11 +570,23 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         const places = Object.fromEntries(['live', 'media', 'space', 'community'].map((key) => [key, public_page_places[key] !== false]));
         updates.push('public_page_places = ?'); params.push(JSON.stringify(places));
     }
+    // The featured video (plan 196, profile/featured.js): '' or null unpins; anything else must be one of your own
+    // public videos or clips, and only while the operator has the MediaHub read on.
+    if (public_page_featured !== undefined) {
+        if (public_page_featured === null || public_page_featured === '') { updates.push('public_page_featured = NULL'); }
+        else {
+            const featured = require('../profile/featured');
+            if (!featured.readBase(getConfig(req))) return res.status(400).json({ error: 'Featured videos are not on yet' });
+            const url = featured.cleanUrl(public_page_featured);
+            if (!url || !await featured.owns(db, req.user.subject_id, url)) return res.status(400).json({ error: 'Choose one of your own public videos or clips' });
+            updates.push('public_page_featured = ?'); params.push(url);
+        }
+    }
 
     if (updates.length === 0 && display_name === undefined) return res.status(400).json({ error: 'No fields to update' });
 
-    const publicPageTouched = public_page_bio !== undefined || public_page_links !== undefined || public_page_places !== undefined || profile_public !== undefined;
-    const beforePage = publicPageTouched ? await db.prepare('SELECT username, profile_public, public_page_bio, public_page_links, public_page_places FROM users WHERE id = ?').get(req.user.id) : null;
+    const publicPageTouched = public_page_bio !== undefined || public_page_links !== undefined || public_page_places !== undefined || public_page_featured !== undefined || profile_public !== undefined;
+    const beforePage = publicPageTouched ? await db.prepare('SELECT username, profile_public, public_page_bio, public_page_links, public_page_places, public_page_featured FROM users WHERE id = ?').get(req.user.id) : null;
 
     updates.push('updated_at = ov_now()');
     params.push(req.user.id);
@@ -522,6 +608,8 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         if (e.code === '23505' || /UNIQUE/.test(e.message)) return res.status(409).json({ error: 'That email address is already used by another account' });
         throw e;
     }
+    // The footer list read before this write is not used again (it may still name someone who just opted out).
+    if (online_listed !== undefined) require('../frame/seen').choicesChanged();
     // A new address is unverified until confirmed; kick off the confirmation email.
     if (emailChanged) { try { await require('./email-verify').onEmailChanged(req, req.user.id); } catch { /* */ } }
 
@@ -531,6 +619,7 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         const changed = String(beforePage.public_page_bio || '') !== String(user.public_page_bio || '')
             || JSON.stringify(json(beforePage.public_page_links) || []) !== JSON.stringify(json(user.public_page_links) || [])
             || JSON.stringify(json(beforePage.public_page_places) || {}) !== JSON.stringify(json(user.public_page_places) || {})
+            || String(beforePage.public_page_featured || '') !== String(user.public_page_featured || '')
             || Number(beforePage.profile_public) !== Number(user.profile_public);
         let links = json(user.public_page_links);
         if (!Array.isArray(links)) links = [];
@@ -735,23 +824,52 @@ router.put('/anon/:token/preferences', async (req, res) => {
 // ── Link Anonymous to Registered Account ─────────────────────
 // POST /api/auth/anon/:token/link
 // Merges anon stats into the authenticated user's account.
+//
+// A guest joins one account, once (2026-12-23). The guest row is claimed for this account inside the merge's
+// transaction, so two accounts holding the same guest token (a shared computer, two tabs at once) cannot both take the
+// guest's number and preferences: the first wins, the same account again is answered as done without merging twice,
+// and any other account is refused. A guest linked by the previous release carries no linked_user_id; the account that
+// already holds its number counts as the one it joined. Only a live account holds a guest: once the account it joined
+// is deleted (a tombstone keeps its number) or folded into another, the guest can join again. The caller's account is
+// read again under a lock inside the transaction, so an account erased while this waited takes nothing.
+const GUEST_HOLDER = 'deleted_at IS NULL AND merged_into IS NULL AND COALESCE(is_anon, 0) = 0';
 router.post('/anon/:token/link', requireAuth, async (req, res) => {
     const db = await getDb(req);
     const anon = await db.prepare('SELECT * FROM anon_users WHERE session_token = ?').get(req.params.token);
     if (!anon) return res.status(404).json({ error: 'Anonymous session not found' });
 
     const userSubject = await subjects.ensureUserSubject(db, req.user);
-    await db.tx(async () => {
+    const joined = await db.tx(async () => {
+        // Users before anon_users, the order the account erasure locks them in.
+        const me = await db.prepare(`SELECT id FROM users WHERE id = ? AND ${GUEST_HOLDER} AND COALESCE(is_banned, 0) = 0 FOR SHARE`).get(req.user.id);
+        if (!me) return 'account_gone';
+        const row = await db.prepare('SELECT id, anon_number, linked_user_id FROM anon_users WHERE id = ? FOR UPDATE').get(anon.id);
+        if (!row) return 'guest_gone';
+        const linked = row.linked_user_id == null ? null
+            : await db.prepare(`SELECT id FROM users WHERE id = ? AND ${GUEST_HOLDER}`).get(row.linked_user_id);
+        if (linked) return Number(linked.id) === Number(req.user.id) ? 'already' : 'other';
+        const carrier = await db.prepare(`SELECT 1 AS held FROM users WHERE anon_number = ? AND id <> ? AND ${GUEST_HOLDER} LIMIT 1`).get(row.anon_number, req.user.id);
+        if (carrier) return 'other';
+        const claimed = await db.prepare(`UPDATE anon_users SET linked_user_id = ?, linked_at = ov_now()
+            WHERE id = ? AND ${row.linked_user_id == null ? 'linked_user_id IS NULL' : 'linked_user_id = ?'}`)
+            .run(req.user.id, row.id, ...(row.linked_user_id == null ? [] : [row.linked_user_id]));
+        if (!claimed.changes) return 'other';
         // Store anon number on the user for reference
         await db.prepare('UPDATE users SET anon_number = ? WHERE id = ? AND anon_number IS NULL')
-            .run(anon.anon_number, req.user.id);
+            .run(row.anon_number, req.user.id);
         // The guest's user modules (portable preferences) move to the account; where the account already
         // has a record in a namespace, the account's is kept (server/identity/modules.js onGuestLinked).
         if (anon.subject_id && userSubject) await require('../identity/modules').onGuestLinked(db, { from: anon.subject_id, into: userSubject });
+        return 'linked';
     });
+    if (joined === 'account_gone') return res.status(401).json({ error: 'Account not available' });
+    if (joined === 'guest_gone') return res.status(404).json({ error: 'Anonymous session not found' });
+    if (joined === 'other') {
+        return res.status(409).json({ error: 'This guest is already part of another account.', code: 'auth.guest_already_linked' });
+    }
 
-    console.log(`[Auth] Linked anon #${anon.anon_number} to user ${req.user.username}`);
-    res.json({ ok: true, anon_number: anon.anon_number });
+    if (joined === 'linked') console.log(`[Auth] Linked anon #${anon.anon_number} to user ${req.user.username}`);
+    res.json({ ok: true, anon_number: anon.anon_number, ...(joined === 'already' ? { already_linked: true } : {}) });
 });
 
 // ── List All Anon Identities for Current IP ──────────────────
@@ -789,15 +907,28 @@ router.get('/sessions', requireAuth, async (req, res) => {
     res.json({ ok: true, sessions });
 });
 
+// A device name as one line of text: control characters (a NUL made the insert fail with a 500) become a space, and the
+// cut at 100 never leaves half of an emoji behind.
+function sessionDeviceName(value) {
+    if (typeof value !== 'string') return '';
+    let name = value.replace(/\p{Cc}+/gu, ' ').trim().slice(0, 100);
+    if (/[\uD800-\uDBFF]$/.test(name)) name = name.slice(0, -1);
+    return name.trim();
+}
+
 // ── Create Session (for multi-account) ───────────────────────
 // POST /api/auth/sessions
 // Called when logging in with "add account" — stores session token.
 router.post('/sessions', requireAuth, async (req, res) => {
     const db = await getDb(req);
     const config = getConfig(req);
+    // The standing the new token carries, read now; the account is checked again after that look waited.
+    const again = await require('./session').readyToRenew(db, req.user, req.tokenClaims);
+    if (again.error) return res.status(again.status).json({ error: again.error });
 
     const sessionToken = uuidv4();
-    const deviceName = req.body.device_name || req.headers['user-agent']?.slice(0, 100) || 'Unknown';
+    // Plain text of at most 100 characters, like the User-Agent fallback: never an object, never a page of markup.
+    const deviceName = sessionDeviceName(req.body?.device_name) || req.headers['user-agent']?.slice(0, 100) || 'Unknown';
     const ip = req.ip;
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(); // 30 days
 
@@ -806,8 +937,8 @@ router.post('/sessions', requireAuth, async (req, res) => {
         VALUES (?, ?, ?, ?, ?, ?)
     `).run(req.user.id, sessionToken, deviceName, ip, req.headers['user-agent'] || '', expiresAt);
 
-    // Issue a JWT for this session (the sign-in time stays)
-    const token = signToken(req.user, req.app.locals.privateKey, config, { renew: req.tokenClaims || {} });
+    // Issue a JWT for this session (the sign-in time stays), carrying the standing read now
+    const token = signToken(again.user, req.app.locals.privateKey, config, { renew: req.tokenClaims || {} });
 
     res.json({ ok: true, session_token: sessionToken, token });
 });
@@ -816,6 +947,8 @@ router.post('/sessions', requireAuth, async (req, res) => {
 // DELETE /api/auth/sessions/:id
 router.delete('/sessions/:id', requireAuth, async (req, res) => {
     const db = await getDb(req);
+    // Not a session id (a word, a number past bigint): nothing of the caller's to revoke, not a 500 from the database.
+    if (!/^[1-9]\d{0,17}$/.test(String(req.params.id))) return res.json({ ok: true, revoked: false });
     const result = await db.prepare('UPDATE user_sessions SET is_active = 0 WHERE id = ? AND user_id = ?')
         .run(req.params.id, req.user.id);
     res.json({ ok: true, revoked: result.changes > 0 });
@@ -829,9 +962,11 @@ router.delete('/sessions', requireAuth, async (req, res) => {
     const active = (await db.prepare('SELECT COUNT(*) AS n FROM user_sessions WHERE user_id = ? AND is_active = 1').get(req.user.id)).n;
     await revocation.revokeTokens(db, req.user.id, { reason: 'signed_out_everywhere', ctx: req.ov });
     revocation.kick(db);
-    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
     res.set('Cache-Control', 'no-store');
-    res.json({ ok: true, revoked: active, token: signToken(user, req.app.locals.privateKey, getConfig(req), { renew: req.tokenClaims || {} }) });
+    // The standing the fresh token carries, then the account read again (the revocation above is this request's own).
+    const again = await require('./session').readyToRenew(db, req.user, req.tokenClaims, { revocation: false });
+    if (again.error) return res.status(again.status).json({ error: again.error });
+    res.json({ ok: true, revoked: active, token: signToken(again.user, req.app.locals.privateKey, getConfig(req), { renew: req.tokenClaims || {} }) });
 });
 
 // ── Signed-in apps (public OAuth clients) ────────────────────
@@ -920,17 +1055,18 @@ router.get('/users/:id/card', async (req, res) => {
     const followers = (await db.prepare('SELECT COUNT(*) as cnt FROM follows WHERE followed_id = ?').get(userId))?.cnt || 0;
     const following = (await db.prepare('SELECT COUNT(*) as cnt FROM follows WHERE follower_id = ?').get(userId))?.cnt || 0;
 
-    // Is current user following this user?
+    // Is current user following this user? Only for the person's own Network session (session.js verifySession): an
+    // app's OIDC id_token, a typed or service token, a token for another reader, or a revoked, banned or deleted
+    // account's token is not that person here, so it learns nothing of whom they follow. Read only, never renewed.
     let isFollowing = false;
-    if (req.headers.authorization) {
+    const h = req.headers.authorization;
+    if (h && h.startsWith('Bearer ')) {
         try {
-            const publicKey = req.app.locals.publicKey;
-            const config = getConfig(req);
-            const algorithm = publicKey.includes('BEGIN') ? 'RS256' : 'HS256';
-            const token = req.headers.authorization.replace('Bearer ', '');
-            const decoded = jwt.verify(token, publicKey, { algorithms: [algorithm], issuer: config.jwt.issuer });
-            const follow = await db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND followed_id = ?').get(decoded.sub || decoded.id, userId);
-            isFollowing = !!follow;
+            const out = await require('./session').verifySession(h.slice(7), { db, publicKey: req.app.locals.publicKey, config: getConfig(req) });
+            if (!out.error) {
+                const follow = await db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND followed_id = ?').get(out.user.id, userId);
+                isFollowing = !!follow;
+            }
         } catch { /* not logged in, fine */ }
     }
 
@@ -940,6 +1076,10 @@ router.get('/users/:id/card', async (req, res) => {
         WHERE user_id = ? AND is_active = 1
     `).all(userId);
 
+    // "Use my public posts for AI training" off: this card says no training too, as /api/v1/people/:username/card and
+    // /@name do; a switch that cannot be read counts as off (server/identity/ai-training.js).
+    const aiTraining = require('../identity/ai-training');
+    if (await aiTraining.offFor(db, userId)) aiTraining.noTrainingHeaders(res);
     res.json({
         ok: true,
         user: {
@@ -1029,3 +1169,4 @@ module.exports.viewerOf = viewerOf;
 // Exported so the admin proxy can re-mint a fresh upstream token that reflects
 // the user's CURRENT role (client tokens can be stale after a role change).
 module.exports.signToken = signToken;
+module.exports.uniqueResetHolder = uniqueResetHolder;

@@ -629,7 +629,7 @@ function internalRouter({ consent }) {
         }
     });
     // Current AI activity and lender consent from the account switches (site_prefs.ai_activity), so a producer or
-    // highlight renderer can verify what is on right now. Unknown/deleted/merged subjects answer false, never an error.
+    // highlight renderer can verify what is on right now. Unknown/deleted/merged/banned subjects answer false, never an error.
     r.post('/ai-activity/check', requireAiActivityRead, async (req, res) => {
         res.set('Cache-Control', 'no-store');
         try {

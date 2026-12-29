@@ -20,11 +20,13 @@ const MARK = '<!--ov:look-boot-->';
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 /** The marker replaced by the inline script. A page without the marker is left alone. */
-function apply(html) {
+function apply(html, { iconSizes = true } = {}) {
     // Links to openvibe-shared files carry their content hash, so they are cached for good (server/shared-rev.js).
     html = require('./shared-rev').stamp(html);
+    // The favicon, touch icon, manifest and share card: Shared's, at their revisions (server/brand-family.js, plan 149).
+    html = require('./brand-family').apply(html);
     if (typeof html !== 'string' || !html.includes(MARK)) return html;
-    return html.replace(MARK, () => tag());
+    return html.replace(MARK, () => (html.includes('/shared/theme-first.js?v=') ? '' : tag()) + (!iconSizes || html.includes('/js/icon-sizes.js') ? '' : '<script src="/js/icon-sizes.js"></script>'));
 }
 
 // The public pages that carry the marker, read once at boot: their look-boot is in the bytes from here on.
@@ -33,7 +35,8 @@ for (const name of fs.readdirSync(PUBLIC_DIR)) {
     if (!name.endsWith('.html')) continue;
     const html = fs.readFileSync(path.join(PUBLIC_DIR, name), 'utf8');
     if (!html.includes(MARK)) continue;
-    files.set(name, apply(html));
+    // The home renders its icon sizes in its own first stylesheet, not an extra script.
+    files.set(name, apply(html, { iconSizes: name !== 'index.html' }));
 }
 
 /** The page with look-boot in it, or null when the file is not one of ours. */

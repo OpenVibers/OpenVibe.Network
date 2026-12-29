@@ -3,7 +3,8 @@
    The owner's confirmation inbox: an agent acting for this person asks before
    a sensitive capability runs (server/developer/confirmations.js). Lists the
    pending requests from GET /api/v1/confirmations; Approve and Deny post to
-   /:id/approve and /:id/deny. Built from DOM nodes: summaries, names and
+   /:id/approve and /:id/deny. Below them, what may run without asking (loadStandingGrants), each
+   with its host, its operation and Revoke. Built from DOM nodes: summaries, names and
    resources come from agents, so nothing here is parsed as HTML.
    Classic script, global scope; relies on my/core.js (apiFetch, toast).
    ═══════════════════════════════════════════════════════════════ */
@@ -42,7 +43,11 @@ function approvalsHost(agent) {
     return typeof h === 'string' ? h : String(h.id || h.type || '');
 }
 
-function setApprovalsBadge(n) {
+// The tab's number is the agents' requests plus, for a project's owner or admin, the app access requests waiting.
+const approvalsBadgeParts = { agents: 0, grants: 0 };
+function setApprovalsBadge(count, part = 'agents') {
+    approvalsBadgeParts[part] = Math.max(0, Number(count) || 0);
+    const n = approvalsBadgeParts.agents + approvalsBadgeParts.grants;
     const btn = [...document.querySelectorAll('.section-tabs button')].find((b) => b.getAttribute('onclick')?.includes("'approvals'"));
     if (!btn) return;
     let badge = btn.querySelector('.tab-badge');
@@ -147,13 +152,16 @@ async function decideApproval(id, action, row) {
 }
 
 async function loadApprovals() {
+    refreshAppAccess();
     if (approvalsState.loading) return;
     // An anonymous session has no confirmations to read (the API needs a full account): say so, call nothing.
     if (typeof isAnonSession === 'function' && isAnonSession()) {
         document.getElementById('approvals-list')?.replaceChildren(approvalsEl('p', { class: 'approvals-empty', text: 'Approvals are only available once you sign in with a full OpenVibe account.' }));
         approvalsState.review = '';
+        document.getElementById('grants-list')?.replaceChildren();
         return;
     }
+    loadStandingGrants();
     approvalsState.loading = true;
     const list = document.getElementById('approvals-list');
     if (list && !approvalsState.items.length) list.replaceChildren(approvalsEl('p', { class: 'approvals-empty', text: 'Loading…' }));
@@ -169,8 +177,172 @@ async function loadApprovals() {
     }
 }
 
+// ── Allowed without asking (plan 378): the standing grants, from both places that keep them ──
+// An agent's rules (an approval for a session, until a date or always: /api/v1/confirmations/rules) and the Connect
+// recipes that need not ask (/api/v1/connect/rules). Each row names the host and the operation it covers; Revoke takes it
+// back where it lives. A source that failed to load says so with Try again: a failure never reads as "nothing allowed".
+// The reads and the revoke carry the account that loaded the list, and a reply for an older load or another account
+// is dropped, so a switch meanwhile never shows or revokes the wrong account's grants.
+const standingGrantsState = { seq: 0 };
+
+function standingGrantWhen(iso) {
+    const d = new Date(iso);
+    return Number.isFinite(d.getTime()) ? d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+}
+
+function agentStandingGrant(r, token) {
+    const host = (r.host && r.host.name) || (r.host && r.host.type === 'service' ? r.host.id : 'an app');
+    const scope = r.rule === 'always' ? 'Always' : r.rule === 'session' ? `This session, until ${standingGrantWhen(r.until_at)}` : `Until ${standingGrantWhen(r.until_at)}`;
+    return { key: `agent:${r.id}`, title: (r.agent && r.agent.name) || 'Your agent', where: `on ${host}`, operation: r.capability, scope,
+        revoke: () => apiFetch(`/api/v1/confirmations/rules/${encodeURIComponent(r.id)}`, { method: 'DELETE', token }) };
+}
+
+function connectStandingGrant(r, token) {
+    return { key: `connect:${r.app}:${r.action}`, title: r.action_title || r.action, where: `in ${r.app_name || r.app}${r.host ? ` (${r.host})` : ''}`,
+        operation: r.action, scope: 'Always, for any of your app keys',
+        revoke: () => apiFetch('/api/v1/connect/rules', { method: 'PUT', body: JSON.stringify({ app: r.app, action: r.action, on: false }), token }) };
+}
+
+function standingGrantRow(g) {
+    const row = approvalsEl('div', { class: 'approval grant', 'data-grant': g.key });
+    const btn = approvalsEl('button', { class: 'btn', type: 'button', 'aria-label': `Revoke: ${g.title} ${g.where}`, onclick: () => revokeStandingGrant(g, row, btn) }, 'Revoke');
+    row.append(approvalsEl('p', { class: 'approval-summary', text: approvalsVisible(g.title) }),
+        approvalsEl('div', { class: 'approval-meta' },
+            approvalsEl('span', { class: 'approval-host', text: approvalsVisible(g.where) }),
+            approvalsEl('span', { class: 'approval-sep', text: ' · ' }),
+            approvalsEl('code', { class: 'approval-cap', text: approvalsVisible(g.operation) }),
+            approvalsEl('span', { class: 'approval-sep', text: ' · ' }),
+            approvalsEl('span', { class: 'approval-left', text: g.scope })),
+        approvalsEl('div', { class: 'btn-row' }, btn));
+    return row;
+}
+
+async function loadStandingGrants() {
+    const list = document.getElementById('grants-list');
+    if (!list) return;
+    const seq = ++standingGrantsState.seq;
+    const token = typeof getAuthToken === 'function' ? getAuthToken() : undefined;
+    const current = () => seq === standingGrantsState.seq && (typeof getAuthToken !== 'function' || getAuthToken() === token);
+    const [agentR, connectR] = await Promise.allSettled([
+        apiFetch('/api/v1/confirmations/rules', { token }), apiFetch('/api/v1/connect/rules', { token })]);
+    if (!current()) return;
+    const rows = [];
+    const failed = [];
+    if (agentR.status === 'fulfilled' && Array.isArray(agentR.value && agentR.value.rules)) rows.push(...agentR.value.rules.map((r) => agentStandingGrant(r, token)));
+    else failed.push('your agents');
+    if (connectR.status === 'fulfilled' && Array.isArray(connectR.value && connectR.value.rules)) rows.push(...connectR.value.rules.map((r) => connectStandingGrant(r, token)));
+    else failed.push('your apps');
+    list.replaceChildren(...rows.map(standingGrantRow));
+    if (failed.length) {
+        list.append(approvalsEl('div', { class: 'approvals-empty', role: 'alert' },
+            approvalsEl('p', { text: `Could not load what ${failed.join(' and ')} may do without asking.` }),
+            approvalsEl('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => loadStandingGrants() })));
+    } else if (!rows.length) {
+        list.append(approvalsEl('p', { class: 'approvals-empty', text: 'Nothing runs without asking you. When you approve something for a session, until a date or always, it shows up here.' }));
+    }
+}
+
+async function revokeStandingGrant(g, row, btn) {
+    btn.disabled = true;
+    try {
+        await g.revoke();
+        row.remove();
+        toast('Revoked: it asks you again next time', 'success');
+        loadStandingGrants();
+    } catch (e) {
+        // 404: it was revoked elsewhere or lapsed meanwhile; reload so the list says what is true.
+        if (e.status === 404) { toast('That one was already gone', 'info'); loadStandingGrants(); return; }
+        btn.disabled = false;
+        toast(`Could not revoke: ${e.message}`, 'error');
+    }
+}
+
 // The tab shows how many wait even before it is opened (a quiet read; a failure leaves the badge off).
 async function refreshApprovalsBadge() {
     if (typeof isAnonSession === 'function' && isAnonSession()) return;
     try { const r = await apiFetch('/api/v1/confirmations?state=pending&limit=100'); setApprovalsBadge((r.confirmations || []).filter((c) => c.state === 'pending').length); } catch { /* signed out or offline: no badge */ }
+}
+
+/* App access requests (plan new 328): an owner or admin of a developer project decides which capabilities its apps get,
+   in the review queue (/admin/review). This card says how many wait and links there; it decides nothing itself. Shown
+   only to someone the server counts as such a reviewer (a 403 hides it). A failed read is never "none": a card already
+   shown says it could not check and offers Try again, and the badge keeps its last number.
+   The card is the header's account's (myPageAccount, set by loadUser), never whichever account is active when a read
+   leaves: it waits for the header (a cookie-only sign-in fills in the account list while the page starts), reads only
+   while that account is still the active one, and shows an answer only when the server says it is that account's.
+   With A's header on screen, another tab switching to B made the card read B's count and show it under A's name. */
+let appAccessSeq = 0;
+let appAccessShown = false;
+let appAccessWaiting = false;
+// The page's account, once the header has it.
+function appAccessOwner() {
+    return typeof myPageAccount !== 'undefined' && myPageAccount ? myPageAccount : null;
+}
+// Still the header's account? The same account with a renewed token (a sliding session's X-OV-Token) is; the server's
+// answer names the account it counted for, which settles it either way.
+function appAccessOwnerActive(owner) {
+    if (!owner || (typeof isAnonSession === 'function' && isAnonSession()) || !getAuthToken()) return false;
+    return String(localStorage.getItem('openvibe_active_account') ?? '') === String(owner.active ?? '');
+}
+// loadUser calls this once the header's account is known: a read asked for before then happens now.
+function appAccessPageReady() {
+    if (!appAccessWaiting) return;
+    appAccessWaiting = false;
+    refreshAppAccess();
+}
+// Another account is active now: nothing more is read or shown for it here, and the header's number leaves the tab.
+function appAccessSwitched(card) {
+    setApprovalsBadge(0, 'grants');
+    if (!appAccessShown) { card.hidden = true; return; }
+    const text = document.getElementById('app-access-text');
+    const retry = document.getElementById('app-access-retry');
+    const open = document.getElementById('app-access-open');
+    if (text) text.textContent = 'You switched accounts in another tab. Reload this page to see this account\u2019s app access requests.';
+    if (retry) retry.hidden = true;
+    if (open) open.hidden = true;
+}
+async function refreshAppAccess() {
+    const card = document.getElementById('app-access-card');
+    if (!card) return;
+    if (typeof isAnonSession === 'function' && isAnonSession()) { card.hidden = true; setApprovalsBadge(0, 'grants'); return; }
+    const owner = appAccessOwner();
+    if (!owner) { appAccessWaiting = true; return; }
+    const seq = ++appAccessSeq;
+    if (!appAccessOwnerActive(owner)) return appAccessSwitched(card);
+    const token = getAuthToken();
+    let r = null;
+    let failed = false;
+    try { r = await apiFetch('/admin/review/count?only=grants', { token }); } catch (e) { if (e.status !== 401 && e.status !== 403) failed = true; }
+    // A later read went out meanwhile: this answer is older than the card.
+    if (seq !== appAccessSeq) return;
+    // Another account became active, or the server counted for someone other than the header's account.
+    if (!appAccessOwnerActive(owner) || (r && String(r.account_id) !== String(owner.userId))) return appAccessSwitched(card);
+    const text = document.getElementById('app-access-text');
+    const retry = document.getElementById('app-access-retry');
+    const open = document.getElementById('app-access-open');
+    if (retry && !retry.dataset.wired) { retry.dataset.wired = '1'; retry.addEventListener('click', () => refreshAppAccess()); }
+    if (failed) {
+        // Nothing known yet: no card. A card shown says it could not check.
+        if (!appAccessShown) { card.hidden = true; setApprovalsBadge(0, 'grants'); return; }
+        if (text) text.textContent = 'App access requests could not be checked just now.';
+        if (retry) retry.hidden = false;
+        return;
+    }
+    const n = r && r.counts ? Number(r.counts.grants) : NaN;
+    if (!Number.isInteger(n) || n < 0) { card.hidden = true; appAccessShown = false; setApprovalsBadge(0, 'grants'); return; }
+    const days = Number(r.oldest_days);
+    if (text) text.textContent = n
+        ? `${n} app access request${n === 1 ? ' waits' : 's wait'} for your decision in your projects.${Number.isInteger(days) && days > 0 ? ` The oldest has waited ${days} day${days === 1 ? '' : 's'}.` : ''}`
+        : 'No app in your projects waits for access.';
+    if (open) {
+        open.textContent = n ? 'Review the requests' : 'Open the review queue';
+        // The queue is Network's page, signed in with Network's own session, which may be another account than this
+        // page's (openvibe.my keeps its own): the link names the account, and the queue shows nothing for another one.
+        open.setAttribute('href', `/admin/review?${new URLSearchParams({ account: String(owner.userId) })}#rq-grants`);
+        open.hidden = false;
+    }
+    if (retry) retry.hidden = true;
+    card.hidden = false;
+    appAccessShown = true;
+    setApprovalsBadge(n, 'grants');
 }

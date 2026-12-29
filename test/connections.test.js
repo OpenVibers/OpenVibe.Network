@@ -510,6 +510,32 @@ const { getDb } = require('../server/db/database');
         const inactive = await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': DAVE } });
         assert.strictEqual(inactive.status, 403);
         assert.strictEqual(inactive.body.code, 'connections.subject_inactive', 'a deleted account cannot be read even with a grant row');
+
+        // A banned account is refused its own session, so a site holding its grant cannot keep acting for it either.
+        const FRAN = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPF';
+        await db.prepare("INSERT INTO users (id, username, display_name, password_hash, subject_id, role) VALUES (36, 'connfran', 'Fran', 'x', ?, 'user')").run(FRAN);
+        await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'twitch', 'connections.use')").run(FRAN);
+        const franHeaders = { authorization: `Bearer ${live}`, 'x-ov-subject': FRAN };
+        const franConn = await reviewCall('POST', '/api/v1/connections', { headers: franHeaders, body: { platform: 'twitch', account_id: 'fran-tw', secret: 'fran-secret' } });
+        assert.strictEqual(franConn.status, 201, franConn.text);
+        const franId = franConn.body.connection.id;
+        await db.prepare("UPDATE users SET is_banned = 1, ban_reason = 'test' WHERE subject_id = ?").run(FRAN);
+        for (const [method, path, body] of [
+            ['GET', '/api/v1/connections', undefined],
+            ['GET', '/api/v1/connections?platform=twitch', undefined],
+            ['POST', '/api/v1/connections', { platform: 'twitch', account_id: 'fran-tw-2', secret: 'another' }],
+            ['PATCH', `/api/v1/connections/${franId}?platform=twitch`, { label: 'Banned edit' }],
+            ['DELETE', `/api/v1/connections/${franId}?platform=twitch`, undefined],
+        ]) {
+            const r = await reviewCall(method, path, { headers: franHeaders, body });
+            assert.deepStrictEqual([r.status, r.body && r.body.code], [403, 'connections.subject_inactive'], `a site cannot ${method} ${path} for a banned account`);
+        }
+        const franRow = await db.prepare('SELECT label FROM connections WHERE id = ?').get(franId);
+        assert.ok(franRow && franRow.label == null, 'a banned account\'s connection is left unchanged');
+        await db.prepare('UPDATE users SET is_banned = 0, ban_reason = NULL WHERE subject_id = ?').run(FRAN);
+        const unbanned = await reviewCall('GET', '/api/v1/connections', { headers: franHeaders });
+        assert.strictEqual(unbanned.status, 200, unbanned.text);
+        assert.deepStrictEqual(unbanned.body.connections.map((c) => c.id), [franId], 'lifting the ban gives the granted site the same connection back');
     } finally {
         server.close();
         reviewServer.close();

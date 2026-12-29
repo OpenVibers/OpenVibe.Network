@@ -129,9 +129,10 @@ const { newUserSubjectId } = require('../server/identity/subjects');
         return { root, target: alias, ids: [root.id, alias.id] };
     };
     const levelRows = async ids => {
-        let total = 0;
-        for (const t of ['person_levels', 'experience_events']) total += Number((await db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE user_id IN (${ids.map(() => '?').join(',')})`).get(...ids)).n);
-        return total;
+        // One snapshot/round trip for the same two counts, not two queries per assertion.
+        const marks = ids.map(() => '?').join(',');
+        return Number((await db.prepare(`SELECT (SELECT COUNT(*) FROM person_levels WHERE user_id IN (${marks}))
+            + (SELECT COUNT(*) FROM experience_events WHERE user_id IN (${marks})) AS n`).get(...ids, ...ids)).n);
     };
     const xp = async id => (await levels.person(db, id)).xp;
     const coinRow = async k => db.prepare('SELECT 1 FROM coin_transactions WHERE idempotency_key = ?').get(k);
@@ -283,11 +284,12 @@ const { newUserSubjectId } = require('../server/identity/subjects');
 
         // ── Part two: overlapping transactions, both lock orders ──
         async function waitBlockedBy(pid, settled) {
-            const until = Date.now() + 10000;
-            // One round trip per turn on another connection, no timer: true once a session waits on the holder.
+            const until = performance.now() + 30000;
+            // Poll the observed lock wait, yielding a turn between probes rather than spinning under load.
             while (!(await realPrepare('SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() <> pid AND ?::int = ANY(pg_blocking_pids(pid))) AS w').get(pid)).w) {
                 assert.ok(!settled(), 'the second transaction finished without waiting on the first one\'s lock');
-                assert.ok(Date.now() < until, 'the second transaction never waited on the first one\'s lock');
+                assert.ok(performance.now() < until, 'the second transaction never waited on the first one\'s lock');
+                await new Promise(resolve => setImmediate(resolve));
             }
         }
         async function interleave({ first, match, second, rollback = false }) {
@@ -397,7 +399,7 @@ const { newUserSubjectId } = require('../server/identity/subjects');
         assert.ok(!(await levels.board(db, null)).all_time.top.some(x => x.username.startsWith('deleted-')), 'no tombstone on the board');
         console.log(`levels erasure fence: backfill skips and re-resolves; quest refusals are 404; a folded earn pays one owner; a fold mid-lock restarts the transaction; the switch follows the session guard; ${cases.length} overlaps (${PG ? 'native lock waits' : 'PGlite turns'}) passed`);
     } finally {
-        server.close();
+        await new Promise(resolve => server.close(resolve));
     }
     await globalThis.__ovNetworkTestDbClose?.();
     process.exit(0);

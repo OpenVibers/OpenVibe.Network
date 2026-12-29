@@ -18,7 +18,7 @@ const DEFAULT_VOICE = 'gc_wave_queen';
 const MAX_TEXT = 1000;
 const PER_MINUTE = 120;
 
-function createSpeech({ privateKey, issuer, aiUrl, fetchImpl = globalThis.fetch, now = Date.now, log = console } = {}) {
+function createSpeech({ privateKey, issuer, aiUrl, fetchImpl = globalThis.fetch, now = Date.now, log = console, db = null } = {}) {
     let cached = null;
     function token() {
         const t = Math.floor(now() / 1000);
@@ -60,6 +60,7 @@ function createSpeech({ privateKey, issuer, aiUrl, fetchImpl = globalThis.fetch,
         }
         if (!r.ok) {
             const j = await r.json().catch(() => null);
+            if (j?.error?.code === 'ai.allowance_spent') return { status: 402, code: 'ai.allowance_spent', error: 'Using this device’s voice until your free AI starts again.' };
             const said = j && j.error && j.error.message ? String(j.error.message).slice(0, 300) : null;
             // The allowance and the Balance are the person's own story: said in words; anything else is the voice's fault.
             if (r.status === 402 || r.status === 429) return { status: r.status, error: said || (r.status === 402 ? 'Your free AI is used up: OpenVibe voices need your Balance' : 'Too many requests to read aloud') };
@@ -71,7 +72,26 @@ function createSpeech({ privateKey, issuer, aiUrl, fetchImpl = globalThis.fetch,
         if (!audio.length) return { status: 502, error: 'The voice gave no sound' };
         return { audio, type: /^audio\/[a-z0-9.+-]+$/i.test(String(r.headers.get('content-type') || '')) ? r.headers.get('content-type') : 'audio/mpeg' };
     }
-    return { speak };
+    const pending = new Map();
+    const paused = new Map();
+    return { speak(input) {
+        const subject = input.subject;
+        const work = (pending.get(subject) || Promise.resolve()).catch(() => {}).then(async () => {
+            const until = db ? Number((await db.prepare('SELECT retry_at FROM speech_allowance_pauses WHERE subject = ?').get(subject))?.retry_at) : paused.get(subject);
+            if (until > now()) return { status: 402, code: 'ai.allowance_spent', error: 'Using this device’s voice until your free AI starts again.', retry_at: new Date(until).toISOString() };
+            const out = await speak(input);
+            if (out.code === 'ai.allowance_spent') {
+                const reset = Math.floor(now() / 86400000) * 86400000 + 86400000;
+                if (db) await db.prepare('INSERT INTO speech_allowance_pauses (subject, retry_at) VALUES (?, ?) ON CONFLICT (subject) DO UPDATE SET retry_at = excluded.retry_at').run(subject, reset);
+                else paused.set(subject, reset);
+                out.retry_at = new Date(reset).toISOString();
+            }
+            return out;
+        });
+        pending.set(subject, work);
+        work.finally(() => { if (pending.get(subject) === work) pending.delete(subject); }).catch(() => {});
+        return work;
+    } };
 }
 
 module.exports = { createSpeech, DEFAULT_VOICE, MAX_TEXT };

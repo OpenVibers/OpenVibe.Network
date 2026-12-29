@@ -1,6 +1,7 @@
 'use strict';
 // Session-token confusion and revocation:
 //  - a FedCM assertion (typ fedcm, minted for one RP origin) is not a Network session anywhere
+//  - nor is a token Network signs for another audience alone (an app's id_token, history's AI token, a viewer token)
 //  - a token revoked by a password change (token_valid_after) cannot start an OAuth sign-in
 //  - refresh tokens issued before a password change stop working
 //   node test/security-session.test.js
@@ -61,6 +62,49 @@ const sign = (sub, opts = {}) => jwt.sign({ sub, id: sub, username: 'u' }, keys.
     assert.strictEqual(r.status, 401, 'a FedCM assertion cannot sign in to another client through /oauth/confirm');
     r = await post('/api/auth/refresh', {}, { authorization: `Bearer ${assertion}` });
     assert.strictEqual(r.status, 401, 'a FedCM assertion cannot be refreshed into a full session');
+    // ── Tokens Network signs for someone else are not sessions ───────
+    // The same key signs a person's tokens for other audiences only, with their sub and no typ: an app's OIDC id_token
+    // (aud = the client), history's minute-long openvibe.ai token, a shared item's viewer token for its service. None
+    // is a Network session: not on the guard, not renewed after its exp, not refreshed or turned into a sign-in.
+    const { idToken } = require('../server/auth/oidc');
+    const { aiPersonToken } = require('../server/history/routes');
+    const { mintViewerToken } = require('../server/sharing/item');
+    const { signToken } = require('../server/auth/routes');
+    assert.ok(!(await verifySession(signToken(user7, keys.privateKey, config), ctx)).error, 'the session Network signs names Network: still a session');
+    const nowS = Math.floor(Date.now() / 1000);
+    const foreign = {
+        'an app\'s id_token': idToken({ user: user7, clientId: 'live', nonce: 'n', privateKey: keys.privateKey, issuer: ISSUER }),
+        'history\'s AI token': aiPersonToken({ privateKey: keys.privateKey, issuer: ISSUER, user: user7, subjectId: 'usr_01JTEST0000000000000000000', nowMs: Date.now() }),
+        'history\'s AI token past its minute': aiPersonToken({ privateKey: keys.privateKey, issuer: ISSUER, user: user7, subjectId: 'usr_01JTEST0000000000000000000', nowMs: Date.now() - 3600_000 }),
+        'a shared item\'s viewer token': mintViewerToken({ privateKey: keys.privateKey, issuer: ISSUER }, user7, 'openvibe.media'),
+        'a token for one other audience': jwt.sign({ sub: 7, id: 7, username: 'viewer', iat: nowS - 7200, exp: nowS - 3600 }, keys.privateKey, { algorithm: 'RS256', issuer: ISSUER, audience: 'openvibe.ai' }),
+    };
+    for (const [label, token] of Object.entries(foreign)) {
+        assert.ok(token, label);
+        const v = await verifySession(token, ctx);
+        assert.ok(v.error && !v.renew, `${label} is not a Network session (${JSON.stringify(v.error || v.user && v.user.id)})`);
+        r = await post('/api/auth/refresh', {}, { authorization: `Bearer ${token}` });
+        assert.strictEqual(r.status, 401, `${label} cannot be refreshed into a full session (${JSON.stringify(r.body)})`);
+        assert.ok(!r.body.token, `${label}: no session token comes back`);
+        r = await post('/oauth/confirm', { token, client_id: 'live', redirect_uri: REDIRECT });
+        assert.strictEqual(r.status, 401, `${label} cannot start a sign-in to another client`);
+    }
+
+    // ── Whom a person follows is read only with their own session ────
+    // The profile card says whether the caller follows this person. An app holding the person's id_token (or any other
+    // token Network signs for another reader, or a typed one) is not that person here: the card says false for it.
+    await db.prepare('INSERT INTO follows (follower_id, followed_id) VALUES (7, 8)').run();
+    const card = (id, token) => fetch(`${base}/api/auth/users/${id}/card`, { headers: token ? { authorization: `Bearer ${token}` } : {} })
+        .then(async (x) => ({ status: x.status, body: await x.json().catch(() => ({})) }));
+    r = await card(8, signToken(user7, keys.privateKey, config));
+    assert.deepStrictEqual([r.status, r.body.user && r.body.user.is_following], [200, true], 'the follower\'s own session sees it follows');
+    r = await card(8);
+    assert.deepStrictEqual([r.status, r.body.user.is_following], [200, false], 'no token: not following');
+    for (const [label, token] of Object.entries({ ...foreign, 'a FedCM assertion': assertion })) {
+        r = await card(8, token);
+        assert.deepStrictEqual([r.status, r.body.user.is_following], [200, false], `${label} cannot read whom the person follows`);
+    }
+
     // POST /internal/verify-token (key-only, no caller left) was deleted when the shared key was retired (plan T2):
     // services verify tokens offline against the JWKS. The gate answers before routing, so the removed path
     // is indistinguishable from every other unauthenticated internal call: 401, no route behind it.
@@ -91,6 +135,9 @@ const sign = (sub, opts = {}) => jwt.sign({ sub, id: sub, username: 'u' }, keys.
     await db.prepare("UPDATE users SET token_valid_after = ov_now() WHERE id = 8").run();
     const stale = jwt.sign({ sub: 8, id: 8, username: 'changed', iat: Math.floor(Date.now() / 1000) - 600 }, keys.privateKey, { algorithm: 'RS256', issuer: ISSUER, expiresIn: '1h' });
     assert.ok((await verifySession(stale, ctx)).error, 'the session guard refuses the revoked token');
+    await db.prepare('INSERT INTO follows (follower_id, followed_id) VALUES (8, 7)').run();
+    assert.strictEqual((await card(7, stale)).body.user.is_following, false, 'nor can a revoked token read whom the person follows');
+    assert.strictEqual((await card(7, jwt.sign({ sub: 8, id: 8, username: 'changed', iat: Math.floor(Date.now() / 1000) + 5 }, keys.privateKey, { algorithm: 'RS256', issuer: ISSUER, expiresIn: '1h' }))).body.user.is_following, true, 'a session signed after the change can');
     r = await post('/oauth/confirm', { token: stale, client_id: 'live', redirect_uri: REDIRECT });
     assert.strictEqual(r.status, 401, 'a revoked token cannot start an OAuth sign-in');
     r = await post('/oauth/token', { grant_type: 'refresh_token', client_id: 'live', client_secret: 'live-secret', refresh_token: t.body.refresh_token });

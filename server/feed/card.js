@@ -10,7 +10,8 @@
  * module after store.listItems() applied the visibility and test-account rules.
  */
 
-const { schema } = require('openvibe-contracts');
+const { schema, validate } = require('openvibe-contracts');
+const achievementContract = require('./achievement-contract');
 // Until the separately released Contracts pin declares this optional field, keep the old closed wire shape.
 const groupTextField = schema('feed.item@1')?.properties?.group?.properties?.items?.items?.properties?.text;
 const groupTextLimit = groupTextField?.type === 'string' && Number.isSafeInteger(groupTextField.maxLength)
@@ -100,12 +101,15 @@ const DEAL_FACTS = new WeakMap();
 
 /** The price of an offer, as the group item states it: both halves, or nothing. */
 function dealFacts(row) {
-    const amount = Number(row.price_amount);
+    // A column left empty is unknown: Number(null) is 0, and a card must never say an unknown price or price before is 0.
+    const num = (v) => (v == null || v === '' ? NaN : Number(v));
+    const amount = num(row.price_amount);
     const currency = String(row.price_currency || '').trim().toUpperCase();
     const price = Number.isFinite(amount) && amount >= 0 && /^[A-Z]{3}$/.test(currency) ? { amount, currency } : null;
-    const was = Number(row.was_price);
+    // The price before is in the price's currency; without a price it compares with nothing.
+    const was = price ? num(row.was_price) : NaN;
     const store = clean(row.store_name, 60) || null;
-    if (!price && !Number.isFinite(was) && !store) return null;
+    if (!price && !store) return null;
     return { price, was: Number.isFinite(was) && was >= 0 ? was : null, store };
 }
 
@@ -179,16 +183,27 @@ function cardOf(row, actor = null) {
             : null,
         counts: safe,
     };
+    // Only once the pinned Contracts define the achievements field and feed.achievement@1 (achievement-contract.js).
+    if (!achievementContract.cardsKnown) { /* the old wire shape */ } else if (Array.isArray(row.achievements) && row.achievements.length) card.achievements = row.achievements;
+    else if ((row.source_service === 'games' && /^(level|achievement)$/.test(row.source_type)) || row.source_service === 'inventory') {
+        const achievement = { id: clean(row.source_id, 120), kind: row.source_service === 'inventory' ? 'item' : row.source_type === 'level' ? 'level' : 'badge',
+            title: clean(card.title, 200), url: card.url, image: card.media && /^https:/.test(card.media.thumb) ? card.media.thumb : null,
+            rewards: row.text && row.text !== row.title ? [clean(row.text, 160)] : [] };
+        if (validate('feed.achievement@1', achievement).valid) card.achievements = [achievement];
+    }
     // The words as words: Markdown out, relative addresses on the source's own site, and no text that only repeats
     // the title (a shared post's body is "[its title](its link)"). A shared post's picture becomes the card's picture.
     // A Tips goal's description is plain words, never a markdown picture: keep it as text and never let a URL in it
     // become the card's image (distinct goals also share the creator's /goals link, so oneCardPerPage keeps them apart).
     const goalCard = /^f:[^:]+:goal:/.test(String(card.id || ''));
-    const plain = plainText(row.text, card.site, { images: !goalCard });
+    // Rent listings are plain descriptions/city/region; a markdown string left in their text can never become
+    // an implicit thumbnail (only an explicitly supplied picture_url/media is shown).
+    const noImplicitMedia = goalCard || row.source_service === 'rent' || card.site === 'rent' || /^f:rent:/.test(String(card.id || ''));
+    const plain = plainText(row.text, card.site, { images: !noImplicitMedia });
     card.text = clean(plain.text, 280);
     if (card.text && card.text.toLowerCase() === card.title.toLowerCase()) card.text = '';
     if (!/^https?:/.test(card.url) && card.url) card.url = absolute(card.url, card.site) || card.url;
-    if (!card.media && plain.image && !goalCard) card.media = { thumb: plain.image, ratio: Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9 };
+    if (!card.media && plain.image && !noImplicitMedia) card.media = { thumb: plain.image, ratio: Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9 };
     // A Community paste's picture is served by Community (Media keeps it private to the paste): the small copy, never
     // Media's original address, which answers 404 to everyone else (the menu's broken picture, 11-12).
     if (row.source_service === 'community' && row.source_type === 'paste' && card.media && /^https:\/\/openvibe\.media\/o\//.test(card.media.thumb)) {
@@ -274,6 +289,7 @@ function titleKey(card) {
 function foldCards(cards, now = Date.now()) {
     const groups = [];
     for (const card of cards) {
+        if (card.achievements) { groups.push({ card, cards: [card] }); continue; }
         if (card.kind === 'work') {
             const hour = String(card.at || '').slice(0, 13);
             const prior = groups.find((g) => g.workHour === hour);
@@ -620,16 +636,6 @@ function searchMatches(card, query, { now = Date.now(), terms = true } = {}) {
         .some((v) => String(v || '').toLowerCase().includes(words));
 }
 
-/** The "Try" words under the search box. */
-function searchExamples(cards) {
-    const examples = [];
-    const add = (text, reason) => { if (text && !examples.some((x) => x.text === text)) examples.push({ text, reason }); };
-    for (const c of cards) if (c.actor && c.actor.name) add(c.actor.name, 'person');
-    for (const kind of new Set(cards.map((c) => c.kind))) add(`new ${kind === 'pic' ? 'photos' : `${kind}s`}`, 'kind');
-    if (cards.some((c) => String(c.at || '').slice(0, 10) === new Date().toISOString().slice(0, 10))) add('from today', 'date');
-    return examples.slice(0, 8);
-}
-
 /** A feed card as the menu's older wall item (GET /api/v1/pulse shape): the same ids, another drawing. */
 function wallItem(card) {
     return {
@@ -646,4 +652,4 @@ function wallItem(card) {
     };
 }
 
-module.exports = { bulkId, couponsRun, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };
+module.exports = { bulkId, couponsRun, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, wallItem, titleKey, clean, https };

@@ -72,6 +72,7 @@ const store = require('./store');
 const agents = require('./agents');
 const confirmations = require('./confirmations');
 const policy = require('./policy');
+const CONTRACTS_VERSION = require('openvibe-contracts/package.json').version;
 const tokens = require('./tokens');
 const usage = require('./usage');
 const secrets = require('./secrets');
@@ -128,6 +129,8 @@ function router() {
 
     r.get('/catalog', (req, res) => res.json({
         capabilities: policy.grantableCatalog(),
+        // Eligibility and the sensitive marks come from this installed openvibe-contracts release, never from an id.
+        contracts_version: CONTRACTS_VERSION,
         sandbox_allowance: policy.settings(req.app.locals.config).sandboxAllowance,
         rule: 'only active capabilities with visibility public (or partner, by staff allowance) are grantable to apps; sandbox apps may hold sandbox_allowance without staff, production apps only the staff-set project allowance',
     }));
@@ -159,7 +162,7 @@ function router() {
     r.post('/:project/apps/:app/credentials/rotate', handle(async (db, a, req, o) => await store.rotateCredential(db, a, req.params.project, req.params.app, req.body || {}, o), 201));
     r.post('/:project/apps/:app/credentials/:credential/revoke', handle(async (db, a, req, o) => await store.revokeCredential(db, a, req.params.project, req.params.app, req.params.credential, o)));
 
-    r.get('/:project/apps/:app/grants', handle(async (db, a, req) => ({ grants: await store.listGrants(db, a, req.params.project, req.params.app) })));
+    r.get('/:project/apps/:app/grants', handle(async (db, a, req, o) => ({ grants: await store.listGrants(db, a, req.params.project, req.params.app, o) })));
     r.post('/:project/apps/:app/grants', handle(async (db, a, req, o) => await store.requestGrant(db, a, req.params.project, req.params.app, req.body || {}, o), 201));
     r.post('/:project/apps/:app/grants/:capability/approve', handle(async (db, a, req, o) => await store.decideGrant(db, a, req.params.project, req.params.app, req.params.capability, 'approved', o)));
     r.post('/:project/apps/:app/grants/:capability/deny', handle(async (db, a, req, o) => await store.decideGrant(db, a, req.params.project, req.params.app, req.params.capability, 'denied', o)));

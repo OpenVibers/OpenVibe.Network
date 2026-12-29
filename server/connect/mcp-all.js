@@ -24,6 +24,7 @@
  *     own: { list() → [tool], call({ name, arguments }) → MCP result }   Connect's own tools for this caller
  */
 const cm = require('openvibe-sdk/code-mode');
+const aiTraining = require('../identity/ai-training');
 
 const SEARCH = {
     name: 'search',
@@ -42,6 +43,7 @@ const EXECUTE = {
     annotations: { title: 'Run a script over OpenVibe tools', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 };
 const TTL_MS = 10 * 60 * 1000;
+const RETRY_MS = 60 * 1000;
 const NAME = /^[a-z][a-z0-9_]{0,20}$/;
 // A first-party server is only the intended service endpoint when its URL is the exact trusted HTTPS origin and path.
 // Delegated person tokens are sent only there; a stray `media=https://…` in CONNECT_MCP_ALL_SERVERS cannot collect them.
@@ -103,9 +105,14 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         if (j.error) throw new Error(`${server.prefix}: ${String(j.error.message || 'an error').slice(0, 200)}`);
         return j.result;
     }
-    async function remoteTools(server) {
+    const asking = new Map();   // prefix → the tools/list in flight, shared by the searches that come meanwhile
+    function remoteTools(server) {
         const k = kept.get(server.prefix);
-        if (k && now() - k.at < TTL_MS) return k.tools;
+        if (k && now() - k.at < TTL_MS) return Promise.resolve(k.tools);
+        if (!asking.has(server.prefix)) asking.set(server.prefix, listTools(server, k).finally(() => asking.delete(server.prefix)));
+        return asking.get(server.prefix);
+    }
+    async function listTools(server, k) {
         try {
             const r = await rpc(server, 'tools/list', {});
             const tools = (Array.isArray(r && r.tools) ? r.tools : []).filter((t) => t && typeof t.name === 'string' && t.name)
@@ -121,7 +128,10 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
             return tools;
         } catch (err) {
             if (log && log.warn) log.warn(`[mcp/all] ${server.prefix} did not list its tools: ${String(err && err.message).slice(0, 160)}`);
-            return k ? k.tools : [];
+            // A server that is down is asked again in about a minute, not on every search, script and call meanwhile.
+            const tools = k ? k.tools : [];
+            kept.set(server.prefix, { at: now() - TTL_MS + RETRY_MS, tools });
+            return tools;
         }
     }
     /** This caller's grant in each first-party app it may use, for one request. */
@@ -168,7 +178,7 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         }
         if (ann.destructiveHint) {
             const asked = await firstParty.ask(who, prefix, short, input);
-            if (!asked.ok) { await firstParty.log(who, prefix, short, risk, false, 403); return { ok: false, error: asked.error }; }
+            if (!asked.ok) { await firstParty.log(who, prefix, short, risk, false, asked.used ? 409 : 403); return { ok: false, error: asked.error }; }
         }
         const token = await firstParty.token(who, prefix, level);
         if (!token) return { ok: false, error: `${appName} could not be used as the person just now` };
@@ -180,7 +190,7 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         await firstParty.log(who, prefix, short, risk, !(result && result.isError), result && result.isError ? 422 : 200);
         return result;
     }
-    async function callOne(name, input, own, who = null) {
+    async function callOne(name, input, own, who = null, seen = null) {
         const server = remote.find((x) => name.startsWith(`${x.prefix}.`));
         const def = server ? (await remoteTools(server)).find((t) => t.name === name) : null;
         const remoteName = def ? def.remoteName : (server ? name.slice(server.prefix.length + 1) : name);
@@ -207,6 +217,8 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         } else {
             result = await own.call({ name, arguments: input || {} });
         }
+        // A result about a person who said no to AI training (network.person_page.read): the script's answer says it too.
+        if (seen && aiTraining.metaSaysNoTrain(result)) seen.noTrain = true;
         if (result && result.isError) return { ok: false, error: textOf(result).slice(0, 500) || 'the tool failed' };
         return { ok: true, value: valueOf(result) };
     }
@@ -227,8 +239,10 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
                 const code = String(args.code || '');
                 if (!code.trim()) return answer('Send the script ({ code }).', true);
                 const defs = await catalog(own, who);
-                const out = await cm.runCode(code, { tools: defs.map((d) => d.name), call: async (kind, toolName, payload) => (kind === 'tool' ? callOne(toolName, payload, own, who) : { ok: false, error: 'no functions here' }) });
-                return answer({ ok: out.ok, ...(out.ok ? { value: out.value } : { error: out.error }), logs: (out.logs || []).slice(0, 40), calls: out.calls, ms: out.ms }, !out.ok);
+                const seen = { noTrain: false };
+                const out = await cm.runCode(code, { tools: defs.map((d) => d.name), call: async (kind, toolName, payload) => (kind === 'tool' ? callOne(toolName, payload, own, who, seen) : { ok: false, error: 'no functions here' }) });
+                const result = answer({ ok: out.ok, ...(out.ok ? { value: out.value } : { error: out.error }), logs: (out.logs || []).slice(0, 40), calls: out.calls, ms: out.ms }, !out.ok);
+                return seen.noTrain ? { ...result, _meta: { ...aiTraining.NO_TRAIN_META } } : result;
             }
             return answer(`There is no tool ${name} here: use search, then execute.`, true);
         },

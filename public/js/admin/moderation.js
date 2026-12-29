@@ -255,7 +255,7 @@ async function loadModerators() {
                 <thead><tr><th>Username</th><th>Display Name</th><th>Last Seen</th><th>Actions</th></tr></thead>
                 <tbody>${mods.map(m => `
                     <tr>
-                        <td><strong data-ov-user="${esc(m.username)}">${esc(m.username)}</strong></td>
+                        <td><strong data-ov-handle data-ov-user="${esc(m.username)}">${esc(m.username)}</strong></td>
                         <td data-ov-user="${esc(m.username)}">${esc(m.display_name || m.username)}</td>
                         <td>${m.last_seen ? timeAgo(m.last_seen) : 'Never'}</td>
                         <td>
@@ -357,10 +357,15 @@ const CHECKLIST_STATUS = {
     unknown: 'Not checked.',
 };
 
+// Each open of the Checklist tab asks again; only the newest ask may draw, so an older reply that lands late never
+// replaces a newer one (or its error) on the screen.
+let _checklistAsk = 0;
 async function loadOperatorChecklist() {
     const c = document.getElementById('checklist-content');
+    const ask = ++_checklistAsk;
     let areas = [];
-    try { areas = (await api('/api/admin/operator-checklist')).areas || []; } catch (err) { c.textContent = 'Could not load: ' + err.message; return; }
+    try { areas = (await api('/api/admin/operator-checklist')).areas || []; } catch (err) { if (ask === _checklistAsk) c.textContent = 'Could not load: ' + err.message; return; }
+    if (ask !== _checklistAsk) return;
     c.replaceChildren();
     const colour = { up: 'var(--success, #3ee6b0)', degraded: 'var(--warning, #f5a524)', down: 'var(--danger, #ef4444)', 'not-running': 'var(--text-muted, #888)', unknown: 'var(--text-muted, #888)' };
     for (const a of areas) {
@@ -393,10 +398,61 @@ async function loadOperatorChecklist() {
     }
 }
 
-async function loadThemeReview() {
+// Brand profiles, read back (plan new 373): every field as the public sees it now, never a change.
+const BRAND_STATE = { complete: 'Complete', partial: 'Not complete', missing: 'Not found', ok: 'OK' };
+let _brandAsk = 0;   // only the newest ask draws, like the checklist above
+async function loadBrandProfiles() {
+    const c = document.getElementById('brand-profiles-content');
+    if (!c) return;
+    const ask = ++_brandAsk;
+    let out;
+    try { out = await api('/api/admin/brand-profiles'); } catch (err) { if (ask === _brandAsk) c.textContent = 'Could not load: ' + err.message; return; }
+    if (ask !== _brandAsk) return;
+    c.replaceChildren();
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    if (!out.enabled) { c.appendChild(el('p', 'muted', 'No brand accounts are listed. The host setting NETWORK_BRAND_PROFILES lists them (handle=name).')); return; }
+    for (const p of out.profiles || []) {
+        const card = el('div', 'brand-card is-' + p.state);
+        const head = el('div', 'brand-head');
+        const link = el('a', null, '@' + p.handle); link.href = p.profile_url; link.target = '_blank'; link.rel = 'noopener';
+        head.append(link, el('span', 'brand-state', BRAND_STATE[p.state] || p.state), el('span', 'muted', 'Should show ' + p.expected_name));
+        card.appendChild(head);
+        if (p.say) card.appendChild(el('p', 'brand-say', p.say));
+        for (const f of p.fields || []) {
+            const row = el('div', 'brand-row is-' + f.state);
+            row.append(el('strong', null, f.field), el('span', 'brand-state', f.state === 'ok' ? 'OK' : f.state === 'partial' ? 'Not complete' : 'Missing'), el('span', 'brand-say', f.say));
+            if (f.field === 'picture' && Array.isArray(f.shown)) {
+                const pics = el('div', 'brand-pics');
+                // Drawn at each size the place draws it (display), from the address that place asks for (request_px):
+                // the resolution asked for is not the size anyone sees.
+                for (const s of f.shown) {
+                    for (const d of s.display || []) {
+                        const img = document.createElement('img'); img.src = s.url; img.width = d.px; img.height = d.px; img.alt = s.slot + ', shown at ' + d.px + ' px';
+                        const fig = el('figure');
+                        fig.append(img, el('figcaption', 'muted', s.slot + ' · shown at ' + d.px + ' px, ' + d.on + ' · asks for ' + s.request_px + ' px'));
+                        pics.appendChild(fig);
+                    }
+                }
+                row.appendChild(pics);
+                // The file's own size beside the approved mark's, so a stretched or small picture is plain to see.
+                if (f.approved) row.appendChild(el('span', 'brand-shown', (f.stored ? 'Stored ' + f.stored.width + ' × ' + f.stored.height + ' px' : 'Stored size unknown')
+                    + ' · approved mark ' + f.approved.width + ' × ' + f.approved.height + ' px'));
+            } else if (typeof f.shown === 'string' || Array.isArray(f.shown)) row.appendChild(el('span', 'brand-shown', [].concat(f.shown).join(' · ')));
+            card.appendChild(row);
+        }
+        c.appendChild(card);
+    }
+    c.appendChild(el('p', 'muted', 'Read ' + new Date(out.checked_at).toLocaleString() + '.'));
+}
+
+// One page of pending themes (the API pages them, oldest first); `after` is the last id of the page before.
+async function loadThemeReview(after) {
     const c = document.getElementById('themes-review-content');
-    let list = [];
-    try { list = (await api('/api/admin/themes?status=pending')).themes || []; } catch (err) { c.textContent = 'Could not load: ' + err.message; return; }
+    let list = [], total = 0, next = null;
+    try {
+        const got = await api('/api/admin/themes?status=pending' + (after ? '&after=' + encodeURIComponent(after) : ''));
+        list = got.themes || []; total = Number(got.total) || list.length; next = got.next || null;
+    } catch (err) { c.textContent = 'Could not load: ' + err.message; return; }
     c.replaceChildren();
     if (!list.length) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'No themes are waiting for review. Return after a theme author submits one.'; c.appendChild(p); return; }
     for (const t of list) {
@@ -420,6 +476,13 @@ async function loadThemeReview() {
         const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center'; row.append(note, ok, no);
         const help = document.createElement('p'); help.className = 'admin-help'; help.textContent = 'Explain a rejection so the author can fix and resubmit the theme; for example, text is unreadable. Approval publishes the theme; there is no undo control in this queue.'; card.append(head, swatches, help, row);
         c.appendChild(card);
+    }
+    if (next || after) {
+        const pages = document.createElement('p'); pages.className = 'muted';
+        pages.textContent = `This page shows ${list.length} of the ${total} waiting. `;
+        if (after) { const first = document.createElement('button'); first.className = 'btn'; first.innerHTML = '<i class="fa-solid fa-chevron-left"></i> Back to the oldest'; first.onclick = () => loadThemeReview(); pages.appendChild(first); }
+        if (next) { const more = document.createElement('button'); more.className = 'btn'; more.innerHTML = '<i class="fa-solid fa-chevron-right"></i> Next page'; more.onclick = () => loadThemeReview(next); pages.appendChild(more); }
+        c.appendChild(pages);
     }
 }
 
@@ -692,10 +755,26 @@ async function loadAudit() {
 // Flagged speech (Live GET /api/mod/transcript-flags through the /api/admin/streamer-mod proxy)
 // A transcribed window whose words read as one of OpenVibe.AI's hard-floor lines: the recording and the moment, never
 // the words. Staff open it there, act with the usual tools, and mark it cleared (nothing wrong) or handled.
+// Each row has a reason (Live plan new 174): 'speech' (a flagged window, at its second) or 'summary' (the model refused
+// to summarise the recording: Live holds that overview back from public pages, no second). A row without one is speech.
+// When Live's queue cannot be reached (down, or a Live without the route), the tab says so: never an empty queue.
 // ═══════════════════════════════════════════════════════════════
 const FLAG_LINES = { minors: 'Minor, sexual', non_consensual: 'Non-consensual', mass_harm: 'Mass harm' };
 const FLAG_FILTERS = [['open', 'Open'], ['handled', 'Handled'], ['cleared', 'Nothing wrong'], ['all', 'All']];
 let flaggedSpeechStatus = 'open';
+// Only the newest load writes the tab: a slower answer for another filter (or a failure behind a retry) is dropped.
+let flaggedSpeechSeq = 0;
+
+/**
+ * The proxy could not reach Live (502/503/504), Live has no queue route (404), no JSON came back at all, or what came
+ * back holds no queue (no flags list: never read as an empty one).
+ */
+function flagQueueUnavailable(e) {
+    if (!e) return false;
+    if (e.flagQueueMissing) return true;
+    if ([404, 502, 503, 504].includes(Number(e.status))) return true;
+    return !e.status && (e.name === 'TypeError' || e.name === 'SyntaxError');
+}
 
 function flagMoment(sec) {
     const s = Math.max(0, Number(sec) || 0);
@@ -708,10 +787,13 @@ async function loadFlaggedSpeech(status) {
     const c = document.getElementById('flagged-speech-content');
     const bar = document.getElementById('flagged-speech-filter');
     if (!c) return;
+    const seq = ++flaggedSpeechSeq;
     c.innerHTML = '<div class="loading">Loading...</div>';
     try {
         const data = await api(`/api/admin/streamer-mod/transcript-flags?status=${encodeURIComponent(flaggedSpeechStatus)}&limit=100`);
-        const flags = data.flags || [];
+        if (seq !== flaggedSpeechSeq) return;
+        if (!data || !Array.isArray(data.flags)) { const e = new Error('Live answered without a queue'); e.flagQueueMissing = true; throw e; }
+        const flags = data.flags;
         const open = Number(data.open) || 0;
         if (bar) {
             bar.innerHTML = FLAG_FILTERS.map(([s, label]) => `<button type="button" role="tab" aria-selected="${s === flaggedSpeechStatus}" class="${s === flaggedSpeechStatus ? 'active' : ''}" onclick="loadFlaggedSpeech('${s}')">${esc(label)}${s === 'open' ? ` (${open})` : ''}</button>`).join('');
@@ -724,9 +806,16 @@ async function loadFlaggedSpeech(status) {
         const who = (ch) => (ch && ch.username
             ? `<a class="ban-who" href="https://openvibe.network/@${encodeURIComponent(ch.username)}" data-ov-user="${esc(ch.username)}">@${esc(ch.username)}</a>`
             : '<span class="ban-who muted">A channel</span>');
+        const isSummary = (f) => f.reason === 'summary';
+        const badge = (f) => (isSummary(f)
+            ? `Summary refused${FLAG_LINES[f.rule] ? ` · ${FLAG_LINES[f.rule]}` : ''}`
+            : (FLAG_LINES[f.rule] || f.rule));
+        const why = (f) => (isSummary(f)
+            ? `<p class="ban-reason flag-why">The AI would not summarise this recording. Its summary is kept off public pages.${f.current === false ? ' The recording has been replaced since.' : ''}</p>`
+            : '');
         const where = (f) => {
             const what = f.kind === 'clip' ? 'Clip' : f.kind === 'vod' ? 'Recording' : 'A recording';
-            const label = `${what} at ${flagMoment(f.start_sec)}`;
+            const label = isSummary(f) ? `Open the ${what === 'Clip' ? 'clip' : 'recording'}` : `${what} at ${flagMoment(f.start_sec)}`;
             return f.url && /^\/[^/]/.test(f.url)
                 ? `<a class="flag-at" href="${esc(liveBase + f.url)}" target="_blank" rel="noopener"><i class="fa-solid fa-play"></i> ${esc(label)}</a>`
                 : `<span class="flag-at muted">${esc(label)}${f.path ? ` <code>${esc(f.path)}</code>` : ''}</span>`;
@@ -738,14 +827,21 @@ async function loadFlaggedSpeech(status) {
             : `<button type="button" class="btn btn-sm btn-outline" onclick="markFlaggedSpeech(${Number(f.id)},'open')"><i class="fa-solid fa-rotate-left"></i> Reopen</button>`);
         c.innerHTML = `<ul class="ban-list">${flags.map((f) => `
             <li class="ban-card">
-                <div class="ban-top">${who(f.channel)}<span class="ban-len flag-line ${f.status === 'open' ? '' : 'is-settled'}">${esc(FLAG_LINES[f.rule] || f.rule)}</span></div>
+                <div class="ban-top">${who(f.channel)}<span class="ban-len flag-line ${f.status === 'open' ? '' : 'is-settled'}">${esc(badge(f))}</span></div>
+                ${why(f)}
                 ${where(f)}
                 <div class="ban-meta muted">Flagged ${esc(timeAgo(String(f.created_at || '').replace(' ', 'T') + (/Z$/.test(f.created_at || '') ? '' : 'Z')))}${settled(f)}</div>
                 <div class="flag-act">${acts(f)}</div>
             </li>`).join('')}</ul>`;
         if (window.OVUser && typeof window.OVUser.bind === 'function') { try { window.OVUser.bind(c); } catch (e) { /* the card is optional */ } }
     } catch (e) {
-        c.innerHTML = `<p class="muted">${e && e.status === 403 ? 'Moderators and admins only.' : 'Live did not answer: ' + esc(e.message)}</p>`;
+        if (seq !== flaggedSpeechSeq) return;
+        if (bar && flagQueueUnavailable(e)) bar.innerHTML = '';
+        c.innerHTML = e && e.status === 403
+            ? '<p class="muted">Moderators and admins only.</p>'
+            : flagQueueUnavailable(e)
+                ? `<div class="flag-unavailable" role="status"><p class="ban-reason"><strong>Not available right now.</strong> ${Number(e.status) === 404 ? 'Live does not have this queue yet.' : 'Live\'s queue could not be reached.'} This is not an empty queue.</p><button type="button" class="btn btn-sm btn-outline" onclick="loadFlaggedSpeech()"><i class="fa-solid fa-rotate-right"></i> Try again</button></div>`
+                : `<p class="muted">Live did not answer: ${esc(e && e.message)}</p>`;
     }
 }
 
@@ -755,6 +851,94 @@ async function markFlaggedSpeech(id, status) {
         toast(status === 'open' ? 'Back in the queue' : status === 'handled' ? 'Marked handled' : 'Marked nothing wrong', 'success');
         loadFlaggedSpeech();
     } catch (e) { toast(e.message, 'error'); }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// User reports (GET /api/v1/staff/user-reports, staff.moderation.logs): what people reported about another person with
+// "Report" on the person card, and (plan 110, when NETWORK_SITE_SAFETY_REPORTS is on) safety reports about an OpenVibe
+// site that OpenVibe.Help sends on from the footer's "Report a problem". The queue is read here; a decision is made with the usual tools (Bans, Chat Logs) and
+// kept in the moderation log. Names come from /names, which only names people who are in reports.
+// ═══════════════════════════════════════════════════════════════
+const USER_REPORT_REASONS = { spam: 'Spam', harassment: 'Harassment', impersonation: 'Pretending to be someone', explicit: 'Sexual content', scam: 'Scam', other: 'Something else' };
+const USER_REPORT_FILTERS = [['open', 'Open'], ['reviewed', 'Looked at'], ['dismissed', 'Dismissed']];
+const USER_REPORT_SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+let userReportStatus = 'open';
+let userReportTarget = null;
+let userReportHash = null;
+let userReportSeq = 0;
+
+async function loadUserReports(status, options = {}) {
+    if (typeof status === 'string' && status) userReportStatus = status;
+    // /admin#user-reports?target=usr_… (the person card's "User reports" for staff) opens the reports about that person, once.
+    const fromHash = /^#\/?user-reports\?(?:.*&)?target=(usr_[0-9A-HJKMNP-TV-Z]{26})(?:&|$)/.exec(location.hash || '');
+    if (fromHash && fromHash[1] !== userReportHash) { userReportHash = fromHash[1]; userReportTarget = fromHash[1]; }
+    if (Object.prototype.hasOwnProperty.call(options, 'target')) userReportTarget = USER_REPORT_SUBJECT.test(String(options.target || '')) ? options.target : null;
+    const c = document.getElementById('user-reports-content');
+    const bar = document.getElementById('user-reports-filter');
+    if (!c) return;
+    // Only the newest load may paint: a slow answer for a filter left behind is dropped.
+    const seq = ++userReportSeq;
+    const wanted = userReportStatus;
+    const about = userReportTarget;
+    if (bar) bar.innerHTML = USER_REPORT_FILTERS.map(([s, label]) => `<button type="button" role="tab" aria-selected="${s === wanted}" class="${s === wanted ? 'active' : ''}" onclick="loadUserReports('${s}')">${esc(label)}</button>`).join('');
+    c.innerHTML = '<div class="loading">Loading...</div>';
+    let reports;
+    try {
+        const q = new URLSearchParams({ status: wanted, limit: '100' });
+        if (about) q.set('target', about);
+        const data = await api(`/api/v1/staff/user-reports?${q}`);
+        reports = Array.isArray(data && data.reports) ? data.reports : null;
+        if (!reports) throw new Error('the queue answered without reports');
+    } catch (e) {
+        if (seq !== userReportSeq) return;
+        c.innerHTML = `<p class="muted">${e && e.status === 403 ? 'Only staff who can read the moderation log see reports.' : 'The reports could not be read. Try again in a moment.'}</p>`;
+        return;
+    }
+    if (seq !== userReportSeq) return;
+    // A failed name lookup is not "gone": the page shows the account id and says the names did not load.
+    let names = {};
+    let namesFailed = false;
+    const subjects = [...new Set(reports.flatMap((r) => [r.target, r.reporter]).concat(about ? [about] : []).filter((s) => USER_REPORT_SUBJECT.test(String(s || ''))))];
+    if (subjects.length) {
+        try {
+            const got = await api(`/api/v1/staff/user-reports/names?subjects=${subjects.join(',')}`);
+            if (!got || typeof got.names !== 'object' || !got.names) throw new Error('no names');
+            names = got.names;
+        } catch { namesFailed = true; }
+        if (seq !== userReportSeq) return;
+    }
+    const person = (subject) => {
+        const name = names[subject];
+        if (name) return `<a class="ban-who" href="https://openvibe.network/@${encodeURIComponent(name)}" data-ov-user="${esc(name)}">@${esc(name)}</a>`;
+        return `<span class="ban-who muted">${namesFailed ? esc(subject) : 'An account that is gone'}</span>`;
+    };
+    // A report about a site (no person) names the site.
+    const reported = (r) => (USER_REPORT_SUBJECT.test(String(r.target || '')) ? person(r.target) : `<span class="ban-who">${esc(r.site || 'A site')}</span>`);
+    // A site report's page is shown as text, never as a link (the service keeps it as typed and never fetches it), and
+    // its Help conversation is where staff answer the person.
+    const siteFacts = (r) => (r.kind === 'site' && (r.page_url || r.help_ticket)
+        ? `<div class="ban-meta muted ur-site">${r.page_url ? `<span>Page: <code>${esc(r.page_url)}</code></span>` : ''}${r.help_ticket ? `<span>Help conversation: <code>${esc(r.help_ticket)}</code></span>` : ''}</div>`
+        : '');
+    // /names only names people who are in some report, so the person the card's link asked about, who may never have been
+    // reported, has no name there without being gone: shown with the account id unless reports here prove they are in one.
+    const aboutWho = () => (names[about] || namesFailed || reports.length ? person(about) : `<span class="ban-who">${esc(about)}</span>`);
+    const head = about
+        ? `<div class="ur-about"><span>Reports about ${aboutWho()}</span><button type="button" class="btn btn-sm btn-outline" onclick="loadUserReports(null,{target:null})"><i class="fa-solid fa-xmark"></i> Show everyone</button></div>`
+        : '';
+    const note = namesFailed ? '<p class="muted">Names did not load, so accounts show their id.</p>' : '';
+    if (!reports.length) {
+        c.innerHTML = `${head}${note}<p class="muted">${wanted === 'open' ? 'Nothing is waiting. A report appears here as soon as someone uses "Report" on a person card or reports a problem with a site.' : 'None here.'}</p>`;
+        return;
+    }
+    c.innerHTML = `${head}${note}<ul class="ban-list">${reports.map((r) => `
+        <li class="ban-card">
+            <div class="ban-top">${reported(r)}<span class="ban-len">${esc(USER_REPORT_REASONS[r.reason] || r.reason)}</span></div>
+            <p class="ban-reason">${r.detail ? esc(r.detail) : '<span class="muted">No words added.</span>'}</p>
+            ${siteFacts(r)}
+            <div class="ban-meta muted">Reported ${esc(timeAgo(r.created_at))} by ${person(r.reporter)}</div>
+            ${!about && USER_REPORT_SUBJECT.test(String(r.target || '')) ? `<div class="flag-act"><button type="button" class="btn btn-sm btn-outline" onclick="loadUserReports(null,{target:'${r.target}'})"><i class="fa-solid fa-magnifying-glass"></i> All about this person</button></div>` : ''}
+        </li>`).join('')}</ul>`;
+    if (window.OVUser && typeof window.OVUser.bind === 'function') { try { window.OVUser.bind(c); } catch (e) { /* the card is optional */ } }
 }
 
 // ═══════════════════════════════════════════════════════════════

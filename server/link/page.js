@@ -5,6 +5,9 @@ const pageLinks = require('../frame/page-links');
 // The version, the release date and the checksums come from Link's latest GitHub release (server/link/release.js).
 
 const kit = require('openvibe-shared/kit');
+// The look before first paint (the owner, 12-25: the page flashed): theme-loader.js loads deferred, so without this the
+// stylesheet's default blue showed until it painted the visitor's look. It paints what this browser last painted here.
+const lookBoot = () => require('openvibe-shared/look-boot').tag();
 const glyphs = require('openvibe-shared/glyphs');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 
@@ -164,6 +167,7 @@ function render({ release = {}, releaseId, userAgent } = {}) {
 <html lang="en">
 <head>
 <meta charset="utf-8">
+${lookBoot()}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(desc)}">

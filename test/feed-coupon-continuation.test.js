@@ -149,10 +149,14 @@ const listing = '/feed/coupons';
         // the older hour is still one counted group with its listing link, not a lone offer link.
         const store = (o) => upsertItem(db, { source_service: 'coupons', source_type: 'coupon', source_id: o.id, site: 'coupons',
             kind: 'deal', occurred_at: o.at, visibility: 'public', title: o.title, text: o.text, url: o.url });
-        for (let n = 101; n <= 476; n++) await store(offer(n, term, NOW - 60_000 - (n - 101) * 1000));
         const OLDER = '2026-12-22T16';
         const older = Array.from({ length: 24 }, (_, i) => offer(501 + i, term, Date.UTC(2026, 11, 22, 16, 30) - Math.floor(i / 2) * 1000));
-        for (const o of older) await store(o);
+        // These offers are just the search fixture: preserve each real upsert, but commit the
+        // setup once, and query only after the entire two-hour fixture is visible.
+        await db.tx(async () => {
+            for (let n = 101; n <= 476; n++) await store(offer(n, term, NOW - 60_000 - (n - 101) * 1000));
+            for (const o of older) await store(o);
+        });
         const searched = await get(`/api/v1/feed/search?q=${encodeURIComponent(term)}&limit=40`);
         assert.equal(searched.status, 200);
         const found = (await searched.json()).items.filter(x => x.site === 'coupons');

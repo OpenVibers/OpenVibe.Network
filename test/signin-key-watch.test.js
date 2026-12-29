@@ -149,6 +149,59 @@ const watchLib = require('../server/auth/providers/watch');
     await a;
     assert.equal(calls.filter((u) => u === 'https://oauth2.googleapis.com/token').length, 1);
 
+    // ── An answer that confirms nothing is neither a pass nor a failure ──
+    // The owner presses Test while a run's own Test is with Google: the owner's Test started later, so it is the
+    // recorded answer, and the run's answer comes back `unknown` (internal.js). Google accepts the keys all along, so
+    // two such runs must not open "Sign in with Google is failing", and an open alert must not close on one.
+    const internal = require('../server/auth/providers/internal');
+    const accept = () => new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Malformed auth code.' }), { status: 400 });
+    let race = false;
+    const ownerAnswers = [];
+    tokenAnswer = async () => {
+        if (race) {
+            race = false;
+            ownerAnswers.push(await internal.testProvider({ db, baseUrl: BASE, providerId: 'google', fetch: fakeFetch }));
+        }
+        return accept();
+    };
+    watch = make();
+    const sentBefore = sent.length;
+    for (let i = 0; i < 2; i += 1) {
+        race = true;
+        clock += 60 * 60 * 1000;
+        r = await watch.run();
+        assert.equal(ownerAnswers.at(-1).ok, true, 'the owner\'s own Test passes and is recorded');
+        assert.deepEqual(r.checked[0], { id: 'google', ok: false, unknown: true }, 'the run\'s answer is unknown, not failed');
+        assert.deepEqual(r.firing, [], `run ${i + 1} with an unknown answer opens no alert`);
+    }
+    assert.equal(watch.strikes.has('google'), false, 'an unknown answer is no strike');
+    assert.equal(sent.length, sentBefore, 'nothing is sent');
+
+    // An open alert stays open, words unchanged, through an unknown answer, and closes on the next real pass.
+    tokenAnswer = () => new Response(JSON.stringify({ error: 'disabled_client', error_description: 'The OAuth client was disabled.' }), { status: 401 });
+    clock += 60 * 60 * 1000;
+    await watch.run();
+    clock += 60 * 60 * 1000;
+    r = await watch.run();
+    assert.deepEqual(r.firing, ['signin:google']);
+    const openRow = await db.prepare("SELECT summary, started_at FROM operator_alerts WHERE source = 'signin-watch' AND fingerprint = 'signin:google'").get();
+    tokenAnswer = async () => {
+        if (race) { race = false; ownerAnswers.push(await internal.testProvider({ db, baseUrl: BASE, providerId: 'google', fetch: fakeFetch })); }
+        return accept();
+    };
+    race = true;
+    clock += 60 * 60 * 1000;
+    r = await watch.run();
+    assert.deepEqual(r.checked[0], { id: 'google', ok: false, unknown: true });
+    assert.deepEqual(r.firing, ['signin:google'], 'an unknown answer does not close an open alert');
+    assert.equal(r.resolved, 0);
+    const keptRow = await db.prepare("SELECT state, summary, started_at FROM operator_alerts WHERE source = 'signin-watch' AND fingerprint = 'signin:google'").get();
+    assert.deepEqual(keptRow, { state: 'firing', summary: openRow.summary, started_at: openRow.started_at }, 'its words and start are kept');
+    clock += 60 * 60 * 1000;
+    r = await watch.run();
+    assert.deepEqual(r.checked[0], { id: 'google', ok: true });
+    assert.equal(r.resolved, 1, 'the next real pass closes it');
+
     console.log('sign-in key watch: off by default, a disabled app alerts the owner after two runs, a pass closes it: passed');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

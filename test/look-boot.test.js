@@ -11,6 +11,7 @@ const path = require('path');
 const { bootServer } = require('./helpers/boot-server');
 const { BOOT } = require('openvibe-shared/look-boot');
 const { MARK } = require('../server/look-boot');
+const { firstPaintUrls } = require('../server/shared-rev');
 
 const PAGES = [
     ['/', 'the home page'],
@@ -30,10 +31,18 @@ const PAGES = [
             assert.strictEqual(r.status, 200, `${path} (${name}) answers 200`);
             const html = await r.text();
             assert.ok(!html.includes(MARK), `${path}: the marker never reaches the page`);
-            assert.strictEqual(html.split(BOOT).length, 2, `${path}: look-boot once`);
-            const at = html.indexOf(BOOT);
+            const firstPaint = firstPaintUrls();
+            assert.strictEqual(html.split(BOOT).length, firstPaint ? 1 : 2, `${path}: no duplicate inline boot`);
+            assert.strictEqual(html.split('/js/icon-sizes.js').length, path === '/' ? 1 : 2,
+                path === '/' ? 'home uses its own first icon stylesheet, no extra first-load request' : `${path}: intrinsic icon helper loaded once`);
+            const at = html.indexOf(firstPaint ? firstPaint[1] : BOOT);
             // A linked sheet or an inline <style>: /verify-email has only its own (its one link was Font Awesome's, L54 K4).
             const firstSheet = html.search(/<link[^>]+rel="stylesheet"|<style\b/);
+            if (firstPaint) {
+                assert.ok(firstSheet > 0 && html.slice(firstSheet).startsWith(`<link rel="stylesheet" href="${firstPaint[0]}">`), `${path}: the season is the first stylesheet`);
+                assert.ok(at > firstSheet && html.indexOf(firstPaint[1]) === html.lastIndexOf(firstPaint[1]), `${path}: the external boot follows the season once`);
+                continue;
+            }
             assert.ok(at > 0 && firstSheet > 0 && at < firstSheet, `${path}: it paints before any stylesheet`);
             // The boot reads the painted look; openvibe-shared 4.109.2 dropped the old theme-only fallback (#552), so
             // there is no ov_theme fallback left to check, only that no unsafe value is painted.

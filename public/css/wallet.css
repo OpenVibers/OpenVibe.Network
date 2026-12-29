@@ -199,6 +199,15 @@ a { color: var(--accent, #3b82f6); }
 .w-pack b { font-size: .92rem; font-weight: 700; }
 .w-pack small { color: var(--text-muted, #7d8aa0); font-size: .78rem; }
 @media (max-width: 360px) { .w-packs { grid-template-columns: 1fr; } }
+/* Payments closed at Billing: its two sentences in place of the buy form, and one button. */
+.w-closed {
+    display: grid; gap: 8px; padding: 16px; border-radius: 14px;
+    border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 32%, var(--border, rgba(255, 255, 255, .12)));
+    background: color-mix(in srgb, var(--accent, #3b82f6) 8%, var(--bg-card, #121826));
+}
+.w-closed-title { margin: 0; font-size: 1.05rem; line-height: 1.35; color: var(--text-primary, #e8ecf3); overflow-wrap: anywhere; }
+.w-closed-message { margin: 0 0 6px; color: var(--text-secondary, #a8b3c4); font-size: .9rem; line-height: 1.55; }
+.w-closed .w-sheet-go { min-height: 44px; }
 
 /* ── Vibes Pay (/pay/:id): one centred card, 420 px at most ── */
 .w-pay-page { display: flex; align-items: flex-start; justify-content: center; min-height: 66vh; padding: 9vh 16px 48px; }

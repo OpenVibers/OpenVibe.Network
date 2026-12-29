@@ -37,10 +37,21 @@ const db = getDb();
 await db.prepare("INSERT INTO users (id, username, password_hash) VALUES (1, 'alex', 'x'), (2, 'other', 'x')").run();
 const users = { a: { id: 1, username: 'alex' }, b: { id: 2, username: 'other' }, anon: { id: 3, username: 'anon', is_anon: true } };
 const requireAuth = (req, res, next) => { const u = users[req.headers['x-user']]; if (!u) return res.status(401).json({ error: 'no' }); req.user = u; next(); };
+// The routes run on a handle whose statements can carry a one-shot hook: a test lands a settings change between two of
+// the route's own statements (the person pausing while an agent read is running), in order, with no timers.
+let hook = null;
+const hooked = new Proxy(db, { get(target, prop) {
+    if (prop !== 'prepare') { const v = target[prop]; return typeof v === 'function' ? v.bind(target) : v; }
+    return (sql) => {
+        const st = target.prepare(sql);
+        const fire = async () => { if (hook && hook.match.test(sql)) { const h = hook; hook = null; await h.fn(); } };
+        return { get: async (...a) => { await fire(); return st.get(...a); }, all: async (...a) => { await fire(); return st.all(...a); }, run: async (...a) => { await fire(); return st.run(...a); } };
+    };
+} });
 const app = express();
 app.use(express.json());
-app.use('/api/history', await createHistoryRoutes(db, requireAuth));
-app.use('/api/v1/history', await createHistoryRoutes(db, requireAuth));
+app.use('/api/history', await createHistoryRoutes(hooked, requireAuth));
+app.use('/api/v1/history', await createHistoryRoutes(hooked, requireAuth));
 const server = http.createServer(app);
 
 (async () => {
@@ -78,11 +89,19 @@ const server = http.createServer(app);
     assert.strictEqual(r.body.total, 0, 'other accounts see nothing');
     r = await call('GET', '/api/v1/history/agents/recent', 'a');
     assert.strictEqual(r.status, 403, 'agents are denied until the person opts in');
+    r = await call('GET', '/api/v1/history', 'a');
+    assert.strictEqual(r.body.agents_last_read, null, 'a refused read leaves no mark: nothing was read');
     r = await call('PUT', '/api/v1/history/settings', 'a', { agents_allowed: true });
     assert.strictEqual(r.body.agents_allowed, true);
     assert.strictEqual(r.body.keep_history, true, 'changing agent access leaves personal history on');
     r = await call('GET', '/api/v1/history/agents/recent', 'a');
     assert.strictEqual(r.body.items.length, 2, 'the opt-in agent read returns only the owner history');
+    r = await call('GET', '/api/v1/history', 'a');
+    assert.strictEqual(r.body.agents_last_read.items, 2, 'the person can review how many items the agent read');
+    assert.strictEqual(r.body.agents_last_read.reads, 1, 'and how many reads in all');
+    assert.match(r.body.agents_last_read.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, 'and when, as UTC');
+    r = await call('GET', '/api/v1/history', 'b');
+    assert.strictEqual(r.body.agents_last_read, null, 'another account sees no agent read of its own');
     r = await call('GET', '/api/v1/history?q=formatter', 'a');
     assert.strictEqual(r.body.items.length, 1, 'search matches titles');
     assert.ok(r.body.next_cursor === null || typeof r.body.next_cursor === 'string');
@@ -106,6 +125,13 @@ const server = http.createServer(app);
     r = await call('GET', '/api/history', 'a'); assert.strictEqual(r.body.total, 2); assert.strictEqual(r.body.paused, true);
     const id = r.body.items[0].id;
     r = await call('GET', '/api/v1/history/agents/recent', 'b'); assert.strictEqual(r.status, 403, 'a different person without opt-in receives no rows');
+    // Plan 372: paused history never reaches an agent, even with the opt-in still on.
+    r = await call('GET', '/api/v1/history/agents/recent', 'a');
+    assert.strictEqual(r.status, 403, 'a paused history is not read by agents');
+    assert.strictEqual(r.body.error, 'paused');
+    assert.ok(!r.body.items, 'no rows ride along with the refusal');
+    r = await call('GET', '/api/v1/history', 'a');
+    assert.strictEqual(r.body.agents_last_read.reads, 1, 'a refused read is not counted as a read');
     await call('PUT', '/api/history/settings', 'a', { paused: false });
 
     // delete one / all, ownership enforced
@@ -133,6 +159,44 @@ const server = http.createServer(app);
     assert.deepStrictEqual(r.body.items.map((x) => x.type), ['tool'], 'and nothing else');
     r = await call('DELETE', '/api/history/type/nope', 'a');
     assert.strictEqual(r.status, 400, 'an unknown kind is refused');
+
+    // ── Plan 372 review C1: the agent read follows the consent in force at the read, and the one-year limit ──
+    const agentReads = async () => (await call('GET', '/api/v1/history', 'a')).body.agents_last_read?.reads || 0;
+    r = await call('PUT', '/api/v1/history/settings', 'a', { agents_allowed: true, keep_history: true });
+    assert.strictEqual(r.body.agents_allowed, true); assert.strictEqual(r.body.paused, false);
+    // Retention: a row past the one-year window (not yet trimmed, since trimming runs on a write) never reaches an agent.
+    const twoYearsAgo = new Date(Date.now() - 2 * 366 * 86400e3).toISOString().slice(0, 19).replace('T', ' ');
+    await db.prepare("INSERT INTO user_history (user_id, service, type, title, url, created_at, updated_at) VALUES (1, 'tools', 'tool', 'kept too long', 'https://old.openvibe.tools/', ?, ?)").run(twoYearsAgo, twoYearsAgo);
+    let before = await agentReads();
+    r = await call('GET', '/api/v1/history/agents/recent?limit=50', 'a');
+    assert.strictEqual(r.status, 200);
+    assert.ok(!r.body.items.some((x) => x.title === 'kept too long'), 'a row older than a year is not sent to an agent');
+    assert.deepStrictEqual(r.body.items.map((x) => x.title), ['JSON Formatter'], 'the agent gets exactly the timeline the person sees');
+    let own = await call('GET', '/api/v1/history', 'a');
+    assert.strictEqual(own.body.agents_last_read.items, 1, 'the recorded item count leaves the expired row out');
+    assert.strictEqual(own.body.agents_last_read.reads, before + 1);
+    await db.prepare("DELETE FROM user_history WHERE user_id = 1 AND title = 'kept too long'").run();
+    // Current consent: a pause that lands after the opt-in check but before the rows are read sends nothing.
+    before = await agentReads();
+    hook = { match: /FROM user_history/, fn: () => db.prepare('UPDATE users SET history_paused = 1 WHERE id = 1').run() };
+    r = await call('GET', '/api/v1/history/agents/recent', 'a');
+    assert.strictEqual(hook, null, 'the pause landed during the read');
+    assert.strictEqual(r.status, 403, 'a pause during the read refuses it'); assert.strictEqual(r.body.error, 'paused');
+    assert.ok(!r.body.items, 'and no rows ride along');
+    assert.strictEqual(await agentReads(), before, 'and it is not recorded as a read');
+    await call('PUT', '/api/v1/history/settings', 'a', { keep_history: true });
+    // A revocation that lands after the rows were read but before the read is recorded also sends nothing.
+    hook = { match: /history_agents_reads = history_agents_reads \+ 1/, fn: () => db.prepare('UPDATE users SET history_agents_allowed = 0 WHERE id = 1').run() };
+    r = await call('GET', '/api/v1/history/agents/recent', 'a');
+    assert.strictEqual(hook, null, 'the revocation landed during the read');
+    assert.strictEqual(r.status, 403, 'a revocation during the read refuses it'); assert.strictEqual(r.body.error, 'not_allowed');
+    assert.ok(!r.body.items, 'and the rows already read are withheld');
+    assert.strictEqual(await agentReads(), before, 'and it is not recorded as a read');
+    // Revoking takes effect at once for the next read too.
+    r = await call('GET', '/api/v1/history/agents/recent', 'a');
+    assert.strictEqual(r.status, 403); assert.strictEqual(r.body.error, 'not_allowed', 'a revoked opt-in refuses the next read');
+    r = await call('GET', '/api/v1/history', 'a');
+    assert.strictEqual(r.body.agents_allowed, false, 'and the person sees agents off');
 
     server.close();
     console.log('history + sso targets: all checks passed');

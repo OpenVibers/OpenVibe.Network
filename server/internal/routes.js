@@ -156,7 +156,8 @@ router.get('/url-registry/resolved', principals.guard('network.registry.read'), 
 // ═══════════════════════════════════════════════════════════════
 // OpenCoins Wallet (server-to-server)
 // Atomic database transactions with idempotency_key dedupe.
-// Repeating a key returns the original result (no double-apply).
+// Repeating a key for the same app, person and amount returns the original result (no double-apply);
+// the same key for anything else is 409 idempotency_mismatch.
 // user_id is ALWAYS the Network (SSO) user id.
 // ═══════════════════════════════════════════════════════════════
 
@@ -255,6 +256,57 @@ router.post('/coins/transfer', principals.guard('network.coins.transfer', { ownA
 // Services call these to create notifications for users without
 // needing direct DB access.
 // ═══════════════════════════════════════════════════════════════
+
+// Help alone reads the small staff directory needed for ticket alerts. No email addresses leave Network.
+router.get('/help/staff', principals.guard('network.staff.read'), async (req, res) => {
+    if (req.principal?.sub !== 'svc:help') return res.status(403).json({ error: 'Help only' });
+    const rows = await getDb(req).prepare(`SELECT subject_id, username, display_name, avatar_url
+        FROM users WHERE role IN ('admin', 'global_mod') AND deleted_at IS NULL
+        AND merged_into IS NULL AND COALESCE(is_banned, 0) = 0 AND subject_id IS NOT NULL`).all();
+    res.json({ staff: rows.map((row) => ({ subject: row.subject_id,
+        name: row.display_name || row.username, username: row.username, avatar_url: row.avatar_url || null })) });
+});
+
+router.get('/help/person/:subject', principals.guard('network.staff.read'), async (req, res) => {
+    if (req.principal?.sub !== 'svc:help') return res.status(403).json({ error: 'Help only' });
+    if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(req.params.subject)) return res.status(404).json({ error: 'Not found' });
+    const row = await getDb(req).prepare(`SELECT subject_id, username, display_name, avatar_url, email_verified FROM users
+        WHERE subject_id = ? AND deleted_at IS NULL AND merged_into IS NULL`).get(req.params.subject);
+    if (!row) return res.status(404).json({ error: 'Not found' });
+    const deletion = await getDb(req).prepare("SELECT status FROM account_deletions WHERE user_id = (SELECT id FROM users WHERE subject_id = ?) AND status = 'scheduled' LIMIT 1").get(req.params.subject);
+    res.json({ subject: row.subject_id, name: row.display_name || row.username,
+        username: row.username, avatar_url: row.avatar_url || null,
+        account_state: { deletion_scheduled: Boolean(deletion), primary_address_verified: Boolean(row.email_verified) } });
+});
+
+router.post('/help/guest-answer', principals.guard('network.notifications.push'), async (req, res) => {
+    if (req.principal?.sub !== 'svc:help') return res.status(403).json({ error: 'Help only' });
+    const { to, subject, url } = req.body || {};
+    if (typeof to !== 'string' || to.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) ||
+        typeof subject !== 'string' || subject.length > 160 ||
+        typeof url !== 'string' || !/^https:\/\/openvibe\.help\/t\/[A-Za-z0-9_-]{43}$/.test(url)) {
+        return res.status(400).json({ error: 'Invalid guest answer' });
+    }
+    const sent = await req.app.locals.emailService.sendHelpGuestReplyEmail({ to, subject, url });
+    return res.status(sent ? 200 : 503).json({ sent });
+});
+
+router.post('/help/queue', principals.guard('network.notifications.push'), async (req, res) => {
+    if (req.principal?.sub !== 'svc:help') return res.status(403).json({ error: 'Help only' });
+    const { needs_reply: count, oldest_waiting_at: oldest, tickets } = req.body || {};
+    if (!Number.isInteger(count) || count < 0 || count > 100000 ||
+        (oldest !== null && (typeof oldest !== 'string' || !Number.isFinite(Date.parse(oldest)))) ||
+        !Array.isArray(tickets) || tickets.length > 10 || tickets.some((t) =>
+            !/^tkt_[0-9A-HJKMNP-TV-Z]{26}$/.test(t.id) || typeof t.subject !== 'string' || t.subject.length > 160 ||
+            typeof t.waiting_since !== 'string' || !Number.isFinite(Date.parse(t.waiting_since)))) {
+        return res.status(400).json({ error: 'Invalid Help queue' });
+    }
+    await getDb(req).prepare(`INSERT INTO help_queue_status (id, needs_reply, oldest_waiting_at, tickets, updated_at)
+        VALUES (1, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET needs_reply = EXCLUDED.needs_reply,
+        oldest_waiting_at = EXCLUDED.oldest_waiting_at, tickets = EXCLUDED.tickets, updated_at = EXCLUDED.updated_at`)
+        .run(count, oldest, JSON.stringify(tickets), new Date().toISOString());
+    res.json({ ok: true });
+});
 
 // ── Push Single Notification ─────────────────────────────────
 // POST /internal/notifications/push
@@ -501,7 +553,7 @@ router.post('/api-keys/exchange', noStore, principals.guard('network.project.rea
     try {
         const out = await require('../developer/api-keys').exchange(getDb(req), (req.body || {}).api_key, {
             audience: (req.body || {}).audience, privateKey: req.app.locals.privateKey,
-            issuer: getConfig(req).jwt.issuer, ctx: req.ov,
+            issuer: getConfig(req).jwt.issuer, ctx: req.ov, settings: require('../developer/policy').settings(getConfig(req)),
         });
         res.json(out);
     } catch (err) {
