@@ -103,7 +103,10 @@ const SSO_COOKIE = { httpOnly: true, maxAge: 90 * 24 * 60 * 60 * 1000, sameSite:
 //   /sso/sync leaves until that request's answer replaces it (with its bound mark) or clears it with ov_sso. It stands for
 //   whatever ov_sso is; only the request that wrote it counts its own answer as settling, so an earlier request never
 //   settles over a retry's mark (written over the server's mark for a late answer's ov_sso).
-// - bound to one ov_sso (ssoMarkFor: the SHA-256 of that token), the server's; it stands for that ov_sso alone. The
+// - bound to one ov_sso and to the one answer that wrote it (ssoMarkFor: a random value of that answer's own, a dot, and
+//   the SHA-256 of that value and the token), the server's; it stands for that ov_sso alone. Two answers for the same
+//   session leave two different marks: a page that settles its answer's mark settles none written after it (a late
+//   answer for the same session landing after a sign-out, between the page's last cookie check and its settling). The
 //   answer of POST /sso/sync that writes ov_sso sets it beside it, so an answer that lands after a sign-in as another
 //   account (which set both cookies and took the mark away) or after a sign-out, and writes the account before back,
 //   leaves that ov_sso signing no one in until the page that asked sees it follows the page cookie and settles the mark.
@@ -123,10 +126,23 @@ const SSO_COOKIE = { httpOnly: true, maxAge: 90 * 24 * 60 * 60 * 1000, sameSite:
 const SSO_UNSETTLED_COOKIE = 'ov_sso_unsettled';
 const SSO_SETTLED_COOKIE = 'ov_sso_settled';
 const SSO_MARK_COOKIE = { httpOnly: false, maxAge: 90 * 24 * 60 * 60 * 1000, sameSite: 'None', secure: true, path: '/' };
-const BOUND_MARK = /^[A-Za-z0-9_-]{43}$/;
+// '<22-character nonce>.<43-character SHA-256>'. The earlier form (the SHA-256 of the token alone, the same for every
+// answer for one session) is no bound mark any more: it stands for whatever ov_sso is until an answer replaces it.
+const BOUND_MARK = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
 const SSO_STALE_MARK = 'stale';
-function ssoMarkFor(token) {
-    return require('crypto').createHash('sha256').update(String(token)).digest('base64url');
+/** A mark bound to this ov_sso token and to one answer: `nonce` is that answer's own (random unless given, for tests). */
+function ssoMarkFor(token, nonce) {
+    const crypto = require('crypto');
+    const own = nonce || crypto.randomBytes(16).toString('base64url');
+    return `${own}.${crypto.createHash('sha256').update(`${own}.${String(token)}`).digest('base64url')}`;
+}
+/** Whether `mark` is a bound mark for this ov_sso token (written by any answer that wrote that token). */
+function ssoMarkNames(mark, token) {
+    const m = BOUND_MARK.exec(String(mark || ''));
+    if (!m || !token) return false;
+    const want = ssoMarkFor(token, m[1]);
+    const a = Buffer.from(want), b = Buffer.from(String(mark));
+    return a.length === b.length && require('crypto').timingSafeEqual(a, b);
 }
 function hasSsoMark(req) {
     return !!(req && req.cookies && req.cookies[SSO_UNSETTLED_COOKIE]);
@@ -139,8 +155,7 @@ function ssoUnsettled(req) {
     if (!hasSsoMark(req)) return false;
     const mark = String(req.cookies[SSO_UNSETTLED_COOKIE]);
     if (!BOUND_MARK.test(mark)) return true;
-    const sso = req.cookies.ov_sso;
-    return !!sso && mark === ssoMarkFor(sso) && String(req.cookies[SSO_SETTLED_COOKIE] || '') !== mark;
+    return ssoMarkNames(mark, req.cookies.ov_sso) && String(req.cookies[SSO_SETTLED_COOKIE] || '') !== mark;
 }
 /**
  * The server's mark for this ov_sso token (see SSO_UNSETTLED_COOKIE); only beside a write of that ov_sso. The page's
@@ -148,8 +163,10 @@ function ssoUnsettled(req) {
  * for an ov_sso this answer now replaces (or writes again after a sign-out).
  */
 function markSsoUnsettled(res, token) {
-    res.cookie(SSO_UNSETTLED_COOKIE, ssoMarkFor(token), SSO_MARK_COOKIE);
+    const mark = ssoMarkFor(token);
+    res.cookie(SSO_UNSETTLED_COOKIE, mark, SSO_MARK_COOKIE);
     res.clearCookie(SSO_SETTLED_COOKIE, { path: '/', sameSite: 'None', secure: true });
+    return mark;
 }
 /** The server's mark for whatever ov_sso is (SSO_STALE_MARK), for an answer that writes no ov_sso. */
 function markSsoStale(res) {
@@ -270,4 +287,4 @@ function makeRequireAuth(getCtx, signToken, { dockScope = null } = {}) {
     };
 }
 
-module.exports = { verifySession, checkSessionUser, readyToRenew, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken, silentSignInToken, ssoUnsettled, markSsoUnsettled, markSsoStale, clearSsoMark, ssoMarkFor, SSO_UNSETTLED_COOKIE, SSO_SETTLED_COOKIE, SSO_STALE_MARK };
+module.exports = { verifySession, checkSessionUser, readyToRenew, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken, silentSignInToken, ssoUnsettled, markSsoUnsettled, markSsoStale, clearSsoMark, ssoMarkFor, ssoMarkNames, SSO_UNSETTLED_COOKIE, SSO_SETTLED_COOKIE, SSO_STALE_MARK };

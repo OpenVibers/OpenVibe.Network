@@ -81,9 +81,10 @@ function createSsoSyncRoute(getCtx) {
     return async function ssoSync(req, res) {
         res.setHeader('Cache-Control', 'no-store');
         if (!sameOriginWrite(req)) return res.status(403).json({ error: 'Same-origin request required' });
-        const { verifySession, SSO_COOKIE, markSsoUnsettled, clearSsoMark, ssoMarkFor } = require('./session');
+        const { verifySession, SSO_COOKIE, markSsoUnsettled, clearSsoMark } = require('./session');
         const token = (req.cookies && req.cookies.ov_token) || null;
         let user = null;
+        let mark = null;
         if (token) {
             let out;
             try { out = await verifySession(token, getCtx(req)); } catch { return res.status(503).json({ error: 'Try again' }); }
@@ -96,7 +97,9 @@ function createSsoSyncRoute(getCtx) {
             // before back with no page left to correct it. Marked, that ov_sso signs no one in until the page that asked
             // sees it follows the page cookie and settles the mark (public/js/login.js mirrorSsoCookie). It clears that
             // page's settling (ov_sso_settled) too: written for the ov_sso before, it never counts for this one.
-            markSsoUnsettled(res, token);
+            // The mark is this answer's own, not only this session's: a page that settles it settles no other answer's,
+            // such as a late one for the same session that lands after a sign-out.
+            mark = markSsoUnsettled(res, token);
             res.set('Set-Login', 'logged-in');
         } else {
             res.clearCookie('ov_sso', { path: '/', sameSite: 'None', secure: true, httpOnly: true });
@@ -108,7 +111,7 @@ function createSsoSyncRoute(getCtx) {
         // `mark`: the mark this answer left beside the ov_sso it wrote (null when it cleared ov_sso). The page settles the
         // mark (ov_sso_settled set to it, never a delete) only while the cookie is still this one: another /sso/sync answer that landed after this one (an
         // earlier request, late) wrote its own ov_sso and its own mark, and that ov_sso must stay marked.
-        res.json({ ok: true, signed_in: !!user, mark: user ? ssoMarkFor(token) : null });
+        res.json({ ok: true, signed_in: !!user, mark });
     };
 }
 

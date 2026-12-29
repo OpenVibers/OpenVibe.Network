@@ -217,15 +217,16 @@ function setSsoMarkCookie() {
 function settleSsoMarkCookie(mark) {
     document.cookie = `ov_sso_settled=${mark};path=/;max-age=${60*60*24*90}${ssoMarkSameSite()}`;
 }
-// Any value is a mark: 'p…' is a page's (setSsoMarkCookie), and the server sets one bound to the ov_sso it wrote (the answer of POST
-// /sso/sync) or 'stale', for whatever ov_sso is (a page load that found ov_sso without the page cookie). A bound mark the page settled
-// (ov_sso_settled is that mark) stands for nothing.
+// Any value is a mark: 'p…' is a page's (setSsoMarkCookie), and the server sets one bound to the ov_sso it wrote and to that one
+// answer (the answer of POST /sso/sync: '<nonce>.<hash>', a new nonce each answer) or 'stale', for whatever ov_sso is (a page load
+// that found ov_sso without the page cookie). A bound mark the page settled (ov_sso_settled is that mark) stands for nothing; the
+// earlier form without the nonce is no bound mark to the server any more, so it stands until an answer replaces it.
 function ssoMarkCookie() {
     const mark = ssoMarkValue();
     if (!mark) return false;
     let settled = '';
     try { settled = (String(document.cookie || '').match(/(?:^|; )ov_sso_settled=([^;]*)/) || [])[1] || ''; } catch { settled = ''; }
-    return settled !== mark;
+    return settled !== mark || !/^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/.test(mark);
 }
 // The mark's value ('' for none): 'p…' is a page's, a bound one names the ov_sso the server wrote beside it.
 function ssoMarkValue() {
@@ -1001,7 +1002,9 @@ async function mirrorSsoCookie() {
     let body = null;
     try { body = await res.json(); } catch { body = null; }
     // Settled only while the page cookie is still the one it carried and the mark is still the one this answer left
-    // (body.mark, bound to the ov_sso it wrote; none when it cleared ov_sso, and then no bound mark may have come since).
+    // (body.mark, bound to the ov_sso it wrote and to this answer alone; none when it cleared ov_sso, and then no bound mark
+    // may have come since). Another answer for the same session has a mark of its own, so the settling written below
+    // never counts for one that lands after these checks (a late answer for this session after a sign-out).
     // Another /sso/sync answer can land between this answer's Set-Cookie and this line: an earlier request's, late, which
     // wrote the account before back to ov_sso with its own mark. Its mark is not this one, so it stays, and that ov_sso
     // signs no one in until it is asked again.
