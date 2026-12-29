@@ -53,4 +53,66 @@ function createSsoCheckRoute(getCtx) {
     };
 }
 
-module.exports = { createSsoCheckRoute, allowedOrigin, renderCheck };
+// ═══════════════════════════════════════════════════════════════
+// POST /sso/sync — the httpOnly ov_sso cookie follows the page cookie, nothing else.
+//
+// The sign-in page's account chooser switches the browser's session by writing the ov_token page cookie itself; ov_sso,
+// which /sso/check reads for every other OpenVibe site, is httpOnly and only the server can move it. This answer sets
+// ov_sso to the ov_token cookie the request carried, when that is a person's session, and clears it otherwise. It never
+// writes ov_token and carries no token in its body: a late answer can make ov_sso name only what the page cookie was
+// when the request left, which the page compares with its cookie when the answer arrives (and asks again if they
+// differ), so a sign-out or another switch that landed meanwhile is never undone. Same-origin JSON requests only: a
+// write another site started is refused before anything is read.
+// ═══════════════════════════════════════════════════════════════
+function sameOriginWrite(req) {
+    const site = req.get('sec-fetch-site');
+    if (site && site !== 'same-origin') return false;
+    const origin = req.get('origin');
+    if (origin) {
+        try {
+            const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+            if (new URL(origin).host.toLowerCase() !== host) return false;
+        } catch { return false; }
+    }
+    return !!req.is('application/json');
+}
+
+function createSsoSyncRoute(getCtx) {
+    return async function ssoSync(req, res) {
+        res.setHeader('Cache-Control', 'no-store');
+        if (!sameOriginWrite(req)) return res.status(403).json({ error: 'Same-origin request required' });
+        const { verifySession, SSO_COOKIE, markSsoUnsettled, clearSsoMark } = require('./session');
+        const token = (req.cookies && req.cookies.ov_token) || null;
+        let user = null;
+        let mark = null;
+        if (token) {
+            let out;
+            try { out = await verifySession(token, getCtx(req)); } catch { return res.status(503).json({ error: 'Try again' }); }
+            if (out && !out.error && out.user && !out.user.is_anon) user = out.user;
+        }
+        if (user) {
+            res.cookie('ov_sso', token, SSO_COOKIE);
+            // Its own mark beside it (server/auth/session.js SSO_UNSETTLED_COOKIE): this answer may land after a sign-in
+            // as another account (whose answer took the page's mark away) or a sign-out, and then writes the account
+            // before back with no page left to correct it. Marked, that ov_sso signs no one in until the page that asked
+            // sees it follows the page cookie and settles the mark (public/js/login.js mirrorSsoCookie). It clears that
+            // page's settling (ov_sso_settled) too: written for the ov_sso before, it never counts for this one.
+            // The mark is this answer's own, not only this session's: a page that settles it settles no other answer's,
+            // such as a late one for the same session that lands after a sign-out.
+            mark = markSsoUnsettled(res, token);
+            res.set('Set-Login', 'logged-in');
+        } else {
+            res.clearCookie('ov_sso', { path: '/', sameSite: 'None', secure: true, httpOnly: true });
+            // With no ov_sso left, no mark is needed beside it: the server's unbound one (a page load's refusal) goes
+            // too, so the page can settle. Written with the clear, it never leaves another ov_sso unmarked.
+            clearSsoMark(res);
+            res.set('Set-Login', 'logged-out');
+        }
+        // `mark`: the mark this answer left beside the ov_sso it wrote (null when it cleared ov_sso). The page settles the
+        // mark (ov_sso_settled set to it, never a delete) only while the cookie is still this one: another /sso/sync answer that landed after this one (an
+        // earlier request, late) wrote its own ov_sso and its own mark, and that ov_sso must stay marked.
+        res.json({ ok: true, signed_in: !!user, mark });
+    };
+}
+
+module.exports = { createSsoCheckRoute, createSsoSyncRoute, allowedOrigin, renderCheck };
