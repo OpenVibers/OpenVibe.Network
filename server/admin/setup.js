@@ -1024,10 +1024,12 @@ function createSetupRoutes(opts = {}) {
         const store = await require('../auth/providers/config').forDb(db, baseUrl);
         const ns = locals.notificationService;
         const revise = opts.signinRevise || (ns ? (uid, id, fields) => ns.revise(id, uid, fields) : null);
-        const fps = await require('../operator/alerts').resolveNow(db, require('../auth/providers/watch').SOURCE,
+        // Each close commits with its notification's revision or not at all, so `closed` is exactly what was written
+        // (the audit row says so) and an alert whose close failed is still firing for the next press to close.
+        const result = await require('../operator/alerts').resolveNow(db, require('../auth/providers/watch').SOURCE,
             passed.map((id) => `signin:${id}`), { revise, now: now(), seenBefore: run.startedAt, still: () => store.revision() === run.revision });
-        for (const fp of fps) closed.add(fp.replace(/^signin:/, ''));
-        return { closed, failed: false };
+        for (const fp of result.closed) closed.add(fp.replace(/^signin:/, ''));
+        return { closed, failed: result.failed.length > 0 };
     }
     r.post('/sign-in-check', async (req, res) => {
         try {
@@ -1045,7 +1047,11 @@ function createSetupRoutes(opts = {}) {
             const run = signinCheck;
             const out = await run.promise;
             // Once per check: a press that joined it gets the same closed set.
-            if (!run.closing) run.closing = closeSigninAlerts(db, baseUrl, run, out, locals).catch((err) => {
+            // One that failed is tried again by the next press that joins this check.
+            if (!run.closing) run.closing = closeSigninAlerts(db, baseUrl, run, out, locals).then((r) => {
+                if (r.failed) run.closing = null;
+                return r;
+            }, (err) => {
                 run.closing = null;
                 log.warn(`[Setup] sign-in alerts not closed: ${String(err && err.message || err).split('\n')[0].slice(0, 160)}`);
                 return { closed: new Set(), failed: true };

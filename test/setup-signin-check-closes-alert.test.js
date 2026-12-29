@@ -63,7 +63,11 @@ const { createSetupRoutes } = require('../server/admin/setup');
     const sent = [];
     const revised = [];
     const notify = async (uid, n) => { sent.push({ uid, ...n }); return { id: `n${sent.length}` }; };
-    const revise = async (uid, id, fields) => { revised.push({ uid, id, ...fields }); return true; };
+    let reviseFails = false;
+    const revise = async (uid, id, fields) => {
+        if (reviseFails) throw new Error('notifications went away');
+        revised.push({ uid, id, ...fields }); return true;
+    };
     const watch = watchLib.createWatch({ db, baseUrl: BASE, fetch: google, notify, revise, env, now: () => clock });
     const otherWatch = watchLib.createWatch({ db, baseUrl: BASE, fetch: googleDown, notify, revise, env, now: () => clock });
 
@@ -187,6 +191,44 @@ const { createSetupRoutes } = require('../server/admin/setup');
     assert.equal(body.alerts_not_closed, undefined);
     assert.equal((await alertRow()).state, 'resolved');
 
+    // ── The close commits but what follows it fails (reading the row back, or revising its notification): the close is
+    // undone with it, so the alert and its notification still say firing, the audit says nothing closed, and the next
+    // press finishes both. Before, the row stayed resolved with its notification still firing, and no press fixed it. ──
+    const lastAudit = async () => JSON.parse((await db.prepare("SELECT details FROM audit_log WHERE action = 'setup_signin_check' ORDER BY id DESC LIMIT 1").get()).details);
+    const noticeIds = async () => JSON.parse((await db.prepare("SELECT notices FROM operator_alerts WHERE fingerprint = 'signin:google'").get()).notices || '[]').map(([, id]) => id);
+    const realPrepare = db.prepare;
+    for (const breaks of ['the read after the close', 'the notification revision']) {
+        await openAlert(otherWatch);
+        const ids = await noticeIds();
+        assert.ok(ids.length, 'the open alert has its notification');
+        const revisedAt = revised.length;
+        if (breaks === 'the read after the close') {
+            db.prepare = function (sql) {
+                if (/^SELECT \* FROM operator_alerts WHERE source = \? AND fingerprint = \?$/.test(String(sql).trim())) return { get: async () => { throw new Error('connection reset'); } };
+                return realPrepare.apply(this, arguments);
+            };
+        } else reviseFails = true;
+        const warned = console.warn; console.warn = () => {};
+        clock += 60 * 1000;
+        body = await press();
+        console.warn = warned;
+        db.prepare = realPrepare; reviseFails = false;
+        assert.equal(body.apps[0].ok, true, `${breaks}: the check passed`);
+        assert.equal(body.apps[0].alert_closed, false, `${breaks}: not shown as closed`);
+        assert.equal(body.alerts_not_closed, true, `${breaks}: the answer says the close failed`);
+        assert.equal((await alertRow()).state, 'firing', `${breaks}: the close is undone, so a retry can finish it`);
+        assert.equal(revised.length, revisedAt, `${breaks}: the notification is untouched`);
+        assert.deepEqual((await lastAudit()).closed, [], `${breaks}: the audit names no close, and none was written`);
+        clock += 60 * 1000;
+        body = await press();
+        assert.equal(body.apps[0].alert_closed, true, `${breaks}: the next press closes it`);
+        assert.equal(body.alerts_not_closed, undefined);
+        assert.equal((await alertRow()).state, 'resolved');
+        assert.deepEqual(revised.slice(revisedAt).map((x) => x.id), ids, `${breaks}: and turns its own notification to Resolved`);
+        assert.match(revised[revised.length - 1].title, /^Resolved: /);
+        assert.deepEqual((await lastAudit()).closed, ['google'], `${breaks}: the audit names the committed close`);
+    }
+
     // ── Two presses at once share one check and one close ──
     await openAlert(otherWatch);
     clock += 60 * 1000;
@@ -247,7 +289,7 @@ const { createSetupRoutes } = require('../server/admin/setup');
     const pending = unknownWatch.run();
     await until(() => unknownAsked === 1, 'the watch asks about Google');
     clock += 1000;
-    assert.deepEqual(await alertsLib.resolveNow(db, watchLib.SOURCE, ['signin:google'], { revise, now: clock, seenBefore: clock }), ['signin:google']);
+    assert.deepEqual(await alertsLib.resolveNow(db, watchLib.SOURCE, ['signin:google'], { revise, now: clock, seenBefore: clock }), { closed: ['signin:google'], failed: [] });
     const revisedAtClose = revised.length;
     unknownGate.open();
     w = await pending;
@@ -259,10 +301,10 @@ const { createSetupRoutes } = require('../server/admin/setup');
     // ── resolveNow's guard, directly: an alert reported after the pass began (last_seen_at) is not closed by it ──
     await setSecret('google-secret-broken');
     await openAlert(otherWatch);
-    assert.deepEqual(await alertsLib.resolveNow(db, watchLib.SOURCE, ['signin:google'], { now: clock + 1, seenBefore: clock - 1 }), [],
+    assert.deepEqual(await alertsLib.resolveNow(db, watchLib.SOURCE, ['signin:google'], { now: clock + 1, seenBefore: clock - 1 }), { closed: [], failed: [] },
         'reported after the pass began: stays open');
     assert.equal((await alertRow()).state, 'firing');
-    assert.deepEqual(await alertsLib.resolveNow(db, watchLib.SOURCE, ['signin:google'], { now: clock + 1, seenBefore: clock, still: () => false }), [],
+    assert.deepEqual(await alertsLib.resolveNow(db, watchLib.SOURCE, ['signin:google'], { now: clock + 1, seenBefore: clock, still: () => false }), { closed: [], failed: [] },
         'a pass that no longer holds closes nothing');
     assert.equal((await alertRow()).state, 'firing');
     srv.close();

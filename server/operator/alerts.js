@@ -354,27 +354,39 @@ function resolvedFields(a, prev, now) {
  * (Setup's "Check all now" for the sign-in key watch). Only an alert that is still firing and was last reported failing
  * no later than `seenBefore` (when the passing check began) closes: a report made since then is newer than the pass,
  * so it stays open. `still()`, asked right before each close, says the pass still holds (false: nothing more closes).
- * Its notifications are revised to Resolved, as receive() does. → the fingerprints closed.
+ * Each close and the revision of its notifications to Resolved are one transaction, under the lock receive() takes:
+ * if any part fails, nothing of that alert is written, so it stays firing with its notification as it was and the next
+ * try (another press, or the source's next passing report) closes both. → { closed, failed }: the fingerprints whose
+ * close committed, and those whose close was undone.
  */
 async function resolveNow(db, source, fingerprints, { revise = null, now = Date.now(), seenBefore = now, still = null } = {}) {
     const closed = [];
-    const close = db.prepare("UPDATE operator_alerts SET state = 'resolved', resolved_at = ? WHERE source = ? AND fingerprint = ? AND state = 'firing' AND last_seen_at <= ?");
-    const read = db.prepare('SELECT * FROM operator_alerts WHERE source = ? AND fingerprint = ?');
+    const failed = [];
     for (const fp of fingerprints) {
-        if (still && !still()) break;
-        const out = await close.run(now, source, fp, seenBefore);
-        if (!out || !Number(out.changes)) continue;
-        const row = await read.get(source, fp);
-        closed.push(fp);
-        if (!row || row.severity === 'info' || typeof revise !== 'function') continue;
-        let notices = [];
-        try { notices = JSON.parse(row.notices || '[]'); } catch { notices = []; }
-        const fields = resolvedFields(row, { ...row, opened_at: Number(row.opened_at) || now, reopened: Number(row.reopened) || 0 }, now);
-        for (const [uid, id] of notices) {
-            try { await revise(uid, id, fields); } catch (e) { console.warn('[operator-alerts] revise failed:', e.message); }
+        try {
+            if (still && !still()) break;
+            const done = await db.tx(async () => {
+                await db.prepare('SELECT pg_advisory_xact_lock(hashtext(?::text)) AS locked').get(`network.operator-alerts:${source}`);
+                const out = await db.prepare("UPDATE operator_alerts SET state = 'resolved', resolved_at = ? WHERE source = ? AND fingerprint = ? AND state = 'firing' AND last_seen_at <= ?")
+                    .run(now, source, fp, seenBefore);
+                if (!out || !Number(out.changes)) return false;
+                const row = await db.prepare('SELECT * FROM operator_alerts WHERE source = ? AND fingerprint = ?').get(source, fp);
+                if (!row) throw new Error('the closed alert could not be read back');
+                if (row.severity === 'info' || typeof revise !== 'function') return true;
+                let notices = [];
+                try { notices = JSON.parse(row.notices || '[]'); } catch { notices = []; }
+                const fields = resolvedFields(row, { ...row, opened_at: Number(row.opened_at) || now, reopened: Number(row.reopened) || 0 }, now);
+                // A failed revision undoes the close: a resolved alert never keeps a notification that still says firing.
+                for (const [uid, id] of notices) await revise(uid, id, fields);
+                return true;
+            });
+            if (done) closed.push(fp);
+        } catch (e) {
+            failed.push(fp);
+            console.warn('[operator-alerts] close failed, nothing written:', String(e && e.message || e).split('\n')[0].slice(0, 160));
         }
     }
-    return closed;
+    return { closed, failed };
 }
 
 /** Firing and recently resolved alerts, newest first (the admin view and /status). */
