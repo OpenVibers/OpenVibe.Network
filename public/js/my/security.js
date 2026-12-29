@@ -763,8 +763,11 @@ async function blockPerson(e) {
     const status = document.getElementById('blocks-status');
     const name = input.value.trim().replace(/^@/, '');
     if (!name) return;
+    // As the header's account, like the list it adds to: with B made active in another tab, A's form blocks nobody for B.
+    const token = securityReadToken('blocks-list', '');
+    if (!token) return;
     try {
-        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(name), { method: 'PUT' });
+        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(name), { method: 'PUT', token });
         if (status) status.textContent = `Blocked @${name}.`;
         input.value = '';
     } catch (err) {
@@ -774,9 +777,13 @@ async function blockPerson(e) {
 }
 async function unblockPerson(b, btn) {
     const status = document.getElementById('blocks-status');
+    // The Unblock of A's list goes as A or not at all: as B (made active in another tab) it would lift B's block of the
+    // same person.
+    const token = securityReadToken('blocks-list', '');
+    if (!token) return;
     btn.disabled = true;
     try {
-        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(b.subject), { method: 'DELETE' });
+        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(b.subject), { method: 'DELETE', token });
         if (status) status.textContent = `Unblocked ${b.username ? '@' + (b.display_name || b.username) : 'that account'}.`;
     } catch (e) {
         if (status) status.textContent = e.status === 404 ? 'Already unblocked.' : 'Could not unblock. Try again.';
@@ -785,26 +792,35 @@ async function unblockPerson(b, btn) {
 }
 
 async function revokeSession(id, btn) {
+    const token = securityReadToken('sessions-list', '');
+    if (!token) return;
     if (btn) btn.disabled = true;   // one press, one revoke
-    try { await apiFetch('/api/auth/sessions/' + encodeURIComponent(id), { method: 'DELETE' }); loadSessions(); }
+    try { await apiFetch('/api/auth/sessions/' + encodeURIComponent(id), { method: 'DELETE', token }); loadSessions(); }
     catch (err) { if (btn) btn.disabled = false; alert('Error: ' + err.message); }
 }
 
 async function revokeAllSessions() {
     if (!confirm('Sign out every other device? They will need to sign in again. You stay signed in here.')) return;
+    // A's page signs out A's other devices, never those of B (made active in another tab).
+    const token = securityReadToken('sessions-list', '');
+    if (!token) return;
     try {
-        const sentWith = getAuthToken();
-        const data = await apiFetch('/api/auth/sessions', { method: 'DELETE' });
-        if (data.token) {
-            // This page's own account, its token renewed here: still the header's, so the list below reads (a page
-            // without an account list knows its account only by that token, securityReadToken).
-            if (typeof myPageAccount !== 'undefined' && myPageAccount && myPageAccount.token === sentWith) myPageAccount = { ...myPageAccount, token: data.token };
-            localStorage.setItem('ov_token', data.token);
-            document.cookie = `ov_token=${data.token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
-        }
+        const data = await apiFetch('/api/auth/sessions', { method: 'DELETE', token });
+        keepRenewedToken(data.token);
         loadSessions();
         alert('Signed out everywhere else.');
     } catch (err) { alert('Error: ' + err.message); }
+}
+
+// A fresh token for this page's own account (Sign out other devices, a password change: every older one has ended),
+// from a request sent with the header's account's token (notifAccountToken). It stays the header's account: a page
+// without an account list knows its account only by that token, so the page keeps the new one too, or the next read
+// of a card (the blocks list after a Block) would take the renewal for another tab's switch and offer Reload.
+function keepRenewedToken(token) {
+    if (!token) return;
+    if (typeof myPageAccount !== 'undefined' && myPageAccount) myPageAccount = { ...myPageAccount, token };
+    localStorage.setItem('ov_token', token);
+    document.cookie = `ov_token=${token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
 }
 
 // Signed-in apps (public OAuth clients; the extension's Dock sign-in)
@@ -947,13 +963,16 @@ document.getElementById('password-form').addEventListener('submit', async (e) =>
     if (isAnonSession()) { alert('Anonymous identities do not have passwords.'); return; }
     const newPw = document.getElementById('sec-new-pw').value;
     if (newPw !== document.getElementById('sec-confirm-pw').value) { alert('Passwords do not match'); return; }
+    // The header's account's password: with B made active in another tab, nothing is sent.
+    if (typeof myPageAccount === 'undefined' || !myPageAccount) { alert('Your account is still loading. Try again in a moment.'); return; }
+    const token = notifAccountToken();
+    if (!token) { alert('You switched accounts in another tab. Reload this page to change your password.'); return; }
     try {
-        const data = await apiFetch('/api/auth/change-password', { method: 'POST', body: JSON.stringify({
+        const data = await apiFetch('/api/auth/change-password', { method: 'POST', token, body: JSON.stringify({
             current_password: document.getElementById('sec-current-pw').value,
             new_password: newPw,
         })});
-        localStorage.setItem('ov_token', data.token);
-        document.cookie = `ov_token=${data.token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
+        keepRenewedToken(data.token);
         alert(data.message || 'Password changed!');
         document.getElementById('password-form').reset();
     } catch (err) { alert('Error: ' + err.message); }

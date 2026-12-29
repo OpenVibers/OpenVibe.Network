@@ -11,6 +11,9 @@
 //   4. The same holds for every later read of a card: its Try again after a failed read, and the list's refresh after
 //      an Unblock. "Sign out other devices" renews this page's own token: the list still reads, on a page with no
 //      account list too.
+//   5. A password change renews this page's own token too: a Block right after it still refreshes the list, with no
+//      account list as well. Every action of a card (Block, Unblock, Revoke, Sign out other devices, the password
+//      change) goes as the header's account or not at all: after another tab switched to B, none of them reaches B.
 // The real loadUser, showSection, apiFetch and card loaders run against a fake fetch, DOM and clock.
 //   node test/security-section-on-open.test.js (or npm test -- security-section-on-open)
 const assert = require('assert');
@@ -30,6 +33,11 @@ function fnSource(src, name) {
     return start < 0 ? '' : src.slice(start, src.indexOf('\n}\n', start) + 3);
 }
 const line = (src, re) => (src.match(re) || [''])[0];
+// The password form's submit handler, registered at the top level of security.js.
+const passwordForm = (() => {
+    const start = security.indexOf("document.getElementById('password-form').addEventListener('submit'");
+    return start < 0 ? '' : security.slice(start, security.indexOf('\n});\n', start) + 5);
+})();
 
 class Node {
     constructor(tag, id) {
@@ -62,6 +70,8 @@ function page({ holdMe = false, noAccountList = false, holdSecurity = false } = 
         openvibe_accounts: JSON.stringify([{ id: 11, token: 'tok-A' }, { id: 22, token: 'tok-B' }]) };
     const els = {};
     for (const id of CARDS) els[id] = new Node('div', id);
+    for (const id of ['sec-current-pw', 'sec-new-pw', 'sec-confirm-pw', 'block-username', 'blocks-status']) els[id] = new Node('input', id);
+    els['password-form'] = Object.assign(new Node('form', 'password-form'), { reset() {} });
     els['mfa-settings'].hidden = els['passkey-settings'].hidden = true;
     const sections = ['profile', 'security', 'themes'].map((s) => (els['sec-' + s] = new Node('div', 'sec-' + s)));
     const requests = [];
@@ -92,7 +102,11 @@ function page({ holdMe = false, noAccountList = false, holdSecurity = false } = 
             const p = String(url).replace('https://openvibe.network', '');
             const method = opts.method || 'GET';
             requests.push({ path: p, method, token: String((opts.headers || {}).Authorization || '').replace('Bearer ', '') });
-            if (method !== 'GET') return answer(method === 'DELETE' && p === '/api/auth/sessions' ? { ok: true, token: 'tok-A2' } : { ok: true });
+            if (method !== 'GET') {
+                if (method === 'DELETE' && p === '/api/auth/sessions') return answer({ ok: true, token: 'tok-A2' });
+                if (method === 'POST' && p === '/api/auth/change-password') return answer({ ok: true, token: 'tok-A3', message: 'Password changed!' });
+                return answer({ ok: true });
+            }
             if (fail[p] > 0) { fail[p]--; return { ok: false, status: 503, headers: { get: () => null }, json: async () => ({ error: 'busy' }) }; }
             if (p === '/api/auth/me') {
                 const me = answer({ user: { id: 11, username: 'a' }, features: {} });
@@ -113,7 +127,8 @@ function page({ holdMe = false, noAccountList = false, holdSecurity = false } = 
         line(security, /^const NOTIF_SWITCHED = .*$/m), line(security, /^const SECURITY_FIRST_WAIT_MS = .*$/m),
         line(security, /^let securitySectionLoad = .*$/m),
         ...['notifAccountToken', 'loadSecuritySection', 'loadSecurityCards', 'securityReadToken', 'showSecuritySwitched', 'loadSessions', 'loadApps', 'loadBlocks',
-            'unblockPerson', 'revokeAllSessions'].map((n) => fnSource(security, n)),
+            'unblockPerson', 'blockPerson', 'revokeSession', 'revokeAllSessions', 'keepRenewedToken'].map((n) => fnSource(security, n)),
+        passwordForm,
         read('public/js/my/mfa.js'), read('public/js/my/passkeys.js'), fnSource(profile, 'loadUser'),
     ].join('\n');
     vm.createContext(ctx);
@@ -313,6 +328,63 @@ cases.push(['"Sign out other devices" renews this page\'s token: the list reads 
         assert.deepStrictEqual(again.map((r) => r.token), ['tok-A', 'tok-A2'], `the list reads with the renewed token (account list: ${!noAccountList})`);
         assert.strictEqual(p.els['sessions-list'].textContent, 'No active sessions.');
     }
+}]);
+const submitPassword = (p) => {
+    Object.assign(p.els['sec-current-pw'], { value: 'old-secret' });
+    Object.assign(p.els['sec-new-pw'], { value: 'new-secret' });
+    Object.assign(p.els['sec-confirm-pw'], { value: 'new-secret' });
+    return Promise.all(p.els['password-form'].listeners.submit.map((fn) => fn({ preventDefault() {} })));
+};
+cases.push(['a password change renews this page\'s token: a Block right after it still refreshes the list', async () => {
+    for (const noAccountList of [true, false]) {
+        const p = page({ noAccountList });
+        p.els['sec-security'].classList.add('active');
+        await p.ctx.loadUser();
+        p.releasePageReads();
+        await flush();
+        once(p, 'tok-A');
+        await submitPassword(p);
+        await flush();
+        const change = p.requests.filter((r) => r.path === '/api/auth/change-password');
+        assert.deepStrictEqual(change.map((r) => [r.method, r.token]), [['POST', 'tok-A']], 'the password change goes as A');
+        assert.strictEqual(p.store.ov_token, 'tok-A3', 'the new token is kept');
+        p.els['block-username'].value = '@carol';
+        await p.ctx.blockPerson({ preventDefault() {} });
+        await flush();
+        const put = p.requests.filter((r) => r.method === 'PUT');
+        assert.deepStrictEqual(put.map((r) => [r.path, r.token]), [['/api/v1/me/blocks/carol', 'tok-A3']], 'the Block goes as A, renewed');
+        const lists = p.securityReads().filter((r) => r.path === '/api/v1/me/blocks');
+        assert.deepStrictEqual(lists.map((r) => r.token), ['tok-A', 'tok-A3'], `the list is read again after the Block (account list: ${!noAccountList})`);
+        assert.strictEqual(p.els['blocks-list'].textContent, 'You have not blocked anyone.', 'the list, not Reload');
+    }
+}]);
+cases.push(['after another tab switched to account B, no action of A\'s cards reaches B', async () => {
+    const p = page();
+    p.els['sec-profile'].classList.add('active');
+    await p.ctx.loadUser();
+    p.releasePageReads();
+    await flush();
+    p.bodies['/api/v1/me/blocks'] = { blocks: [{ subject: 'usr_01JABCDEFGHJKMNPQRSTVWXYZ0', username: 'carol', blocked_at: '2026-12-01T00:00:00Z' }] };
+    p.show('security');
+    await flush();
+    const unblock = p.els['blocks-list'].find((n) => n.textContent === 'Unblock');
+    assert.ok(unblock, 'A\'s block of carol is listed');
+    Object.assign(p.store, { ov_token: 'tok-B', openvibe_active_account: '22' });
+    const before = p.requests.length;
+    unblock.listeners.click.forEach((fn) => fn());
+    await flush();
+    p.els['block-username'].value = 'dave';
+    await p.ctx.blockPerson({ preventDefault() {} });
+    await p.ctx.revokeSession('7', null);
+    await p.ctx.revokeAllSessions();
+    await submitPassword(p);
+    await flush();
+    const sent = p.requests.slice(before);
+    assert.deepStrictEqual(sent.filter((r) => r.token === 'tok-B').map((r) => `${r.method} ${r.path}`), [], 'nothing goes as B');
+    assert.deepStrictEqual(sent.map((r) => `${r.method} ${r.path}`), [], 'nothing is sent at all');
+    assert.strictEqual(p.store.ov_token, 'tok-B', 'B\'s token is left as it is');
+    switched(p, 'blocks-list');
+    switched(p, 'sessions-list');
 }]);
 
 (async () => {
