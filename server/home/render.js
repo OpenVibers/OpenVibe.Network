@@ -177,6 +177,8 @@ function heroShowcase(a) {
     });
 }
 const BELT_SCRIPT = fs.readFileSync(path.join(__dirname, 'belt-client.js'), 'utf8');
+// The home rests when nobody is there (rest-client.js): inlined at the top of <body>, before the showcase reads it.
+const REST_SCRIPT = fs.readFileSync(path.join(__dirname, 'rest-client.js'), 'utf8');
 /** A static, scrollable list of every open site. The browser may animate copies, never the only links. */
 function belt() {
     const sites = LISTED.filter((site) => site.status === 'open');
@@ -373,6 +375,7 @@ const CSS = `
 .home-more{margin:14px 0 0;font-size:13.5px}.home-more a{font-weight:600;color:var(--accent-light,#60a5fa);text-decoration:none}
 .now>h2{display:flex;align-items:center;gap:10px}.now-dot{position:relative;width:10px;height:10px;border-radius:50%;background:var(--live-red,#ef4444)}
 .now-dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:rgba(239,68,68,.6);pointer-events:none;animation:now-pulse 2s infinite}
+body.is-resting .now-dot::after{animation:none}
 @keyframes now-pulse{0%{transform:scale(1);opacity:1}70%,100%{transform:scale(3);opacity:0}}
 .now-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));margin-top:14px}
 .now-col{display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:16px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg-secondary,#111826);min-width:0}
@@ -661,7 +664,7 @@ function render({ releaseId = '', paymentsOpen = false } = {}) {
     // its last cascade position without duplicating that block in every page.
     const appCss = ovIcons.APP_CSS || '', fullCss = ovIcons.CSS || '';
     const iconCss = (appCss && fullCss.startsWith(appCss) ? fullCss.slice(appCss.length) : fullCss) + appCss;
-    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'), { iconSizes: false })).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity, paymentsOpen)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${iconCss}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${summary.head}\n${boost.meta(releaseId)}\n</head>`);
+    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'), { iconSizes: false })).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity, paymentsOpen)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replace('<!--OV:REST-->', () => `<script id="home-rest-script">${REST_SCRIPT}</script>`).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${iconCss}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${summary.head}\n${boost.meta(releaseId)}\n</head>`);
     pageCache = { key, html, etag: '"' + crypto.createHash('sha1').update(html).digest('base64url').slice(0, 20) + '"' };
     return pageCache;
 }
