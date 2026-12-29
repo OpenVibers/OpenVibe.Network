@@ -782,15 +782,30 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
     router.put('/users/:id/ban', async (req, res) => {
         try {
             const { banned, reason } = req.body;
-            const target = await db.prepare('SELECT subject_id, role FROM users WHERE id = ?').get(req.params.id);
-            if (!target) return res.status(404).json({ ok: false, error: 'User not found' });
-            if (protectedOwner(target)) return res.status(403).json({ ok: false, error: 'Transfer ownership before moderating this account' });
-            await db.prepare('UPDATE users SET is_banned = ?, ban_reason = ? WHERE id = ?').run(banned ? 1 : 0, reason || null, req.params.id);
-            await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(
-                req.user.id, banned ? 'user_ban' : 'user_unban', JSON.stringify({ targetId: req.params.id, reason })
-            );
-            // A ban ends the person's tokens on every site at once (network.user.token_valid_after).
-            if (banned) { await revocation.revokeTokens(db, Number(req.params.id), { reason: 'banned', actor: staffActor(req.user) }); revocation.kick(db); }
+            // Lifting a network-wide ban and banning an admin are the owner's alone (the owner, 2026-11-13; the role
+            // route above and Live's site-wide unban in service-proxies.js say the same). The owner is read again and
+            // the target locked, so a role or ban changed while this waited is the one decided on.
+            const result = await db.tx(async (t) => {
+                const target = await t.prepare('SELECT id, subject_id, role FROM users WHERE id = ? FOR UPDATE').get(req.params.id);
+                if (!target) return 404;
+                if (protectedOwner(target)) return 'owner';
+                if (!banned || target.role === 'admin') {
+                    const actor = await t.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+                    if (!isOwner(actor)) return banned ? 'admin' : 'unban';
+                }
+                await t.prepare('UPDATE users SET is_banned = ?, ban_reason = ? WHERE id = ?').run(banned ? 1 : 0, reason || null, target.id);
+                await t.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(
+                    req.user.id, banned ? 'user_ban' : 'user_unban', JSON.stringify({ targetId: req.params.id, reason })
+                );
+                // A ban ends the person's tokens on every site at once (network.user.token_valid_after), in the same commit.
+                if (banned) await revocation.revokeTokens(t, target.id, { reason: 'banned', actor: staffActor(req.user) });
+                return 200;
+            });
+            if (result === 404) return res.status(404).json({ ok: false, error: 'User not found' });
+            if (result === 'owner') return res.status(403).json({ ok: false, error: 'Transfer ownership before moderating this account' });
+            if (result === 'unban') return res.status(403).json({ ok: false, error: 'Only the owner can lift a network-wide ban', code: 'owner_only' });
+            if (result === 'admin') return res.status(403).json({ ok: false, error: 'Only the owner can ban an admin', code: 'owner_only' });
+            if (banned) revocation.kick(db);
 
             // Notify the user
             if (banned) {
@@ -886,6 +901,7 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
             const anonCount = (await db.prepare('SELECT COUNT(*) as cnt FROM anon_users').get()).cnt;
             const sessionCount = (await db.prepare('SELECT COUNT(*) as cnt FROM user_sessions WHERE is_active = 1').get()).cnt;
             const emailStatus = await emailService.getStatus();
+            const helpQueue = await db.prepare('SELECT needs_reply, oldest_waiting_at, tickets, updated_at FROM help_queue_status WHERE id = 1').get();
 
             res.json({
                 ok: true,
@@ -895,6 +911,8 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
                     active_sessions: sessionCount,
                     total_notifications: notifCount,
                     unread_notifications: unreadCount,
+                    help_queue: helpQueue ? { needs_reply: helpQueue.needs_reply, oldest_waiting_at: helpQueue.oldest_waiting_at,
+                        tickets: JSON.parse(helpQueue.tickets), updated_at: helpQueue.updated_at } : null,
                     email_enabled: emailStatus.enabled,
                     uptime: process.uptime(),
                     memory: process.memoryUsage(),

@@ -177,7 +177,7 @@ const browserAlert = {
         const bc = alerts.browserCheck(browserAlert);
         assert.strictEqual(bc.title, 'openvibe.domains: 1 problem found by the browser check');
         assert.strictEqual(bc.message, 'After release 74bdff4, the automatic check of openvibe.domains found a problem on the page /. Two fold headings have no name a screen reader can say (#dev-fold, #faq-fold).');
-        assert.deepStrictEqual(bc.facts.map((f) => f.label), ['Site', 'Page', 'What', 'Where', 'Release', 'Checked', 'Failing since']);
+        assert.deepStrictEqual(bc.facts.map((f) => f.label), ['Site', 'Page', 'What', 'Rule', 'Impact', 'Where', 'Release', 'Checked', 'Failing since']);
         assert.deepStrictEqual(bc.facts.find((f) => f.label === 'Page'), { label: 'Page', value: '/', href: 'https://openvibe.domains/' });
         assert.deepStrictEqual(bc.facts.find((f) => f.label === 'Release'), { label: 'Release', value: '74bdff4', href: browserAlert.release_url });
         assert.deepStrictEqual(bc.actions.map((a) => a.label), ['Open the page', 'See the release', 'What this rule means']);

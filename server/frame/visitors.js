@@ -7,18 +7,29 @@
  *
  *   createVisitors({ db, now, load, save }) → {
  *     seen({ ip, ua, host, dnt })   one page view's visitor: counted once per site and day (false when not counted)
+ *     person({ ip, ua, dnt, member })  the same browser once a day across every site (the row GUESTS, no site's own): a
+ *                                   signed-in one (member) leaves that row, because its heartbeat counts it
  *     byDay(sinceDay)               [{ day, host, n }]: the rolled-up days and today's live count
  *     rollup(today)                 folds every earlier day's hashes into frame_visitor_days and deletes them
  *   }
+ *   guestsOn(db, day)               how many browsers person() holds for that day; a restart keeps them
  *
- * Privacy: a visitor is an HMAC of the day's random salt over the address, the browser and the host. The salt is kept
+ * Privacy: a visitor is an HMAC of the day's random salt over the address, the browser and the host (or GUESTS). The salt is kept
  * only for its own day (frame_cache, so a restart keeps the count), the hashes only until the day is over, and Do Not
  * Track or Global Privacy Control leave the visitor uncounted (the page view itself is counted as before). Nothing is
  * stored that could be joined to a person, an account or another day.
  */
 const crypto = require('crypto');
 
+// Not a host name, so no site's count can ever include it.
+const GUESTS = '*guests';
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
+
+/** The day's distinct browsers that were not signed in, on any site. */
+async function guestsOn(db, day) {
+    const row = await db.prepare('SELECT COUNT(*)::int AS n FROM frame_visitors WHERE day = ? AND host = ?').get(day, GUESTS);
+    return Number(row && row.n) || 0;
+}
 
 function createVisitors({ db, now = () => Date.now(), load = null, save = null } = {}) {
     let salt = null;   // { day, key }
@@ -53,15 +64,25 @@ function createVisitors({ db, now = () => Date.now(), load = null, save = null }
         return true;
     }
 
-    async function byDay(since) {
-        return db.prepare(`SELECT day, host, visitors::bigint AS n FROM frame_visitor_days WHERE day >= ?
-            UNION ALL SELECT day, host, COUNT(*)::bigint AS n FROM frame_visitors WHERE day >= ? GROUP BY day, host`).all(since, since);
+    async function person({ ip, ua, dnt, member = false } = {}) {
+        if (dnt) return false;
+        const day = dayOf(now());
+        const key = await saltFor(day);
+        const v = crypto.createHmac('sha256', key).update(`${ip || ''}\n${ua || ''}\n${GUESTS}`).digest('base64url').slice(0, 22);
+        if (member) await db.prepare('DELETE FROM frame_visitors WHERE day = ? AND host = ? AND v = ?').run(day, GUESTS, v);
+        else await db.prepare('INSERT INTO frame_visitors (day, host, v) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(day, GUESTS, v);
+        return !member;
     }
 
-    return { seen, byDay, rollup };
+    async function byDay(since) {
+        return db.prepare(`SELECT day, host, visitors::bigint AS n FROM frame_visitor_days WHERE day >= ? AND host <> '${GUESTS}'
+            UNION ALL SELECT day, host, COUNT(*)::bigint AS n FROM frame_visitors WHERE day >= ? AND host <> '${GUESTS}' GROUP BY day, host`).all(since, since);
+    }
+
+    return { seen, person, byDay, rollup };
 }
 
 /** Do Not Track or Global Privacy Control on the request. */
 const declined = (req) => String((req.headers && (req.headers.dnt || '')) || '') === '1' || String((req.headers && req.headers['sec-gpc']) || '') === '1';
 
-module.exports = { createVisitors, declined, dayOf };
+module.exports = { createVisitors, guestsOn, declined, dayOf };

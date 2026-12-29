@@ -258,6 +258,7 @@ const secretsSeen = [];
         r = await api('owner', 'POST', `/${P}/api-keys`, { name: 'Live key', app_id: LIVE_APP, scopes: ['ai.inference'], environment: 'live' });
         assert.strictEqual(r.status, 201, r.text);
         const LIVE_KEY = r.body.api_key;
+        const LIVE_KEY_ID = r.body.id;
         secretsSeen.push(LIVE_KEY);
         x = await exchange(LIVE_KEY, 'openvibe.ai', aiToken);
         assert.strictEqual(x.status, 200, x.text);
@@ -265,6 +266,36 @@ const secretsSeen = [];
         const liveClaims = serviceAuth.verifyServiceToken(x.body.access_token, { publicKey: keys.publicKey, issuer: ISSUER, audience: 'openvibe.ai' });
         assert.ok(liveClaims.ok, 'a production token needs no sandbox opt-in');
         assert.strictEqual(liveClaims.claims.env, 'production');
+
+        // ── Revoke needs the role the key's app needs: developer+ for a sandbox app, admin+ for a live one ──
+        // A viewer lists the keys but revokes none of them, and the live key keeps working.
+        r = await api('viewer', 'GET', `/${P}/api-keys`);
+        assert.strictEqual(r.status, 200, 'a viewer lists the keys');
+        r = await api('viewer', 'POST', `/${P}/api-keys/${LIVE_KEY_ID}/revoke`, {});
+        assert.strictEqual(r.status, 403, 'a viewer does not revoke a live key');
+        assert.strictEqual(r.body.code, 'project.forbidden');
+        r = await api('dev', 'POST', `/${P}/api-keys/${LIVE_KEY_ID}/revoke`, {});
+        assert.strictEqual(r.status, 403, 'a developer does not revoke a live key');
+        assert.strictEqual((await db.prepare('SELECT status FROM dev_api_keys WHERE id = ?').get(LIVE_KEY_ID)).status, 'active');
+        x = await exchange(LIVE_KEY, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 200, 'the live key still works');
+        r = await api('owner', 'POST', `/${P}/api-keys`, { name: 'Dev revokes', app_id: TEST_APP, scopes: ['ai.inference'], environment: 'test' });
+        assert.strictEqual(r.status, 201, r.text);
+        const SANDBOX_KEY_ID = r.body.id;
+        secretsSeen.push(r.body.api_key);
+        r = await api('viewer', 'POST', `/${P}/api-keys/${SANDBOX_KEY_ID}/revoke`, {});
+        assert.strictEqual(r.status, 403, 'a viewer does not revoke a test key');
+        r = await api('dev', 'POST', `/${P}/api-keys/${SANDBOX_KEY_ID}/revoke`, {});
+        assert.strictEqual(r.status, 200, 'a developer revokes a test key');
+        assert.strictEqual(r.body.status, 'revoked');
+        // Staff who are not members revoke any key.
+        r = await api('owner', 'POST', `/${P}/api-keys`, { name: 'Staff revokes', app_id: LIVE_APP, scopes: ['ai.inference'], environment: 'live' });
+        assert.strictEqual(r.status, 201, r.text);
+        const STAFF_KEY_ID = r.body.id;
+        secretsSeen.push(r.body.api_key);
+        r = await api('staff', 'POST', `/${P}/api-keys/${STAFF_KEY_ID}/revoke`, {});
+        assert.strictEqual(r.status, 200, 'staff revoke a live key');
+        assert.strictEqual(r.body.status, 'revoked');
         // A test key belongs to a sandbox app and a live key to a production one.
         r = await api('owner', 'POST', `/${P}/api-keys`, { name: 'Mismatch', app_id: LIVE_APP, scopes: ['ai.inference'], environment: 'test' });
         assert.strictEqual(r.status, 422, r.text);
@@ -305,6 +336,60 @@ const secretsSeen = [];
         x = await exchange(NARROWED, 'openvibe.ai', aiToken);
         assert.strictEqual(x.status, 200, x.text);
         assert.deepStrictEqual(x.body.capability, ['ai.app.run']);
+
+        // ── The exchange holds back what /oauth/token holds back: a sandbox allowance made smaller keeps the row ──
+        // The grant comes from the sandbox allowance alone (no staff allowance), so a smaller DEV_SANDBOX_ALLOWANCE
+        // leaves it `approved`; the exchange must drop it like the mint and the grant labels do.
+        r = await api('owner', 'POST', '', { name: 'Shrinks' });
+        assert.strictEqual(r.status, 201, r.text);
+        const P2 = r.body.id;
+        r = await api('owner', 'POST', `/${P2}/apps`, { name: 'Sandbox app', environment: 'sandbox', type: 'confidential' });
+        assert.strictEqual(r.status, 201, r.text);
+        const SB_APP = r.body.id; const SB_SECRET = r.body.credential.client_secret;
+        app.locals.config.developer.sandboxAllowance = 'ai.app.run';
+        r = await api('owner', 'POST', `/${P2}/apps/${SB_APP}/grants`, { capability: 'ai.app.run' });
+        assert.deepStrictEqual([r.status, r.body.status, r.body.in_tokens], [201, 'approved', true], r.text);
+        r = await api('owner', 'POST', `/${P2}/api-keys`, { name: 'Sandbox key', app_id: SB_APP, scopes: ['ai.inference'], environment: 'test' });
+        assert.strictEqual(r.status, 201, r.text);
+        const SB_KEY = r.body.api_key;
+        secretsSeen.push(SB_KEY, SB_SECRET);
+        const appCap = async () => {
+            const t = await (await fetch(`${base}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ grant_type: 'client_credentials', client_id: SB_APP, client_secret: SB_SECRET, audience: 'openvibe.ai' }) })).json();
+            return t.access_token ? serviceAuth.verifyServiceToken(t.access_token, { publicKey: keys.publicKey, issuer: ISSUER, audience: 'openvibe.ai', acceptSandbox: true }).claims.cap : [];
+        };
+        x = await exchange(SB_KEY, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 200, x.text);
+        assert.deepStrictEqual(x.body.capability, ['ai.app.run']);
+        assert.deepStrictEqual(await appCap(), ['ai.app.run'], 'the app token carries it too');
+        app.locals.config.developer.sandboxAllowance = '';
+        r = await api('owner', 'GET', `/${P2}/apps/${SB_APP}/grants`);
+        assert.deepStrictEqual([r.body.grants[0].status, r.body.grants[0].held_back], ['approved', 'grant.beyond_allowance'], 'the row stays approved');
+        assert.deepStrictEqual(await appCap(), [], 'the app token no longer carries it');
+        x = await exchange(SB_KEY, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 403, `a key whose grant is outside the allowance now mints nothing: ${x.status} ${x.body && x.body.code}`);
+        assert.strictEqual(x.body.code, 'api_key.scope_denied');
+        app.locals.config.developer.sandboxAllowance = 'ai.app.run';
+        x = await exchange(SB_KEY, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 200, `the allowance back, the key works again: ${x.status} ${x.body && x.body.code}`);
+        // openvibe.ai stops taking sandbox tokens: the mint says invalid_target, and the exchange refuses too.
+        app.locals.config.developer.sandboxAudiences = '';
+        assert.deepStrictEqual(await appCap(), [], 'no sandbox app token for an audience that is off');
+        x = await exchange(SB_KEY, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 403, `a sandbox key at an audience that is off: ${x.status} ${x.body && x.body.code}`);
+        assert.strictEqual(x.body.code, 'api_key.scope_denied');
+        app.locals.config.developer.sandboxAudiences = 'openvibe.ai';
+        // The project's policy no longer allows the live app's environment: /oauth/token refuses it, and so does the key.
+        r = await api('staff', 'PUT', `/${P}/environment-policy`, { environment_policy: 'sandbox' });
+        assert.strictEqual(r.status, 200, r.text);
+        x = await exchange(NARROWED, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 403, `a live key of an app its project no longer allows: ${x.status} ${x.body && x.body.code}`);
+        assert.strictEqual(x.body.code, 'api_key.scope_denied');
+        r = await api('staff', 'PUT', `/${P}/environment-policy`, { environment_policy: 'sandbox+production' });
+        assert.strictEqual(r.status, 200, r.text);
+        x = await exchange(NARROWED, 'openvibe.ai', aiToken);
+        assert.strictEqual(x.status, 200, x.text);
+        app.locals.config.developer.sandboxAllowance = '';
 
         // ── The flag: off by default ──
         // A second app with the feature off answers 503 on every new route.

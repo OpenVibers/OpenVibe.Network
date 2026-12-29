@@ -44,10 +44,15 @@ function makeContext() {
     const ctx = {
         console, Promise, JSON, Map, Number, setTimeout,
         isAnonSession: () => false,
+        // The page's account (the header's) is the active one: these saves go with its token.
+        myPageAccount: { active: '1', token: 'tokA', userId: '1' },
+        localStorage: { getItem: (k) => (k === 'openvibe_active_account' ? '1' : null) },
+        getAuthToken: () => 'tokA',
         toast: (msg, kind) => toasts.push({ msg, kind }),
         document: { getElementById: (id) => (id === 'notif-prefs' ? grid : null) },
         apiFetch: (url, opts) => new Promise((resolve, reject) => {
-            if (!opts) {
+            if (opts && opts.method && opts.token !== 'tokA') { reject(new Error('saved with another account\'s token')); return; }
+            if (!opts || !opts.method) {
                 if (ctx.holdGets) { gets.push({ url, resolve, reject }); return; }
                 if (ctx.prefsAnswer instanceof Error) reject(ctx.prefsAnswer);
                 else resolve(JSON.parse(JSON.stringify(ctx.prefsAnswer)));
@@ -257,6 +262,41 @@ function buttonFromHtml(tag) {
         assert.deepStrictEqual(t.live('social', 'push').shows(), { on: true, off: false, checked: 'true' }, 'the confirmed save stands over the older read');
         assert.strictEqual(t.live('social', 'push').state(), '');
         assert.strictEqual(t.toasts.length, 0);
+    }
+
+    // ── 3b. The Email switch shows what the server mails (review of cb39550b) ──────────────────────
+    // runDigests() mails a digest unless Email is explicitly off: with no choice of its own (NULL), picking a digest
+    // is the opt-in. The page used to show that Email switch off, the same as an explicit off that stops the digest,
+    // so "Email off" looked set while the daily email kept coming.
+    {
+        const t = makeContext();
+        t.ctx.prefsAnswer = { preferences: [
+            { category: 'chat', enabled: 1, sound: 1, toasts: 1, email: null, push: null, digest: 'daily', digest_tz: 'Europe/Berlin' },
+            { category: 'social', enabled: 1, sound: 1, toasts: 1, email: '0', push: null, digest: 'daily', digest_tz: 'Europe/Berlin' },
+            { category: 'game', enabled: 1, sound: 1, toasts: 1, email: null, push: null, digest: 'off' },
+        ] };
+        await t.ctx.loadNotifPrefs();
+        assert.deepStrictEqual(t.live('chat', 'email').shows(), { on: true, off: false, checked: 'true' }, 'a digest with no Email choice is mailed: the switch shows on');
+        assert.deepStrictEqual(t.live('social', 'email').shows(), { on: false, off: true, checked: 'false' }, 'Email turned off stops the digest: off');
+        assert.deepStrictEqual(t.live('game', 'email').shows(), { on: false, off: true, checked: 'false' }, 'no digest, no choice: one by one is not mailed');
+        assert.deepStrictEqual(t.live('stream', 'email').shows(), { on: true, off: false, checked: 'true' }, 'go-live mail is on by default');
+
+        // Tapping the shown-on switch saves Email off, which is what stops that digest on the server.
+        t.ctx.togglePref(t.live('chat', 'email'));
+        await flush();
+        assert.deepStrictEqual(t.calls[0].body, { category: 'chat', email: false });
+        t.calls[0].resolve({ ok: true });
+        await flush();
+
+        // Picking a digest changes what Game's Email switch means; the grid is read again and shows it.
+        t.ctx.prefsAnswer.preferences[2].digest = 'weekly';
+        const pick = t.ctx.setDigest({ dataset: { cat: 'game', was: 'off' }, value: 'weekly' });
+        await flush();
+        // (A weekly choice also carries the device's zone, for its 08:00.)
+        assert.deepStrictEqual({ category: t.calls[1].body.category, digest: t.calls[1].body.digest }, { category: 'game', digest: 'weekly' });
+        t.calls[1].resolve({ ok: true });
+        await pick;
+        assert.deepStrictEqual(t.live('game', 'email').shows(), { on: true, off: false, checked: 'true' }, 'after picking Weekly, Game\'s Email shows on');
     }
 
     // ── 4. The help text says what each switch does ────────────────────────────────────────────────

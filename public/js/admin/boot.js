@@ -14,6 +14,7 @@ const tabLoaders = {
     lineage: () => loadLineage(),
     bans: loadBans,
     'flagged-speech': () => loadFlaggedSpeech(),
+    'user-reports': () => loadUserReports(),
     'archive-requests': () => loadArchiveRemovalRequests(),
     'chat-logs': () => {}, // manual search
     moderators: loadModerators,
@@ -33,7 +34,8 @@ const tabLoaders = {
     activity: () => loadActivity(true),
     grants: () => loadGrants(),
     themes: () => loadThemeReview(),
-    checklist: () => loadOperatorChecklist(),
+    'term-requests': () => loadTermRequests(),
+    checklist: () => { loadOperatorChecklist(); loadBrandProfiles(); },
     eventsops: () => loadDeliveries(),
     analytics: loadAnalytics,
     domains: loadDomains,
@@ -104,7 +106,10 @@ async function loadReviewCount() {
         const days = Number(r.oldest_days);
         const old = Number.isFinite(days) && days >= 7;
         badge.textContent = n > 999 ? '999+' : String(n);
-        const say = `${n} waiting for review${Number.isFinite(days) && days > 0 ? `, the oldest for ${days} day${days === 1 ? '' : 's'}` : ''}`;
+        // App access requests (counts.grants) are a project owner's or admin's to decide, so the label names them apart.
+        const grants = Number(r.counts && r.counts.grants) || 0;
+        const apps = grants > 0 ? ` (${grants === n ? (grants === 1 ? 'an app access request' : 'all app access requests') : `${grants} app access request${grants === 1 ? '' : 's'}`})` : '';
+        const say = `${n} waiting for review${apps}${Number.isFinite(days) && days > 0 ? `, the oldest for ${days} day${days === 1 ? '' : 's'}` : ''}`;
         badge.title = say;
         badge.setAttribute('aria-label', say);
         badge.classList.toggle('is-old', old);
@@ -114,13 +119,21 @@ async function loadReviewCount() {
 
 async function init() {
     if (!token) { _adminLoginRedirect(); return; }
+    if (window.OpenVibeAdminStyleReady) await window.OpenVibeAdminStyleReady;
+    const reveal = () => {
+        if (!window.OpenVibeAdminStyleReady) return;
+        for (const el of document.querySelectorAll('#navbar-mount,body>.page,#toast-container')) el.style.removeProperty('visibility');
+        document.getElementById('admin-style-skeleton').hidden = true;
+        document.documentElement.dataset.adminBoot = 'ready';
+    };
     try {
         await _bootAdmin();
+        reveal();
     } catch (e) {
         // Invalid/expired token → try one silent refresh, then retry; if that fails,
         // send the user through the OAuth login instead of showing a dead-end error.
         if (await _adminTryRefresh()) {
-            try { await _bootAdmin(); return; } catch { /* fall through to login */ }
+            try { await _bootAdmin(); reveal(); return; } catch { /* fall through to login */ }
         }
         _adminLoginRedirect();
     }

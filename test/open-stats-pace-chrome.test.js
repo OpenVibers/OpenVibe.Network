@@ -84,6 +84,12 @@ const evaluate = `(() => {
                 const hidden = await p.evaluate(evaluate);
                 assert.deepEqual([hidden.todayCount, hidden.paceText, hidden.dot, hidden.note], ['40', null, false, null]);
                 assert.ok(hidden.accessible.includes('180 in all'), 'chart-cutoff does not change the aggregate');
+                // The widest row of range tabs: the page's three and the year the Report overview asked for.
+                clock = noon;
+                await p.goto(base + '/stats?days=365&fixture=year', { minMs: 25, quietMs: 50, maxMs: 2500 });
+                const year = await p.evaluate(`({ width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth, tabs: document.querySelectorAll('.os-tabs a').length })`);
+                assert.ok(year.tabs === 4 && year.scrollWidth <= year.width + 1, width + ' has no horizontal overflow with a fourth tab');
+                clock = early;
             } finally { await p.close(); await context.dispose(); }
         }
         assert.equal((await fetch(base + '/stats?days=7&fixture=cut-cache')).headers.get('cache-control'), 'public, max-age=2');

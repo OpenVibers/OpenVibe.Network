@@ -5,8 +5,8 @@ const pageLinks = require('../frame/page-links');
  * and publish all the full analytics … make it all public for everyone to see"): every OpenVibe site's numbers on one
  * page, for anyone, and the same numbers as JSON and CSV for agents and bots.
  *
- *   GET /stats                          server-rendered, indexable, works without JavaScript; ?days=7|30|90
- *   GET /api/v1/stats                   the same numbers as JSON (CORS *); ?days=7|30|90
+ *   GET /stats                          server-rendered, indexable, works without JavaScript; ?days=1|7|28|30|90|365
+ *   GET /api/v1/stats                   the same numbers as JSON (CORS *); ?days=1|7|28|30|90|365
  *   GET /api/v1/stats/pageviews.csv     day,site,pageviews over the window
  *
  * Counts only, never about a person:
@@ -33,8 +33,12 @@ const toolsCatalog = () => require('../domains/catalog').peek().catalog;
 const esc = seo.esc;
 const DAY = 86400000;
 const CHART_PACE_START = 5 * 60 * 60 * 1000;
-const WINDOWS = [7, 30, 90];
+const WINDOWS = [1, 7, 28, 30, 90, 365];
+// The page's own range tabs: the other windows are there for the Report overview (JSON), and a page asked for one of
+// them shows it as one tab more, so a phone keeps the row on its width.
+const PAGE_WINDOWS = [7, 30, 90];
 const TTL_MS = 5 * 60 * 1000;
+const LIVE_NUMBER_TTL_MS = DAY;
 // The network's own share card, the one the home page and /sites carry (served at /shared/social/network.jpg).
 const shareCard = require('openvibe-shared/social').url('network', 'https://openvibe.network/shared');
 // Routes that are plumbing, not something a person uses (as the admin insights): left out of the busiest pages.
@@ -97,6 +101,10 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     const prom = String(prometheusUrl || 'http://127.0.0.1:9090').replace(/\/+$/, '');
     const live = String(liveUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
     const cache = new Map();   // days → { at, promise }
+    // Live's headline numbers do not depend on the selected stats window. Keep only their last observed values.
+    const liveKnown = new Map();    // field → { value, at }, in this process only
+    // Each answered live object → field → when its value was observed, so a cached window cannot outlive a field's day.
+    const liveSeen = new WeakMap();
     // The new source: the P1 rollups. It answers null when the store is not on this deployment, and the old
     // source answers then. It is read only where the deployment has approved publishing it: the ingest switch may
     // be on for a canary (docs/analytics-p1.md), and a canary's rows are not this page's business.
@@ -174,6 +182,9 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     // day stays null, and an absent day is unknown unless another source covers it.
     const sumValues = (m) => [...m.values()].reduce((a, n) => a + (n || 0), 0);
 
+    /** A window's UTC day bounds as created_at text compares them: its first day, the day after its last, the window before's first. */
+    function dayBounds(days, at) { return { from: daysOf(days, at)[0], until: dayOf(at + DAY), prevFrom: daysBefore(days, at)[0] }; }
+
     /** The days of the window before, oldest first, from the same as-of moment. */
     function daysBefore(days, at) { const out = []; const t = (at == null ? now() : at) - days * DAY; for (let i = days - 1; i >= 0; i--) out.push(dayOf(t - i * DAY)); return out; }
 
@@ -229,51 +240,87 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     }
 
     // ── OpenVibe.Live counts its own page views (its own navbar and analytics): totals for the windows ──
-    // ── Distinct visitors per site (frame/visitors.js, 11-16): each day's distinct visitors, summed over the window ──
+    // ── Distinct visitors per site and day (frame/visitors.js): summed within each window, never joined across days or sites ──
     async function visitorsBySite(days, at) {
         const window = new Set(daysOf(days, at));
-        const since = [...window].sort()[0];
+        const before = new Set(daysBefore(days, at));
+        const since = [...before].sort()[0];
         const rows = await all(`SELECT day, host, visitors::bigint AS n FROM frame_visitor_days WHERE day >= ?
             UNION ALL SELECT day, host, COUNT(*)::bigint AS n FROM frame_visitors WHERE day >= ? GROUP BY day, host`, since, since);
         if (!rows) return null;
         const by = new Map();
+        const covered = new Set();
         for (const r of rows) {
-            if (!window.has(r.day)) continue;
+            if (!window.has(r.day) && !before.has(r.day)) continue;
             const site = siteForHost(r.host);
-            if (site) by.set(site.id, (by.get(site.id) || 0) + (Number(r.n) || 0));
+            if (!site || !published.has(site.id)) continue;
+            covered.add(r.day);
+            const entry = by.get(site.id) || { total: 0, prev: 0, daily: new Map() };
+            const count = Number(r.n) || 0;
+            if (window.has(r.day)) {
+                entry.total += count;
+                entry.daily.set(r.day, (entry.daily.get(r.day) || 0) + count);
+            } else entry.prev += count;
+            by.set(site.id, entry);
+        }
+        for (const entry of by.values()) {
+            // A day without any published site's row can be a silent counter, not a zero.
+            // Within an observed day, a site with no row really had no counted visitors.
+            for (const d of window) if (!entry.daily.has(d)) entry.daily.set(d, covered.has(d) ? 0 : null);
+            if (![...window].every((d) => covered.has(d))) entry.total = null;
+            if (![...before].every((d) => covered.has(d))) entry.prev = null;
         }
         return by;
     }
 
-    async function livePageviews(days) {
+    // Live's GET /internal/analytics-summary?days=N (OpenVibe.Live server/analytics/summary-cache.js) sums its daily
+    // rollups from the UTC day of now - N days through today: N + 1 days. N is at most 90 (more reads as 90) and 0
+    // reads as 7. With daily=1 the same computation lists each of those days' page views. So a window of D days is
+    // asked as D - 1, and the series says which days Live counted. The page views are the labelled days of that
+    // series. The people are the totals of an answer whose days are exactly this window. Live cannot answer
+    // everything: a one-day window has no visitor total, a window past 90 days has nothing from Live, a series that
+    // misses a labelled day (a clock or a cache on the day before) leaves that window out, and so does a Live
+    // without the series. What is left out is unavailable, never another window's numbers under this one's label.
+    async function livePageviews(days, at) {
         const token = selfToken('openvibe.live', ['live.analytics.read']);
         if (!token) return null;
-        const ask = async (d) => {
-            const j = await getJson(`${live}/internal/analytics-summary?days=${d}`, { Authorization: `Bearer ${token}` });
-            return j && j.summary ? j.summary : null;
+        const window = daysOf(days, at);
+        const before = daysBefore(days, at);
+        const ask = async (span) => {
+            if (span < 1 || span > 90) return null;
+            const j = await getJson(`${live}/internal/analytics-summary?days=${span}&daily=1`, { Authorization: `Bearer ${token}` });
+            if (!j || !j.summary || !Array.isArray(j.daily)) return null;
+            const series = new Map();
+            for (const p of j.daily) if (p && typeof p.day === 'string') series.set(p.day, num(p.pageviews));
+            const listed = [...series.keys()].sort();
+            return { summary: j.summary, series, first: listed[0], last: listed[listed.length - 1] };
         };
-        const [cur, both] = await Promise.all([ask(days), days * 2 <= 90 ? ask(days * 2) : null]);
-        if (!cur) return null;
-        const total = num(cur.total_pageviews);
-        return {
-            total, prev: both && total != null && num(both.total_pageviews) != null ? Math.max(0, num(both.total_pageviews) - total) : null,
-            visitors: num(cur.total_unique_visitors), people: num(cur.total_unique_users), bots: num(cur.total_bot_hits),
+        const [cur, both] = await Promise.all([ask(days - 1), ask(2 * days - 1)]);
+        // The sum of the labelled days, each from Live's own series; a day it did not list leaves the sum unknown.
+        const over = (a, list) => (a && list.every((d) => a.series.get(d) != null) ? list.reduce((s, d) => s + a.series.get(d), 0) : null);
+        const exact = !!cur && cur.first === window[0] && cur.last === window[window.length - 1];
+        const out = {
+            total: over(cur, window) ?? over(both, window),
+            prev: over(both, before),
+            visitors: exact ? num(cur.summary.total_unique_visitors) : null,
+            people: exact ? num(cur.summary.total_unique_users) : null,
         };
+        return Object.values(out).some((v) => v != null) ? out : null;
     }
 
     // ── Accounts and OpenCoins: Network's own tables ──
     async function accounts(days, at) {
         const real = 'COALESCE(is_anon, 0) = 0 AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_test, 0) = 0';
         const t = at == null ? now() : at;
-        const since = (d) => new Date(t - d * DAY).toISOString().slice(0, 19).replace('T', ' ');
+        const { from, until, prevFrom } = dayBounds(days, t);
         const total = await one(`SELECT COUNT(*) AS n FROM users WHERE ${real}`);
         if (total == null) return null;
-        const rows = await all(`SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM users WHERE ${real} AND created_at >= ? GROUP BY 1`, since(days));
+        const rows = await all(`SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM users WHERE ${real} AND created_at >= ? AND created_at < ? GROUP BY 1`, from, until);
         const map = new Map((rows || []).map((r) => [r.day, Number(r.n) || 0]));
         const daily = daysOf(days, t).map((d) => ({ day: d, n: map.get(d) || 0 }));
         return {
             total, new: daily.reduce((a, d) => a + d.n, 0),
-            prev: await one(`SELECT COUNT(*) AS n FROM users WHERE ${real} AND created_at >= ? AND created_at < ?`, since(2 * days), since(days)),
+            prev: await one(`SELECT COUNT(*) AS n FROM users WHERE ${real} AND created_at >= ? AND created_at < ?`, prevFrom, from),
             daily,
         };
     }
@@ -305,20 +352,23 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         return { sites, tools };
     }
 
-    async function coins(days) {
-        const since = (d) => new Date(now() - d * DAY).toISOString().slice(0, 19).replace('T', ' ');
+    // The window's coins are the window's UTC days, the same days as its daily series: the tile, the series and the
+    // comparison never disagree (a rolling 24 hours at noon would put yesterday's evening into "today").
+    async function coins(days, at) {
+        const t = at == null ? now() : at;
+        const { from, until, prevFrom } = dayBounds(days, t);
         const earned = await one('SELECT COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0');
         if (earned == null) return null;
-        const rows = await all("SELECT substr(created_at, 1, 10) AS day, COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ? GROUP BY 1", since(days));
+        const rows = await all("SELECT substr(created_at, 1, 10) AS day, COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ? AND created_at < ? GROUP BY 1", from, until);
         const map = new Map((rows || []).map((r) => [r.day, Number(r.n) || 0]));
         return {
             earned,
             spent: await one('SELECT COALESCE(-SUM(delta), 0) AS n FROM coin_transactions WHERE delta < 0'),
             holders: await one('SELECT COUNT(*) AS n FROM wallets WHERE balance > 0'),
             transactions: await one('SELECT COUNT(*) AS n FROM coin_transactions'),
-            earned_window: await one('SELECT COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ?', since(days)),
-            earned_prev: await one('SELECT COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ? AND created_at < ?', since(2 * days), since(days)),
-            daily: daysOf(days).map((d) => ({ day: d, n: map.get(d) || 0 })),
+            earned_window: await one('SELECT COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ? AND created_at < ?', from, until),
+            earned_prev: await one('SELECT COALESCE(SUM(delta), 0) AS n FROM coin_transactions WHERE delta > 0 AND created_at >= ? AND created_at < ?', prevFrom, from),
+            daily: daysOf(days, t).map((d) => ({ day: d, n: map.get(d) || 0 })),
         };
     }
 
@@ -357,20 +407,60 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const j = await getJson(`${live}/api/home/hero`);
         const s = j && j.stats;
         if (!s) return null;
-        const pick = (k) => num(s[k]);
-        return {
-            live_now: pick('liveNow'), watching: pick('viewersNow'), streamers: pick('streamers'), streams: pick('liveSessions'),
-            accounts: pick('users'), visitors: pick('anons'), messages: pick('chatMessages'), chatted_7d: pick('weeklyActive'),
-            vods: pick('vods'), clips: pick('clips'), hours_watched: pick('hoursWatched'), hours_archived: pick('streamHours'),
-            ai_moments: pick('aiMemories'), pastes: pick('pastes'), follows: pick('follows'),
+        // A restarting Live may know one headline count and not another until Chat's totals arrive again.
+        // Keep each previously observed value for at most 24 hours; an unknown reply never renews its age.
+        const at = now();
+        const seen = new Map();          // output field → observation time of the value it carries
+        const pick = (k, field) => {
+            const value = num(s[k]);
+            if (value != null) {
+                liveKnown.set(k, { value, at });
+                seen.set(field, at);
+                return value;             // a real zero is a new observation, not an unknown
+            }
+            const last = liveKnown.get(k);
+            if (last && liveFresh(last.at, at)) { seen.set(field, last.at); return last.value; }
+            liveKnown.delete(k);
+            return null;
         };
+        const out = {
+            live_now: pick('liveNow', 'live_now'), watching: pick('viewersNow', 'watching'), streamers: pick('streamers', 'streamers'),
+            streams: pick('liveSessions', 'streams'), accounts: pick('users', 'accounts'), visitors: pick('anons', 'visitors'),
+            messages: pick('chatMessages', 'messages'), chatted_7d: pick('weeklyActive', 'chatted_7d'), vods: pick('vods', 'vods'),
+            clips: pick('clips', 'clips'), hours_watched: pick('hoursWatched', 'hours_watched'), hours_archived: pick('streamHours', 'hours_archived'),
+            ai_moments: pick('aiMemories', 'ai_moments'), pastes: pick('pastes', 'pastes'), follows: pick('follows', 'follows'),
+        };
+        liveSeen.set(out, seen);
+        return out;
+    }
+    const liveFresh = (observed, at) => at >= observed && at - observed < LIVE_NUMBER_TTL_MS;
+    // A cached or stale window is answered as it was computed, except a Live number past its observation's day: that
+    // one reads as unknown (a dash) on every path, not only on the recompute. The cached object itself is not changed.
+    function expireLive(data) {
+        const seen = data && data.live && liveSeen.get(data.live);
+        if (!seen) return data;
+        const at = now();
+        let live = null;
+        for (const [field, observed] of seen) {
+            if (liveFresh(observed, at) || data.live[field] == null) continue;
+            if (!live) live = { ...data.live };
+            live[field] = null;
+        }
+        if (!live) return data;
+        liveSeen.set(live, seen);
+        return { ...data, live };
     }
 
     async function compute(days) {
         // One as-of moment for the whole computation: the windows and their bounds are derived from it, so a
         // refresh that crosses UTC midnight cannot label the days it queried with the next window.
         const at = now();
-        const [pv, livePv, acc, coin, tr, liveN, tpv, uses, vis] = await Promise.all([pageviews(days, at), livePageviews(days), accounts(days, at), coins(days), traffic(), liveNumbers(), toolPageviews(at), useCounts(), visitorsBySite(days, at)]);
+        // The seven-day figures (opens_7d, opens_prev_7d) are the same whichever window is shown: they are read as a
+        // 7-day window of their own, never cut from a shorter one (a one-day window has one day and one day before).
+        const pvNow = pageviews(days, at);
+        const livePvNow = livePageviews(days, at);
+        const [pv, livePv, acc, coin, tr, liveN, tpv, uses, vis, pv7, livePv7] = await Promise.all([pvNow, livePvNow, accounts(days, at), coins(days, at), traffic(), liveNumbers(), toolPageviews(at), useCounts(), visitorsBySite(days, at),
+            days === 7 ? pvNow : pageviews(7, at), days === 7 ? livePvNow : livePageviews(7, at)]);
         let services = null;
         try {
             const rows = statusRows().filter((r) => r.exposure && r.exposure.state === 'live');
@@ -402,36 +492,50 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             if (!seen) return null;                         // nothing to show: unknown, never a measured zero
             return hidden && total === 0 ? null : total;       // only hidden days besides the zeros: unknown, not a zero
         };
+        /** Does the browsers' counter know every one of these days of a site? */
+        const covers = (e, days_, list) => !!e && e[days_].size > 0 && list.every((d) => e[days_].has(d));
         const useOfSite = (s) => (uses && uses.sites.get(s.service)) || (uses && uses.sites.get(s.id))
             || (s.id === 'media-hub' && uses && uses.sites.get('video')) || (s.id === 'stream' && uses && uses.sites.get('openre')) || null;
         const sites = openSites.map((s) => {
             const e = pv && pv.get(s.id);
             const isLive = s.id === 'live';
-            // The counts as they are; what the page publishes is decided by one rule, for every source. Live counts
-            // its own visits: its own analytics answers the window when the new source does not fully cover it
-            // (its days are not split out), and the people it counts keep their own numbers either way. Each window
-            // is answered on its own: a source may have the days of this window and not the days of the one before.
-            const liveNow = isLive && livePv ? livePv.total : null;
-            const liveBefore = isLive && livePv ? livePv.prev : null;
+            // The counts as they are; what the page publishes is decided by one rule, for every source. Every site is
+            // counted the same way, Live included: by the browser that opened the page. Live's own analytics counts
+            // requests its server answered (12-27: thirty times the browsers' count, most of it programs and files), so
+            // it stands in only for a window the browsers' counter does not cover day by day, and a window is never
+            // compared with one the other counter answered.
+            const sameNow = isLive && covers(e, 'daily', window.slice(0, -1));   // today may not have had a visit yet
+            const sameBefore = isLive && covers(e, 'prevDaily', prevWindow);
+            const liveNow = isLive && livePv && !sameNow ? livePv.total : null;
+            const liveBefore = isLive && livePv && !sameNow ? livePv.prev : null;
             const ownTotal = e ? sumDays(e.daily, window[0], window[window.length - 1]) : null;
             const ownPrev = e ? sumDays(e.prevDaily, prevWindow[0], prevWindow[prevWindow.length - 1]) : null;
             const fullNow = !!(e && e.p1FullNow);
             const fullBefore = !!(e && e.p1FullBefore);
             // A partial new-source window never claims the whole summary: uncovered days are unknown, and for Live
             // the window stays its own analytics total. A fully covered all-hidden window remains unknown (null).
-            const rawTotal = isLive ? (fullNow ? ownTotal : (liveNow != null ? liveNow : ownTotal)) : ownTotal;
-            const rawPrev = isLive ? (fullBefore ? ownPrev : (liveBefore != null ? liveBefore : ownPrev)) : ownPrev;
+            // Live's own counters (the browsers' or the new source) answer a window only where they cover it day by
+            // day; where they do not and Live's analytics cannot answer it (a year, a Live that is down), the window is
+            // unknown, never the sum of the few days they did see under the window's label.
+            const rawTotal = isLive ? (fullNow || sameNow ? ownTotal : liveNow) : ownTotal;
+            const rawPrev = isLive ? (fullBefore ? ownPrev : (liveBefore != null ? liveBefore : (sameBefore ? ownPrev : null))) : ownPrev;
             const total = publish(rawTotal);
             const prev = publish(rawPrev);
             const opens24 = e ? publish(dayValue(e.daily, today)) : null;
-            // The seven days are the window now, and the seven before them are in the current window on a 14+ day
-            // view (30/90) or in the previous window on a 7-day view.
-            const prevSevenMap = e ? (days >= 14 ? e.daily : e.prevDaily) : null;
-            const opens7Raw = e ? sumDays(e.daily, sevenFrom, today) : null;
-            let opens7 = opens7Raw;
-            if (isLive && days === 7 && !fullNow && liveNow != null) opens7 = publish(liveNow);
-            let opensPrev7 = sumDays(prevSevenMap, prevFrom, prevSevenTo);
-            if (isLive && days === 7 && !fullBefore && liveBefore != null) opensPrev7 = publish(liveBefore);
+            // The seven days and the seven before them, from the 7-day reading, by the same rule as the window: Live's
+            // own week only where the browsers' counter does not cover the week day by day, and a full week is never
+            // compared with a week the counter saw only part of.
+            const e7 = pv7 && pv7.get(s.id);
+            const live7 = isLive && livePv7 ? livePv7 : null;
+            const same7Now = isLive && covers(e7, 'daily', daysOf(7, at).slice(0, -1));
+            const same7Before = isLive && covers(e7, 'prevDaily', daysBefore(7, at));
+            let opens7 = e7 ? sumDays(e7.daily, sevenFrom, today) : null;
+            let opensPrev7 = e7 ? sumDays(e7.prevDaily, prevFrom, prevSevenTo) : null;
+            if (isLive) {
+                const liveWeek = live7 && !same7Now ? live7 : null;
+                if (!same7Now && !(e7 && e7.p1FullNow)) opens7 = liveWeek && liveWeek.total != null ? publish(liveWeek.total) : null;
+                if (!(e7 && e7.p1FullBefore)) opensPrev7 = liveWeek && liveWeek.prev != null ? publish(liveWeek.prev) : (same7Before ? opensPrev7 : null);
+            }
             const use = useOfSite(s);
             const t = tr && tr.byJob.get(s.service);
             return {
@@ -444,8 +548,12 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 ...(opens7 != null || opensPrev7 != null ? { growth_7d_pct: change(opens7, opensPrev7) } : {}),
                 ...(use ? { uses_24h: use.u24, uses_7d: use.u7, uses_prev_7d: use.uPrev } : {}),
                 daily: e ? window.map((d) => ({ day: d, n: publish(dayValue(e.daily, d)) })) : null,
-                ...(isLive && livePv ? { unique_visitors: livePv.visitors, signed_in_people: livePv.people } : {}),
-                ...(!isLive && vis && vis.has(s.id) ? { unique_visitors: vis.get(s.id) } : {}),
+                ...(isLive && livePv ? { ...(sameNow ? {} : { unique_visitors: livePv.visitors }), signed_in_people: livePv.people } : {}),
+                ...((!isLive || sameNow) && vis && vis.has(s.id) ? {
+                    unique_visitors: vis.get(s.id).total,
+                    visitors_prev: vis.get(s.id).prev,
+                    visitors_daily: window.map((d) => ({ day: d, n: vis.get(s.id).daily.get(d) })),
+                } : {}),
                 traffic_24h: t || null,
             };
         }).sort((a, b) => (b.pageviews || 0) - (a.pageviews || 0) || a.name.localeCompare(b.name));
@@ -519,12 +627,14 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const sumPrevTotals = shownPrevTotals.reduce((a, v) => a + v, 0);
         // A total no site may say is unknown, never a measured zero.
         const pvTotal = shownTotals.length ? (sites.some((s) => s.pageviews == null) && sumTotals === 0 ? null : publish(sumTotals)) : null;
-        const pvPrev = shownPrevTotals.length ? (sites.some((s) => s.pageviews_prev == null) && sumPrevTotals === 0 ? null : publish(sumPrevTotals)) : null;
+        // Live counted now and unknown before: the period before is unknown for the whole network too, not smaller by Live.
+        const unpaired = sites.some((s) => s.id === 'live' && s.pageviews != null && s.pageviews_prev == null);
+        const pvPrev = shownPrevTotals.length && !unpaired ? (sites.some((s) => s.pageviews_prev == null) && sumPrevTotals === 0 ? null : publish(sumPrevTotals)) : null;
         const sources = [];
         const from = new Set([...(pv ? pv.values() : [])].flatMap((e) => e.source));
         if (from.has('p1')) sources.push('the P1 rollups');
         if (from.has('beacon')) sources.push("the shared navbar's anonymous counter");
-        if (livePv) sources.push("OpenVibe.Live's own analytics");
+        if (livePv && !covers(pv && pv.get('live'), 'daily', window.slice(0, -1))) sources.push("OpenVibe.Live's own analytics");
         return {
             generated_at: new Date(now()).toISOString(), window_days: days,
             note: `Counts only, never about a person. Page views come from ${sources.join(', ')} (day and site); traffic is Prometheus by route template over 24 hours. A page-view count of one to four is hidden.`,
@@ -548,7 +658,10 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
      * in when ready. `refresh` (the warm-up, just before the numbers expire) does the same and answers the new ones.
      * Only a window never answered (the first read after boot) waits.
      */
-    function collect(days, { refresh = false } = {}) {
+    function collect(days, options) {
+        return cachedWindow(days, options).then(expireLive);
+    }
+    function cachedWindow(days, { refresh = false } = {}) {
         const e = cache.get(days);
         const fresh = !!e && now() - e.at < TTL_MS;
         if (fresh && !refresh) return e.promise;
@@ -701,7 +814,8 @@ const tile = (label, value, sub, extra = '') => `<div class="os-tile"><span clas
 function render(data, days, { releaseId, now = Date.now() } = {}) {
     const d = data || { totals: {}, sites: [] };
     const T = d.totals || {};
-    const tabs = WINDOWS.map((w) => `<a href="/stats${w === 30 ? '' : `?days=${w}`}"${w === days ? ' aria-current="page"' : ''}>${w} days</a>`).join('');
+    const tabs = WINDOWS.filter((w) => PAGE_WINDOWS.includes(w) || w === days)
+        .map((w) => `<a href="/stats${w === 30 ? '' : `?days=${w}`}"${w === days ? ' aria-current="page"' : ''}>${w === 1 ? 'Today' : `${w} days`}</a>`).join('');
     const siteRows = (d.sites || []).map((s) => {
         const t = s.traffic_24h;
         return `<li class="os-site">

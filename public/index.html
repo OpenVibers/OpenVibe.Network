@@ -26,7 +26,8 @@
 <meta property="og:site_name" content="OpenVibe">
 <link rel="canonical" href="https://openvibe.network/">
 <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://openvibe.network/#org","name":"OpenVibe","alternateName":["OpenVibe Network","OpenVibers"],"url":"https://openvibe.network/","logo":"https://openvibe.network/assets/logo-512.png","description":"OpenVibe is an open-source, community-run network of websites that share one free account: live streaming from the browser (OpenVibe.Live), more than 180 online tools (OpenVibe.Tools), chat and the Vibe assistant (OpenVibe.Chat), games, a wiki, news, reviews, deals and an open developer platform.","disambiguatingDescription":"The open-source network of websites at openvibe.network, made by OpenVibers; not the Openvibe mobile social-media aggregator app.","sameAs":["https://github.com/OpenVibers","https://discord.gg/M6MuRUaeJj","https://openvibe.live","https://openvibe.tools","https://openvibe.chat","https://openvibe.games","https://openvibe.media","https://openvibe.video","https://openvibe.community","https://openvibe.space","https://openvibe.wiki","https://openvibe.blog","https://openvibe.news","https://openvibe.services","https://openre.stream"]},{"@type":"WebApplication","@id":"https://openvibe.network/#app","name":"OpenVibe.Network","url":"https://openvibe.network/","description":"One free account for 50+ open apps: free live streaming without OBS, free chat rooms, video hosting and tools. Open source and free to use.","applicationCategory":"UtilitiesApplication","publisher":{"@id":"https://openvibe.network/#org"},"featureList":["Free live streaming from a browser, with or without OBS (OpenVibe.Live)","Free RTMP for OBS, phone streaming online (OpenVibe.Live)","Free chat rooms and group chat with voice channels (OpenVibe.Chat)","Free video hosting and upload (OpenVibe.Video)","Online tools that just open (OpenVibe.Tools)","Games, wiki, news, reviews and jobs, one account","Open source and community run, one account across every site"]}]}</script>
-<!-- The look before first paint (ov-theme-boot): MUST stay ABOVE the stylesheets. server/look-boot.js puts
+<!-- The look before first paint: server/shared-rev.js puts the guarded season stylesheet and theme-first.js
+     first in this head when Shared supports them. Otherwise server/look-boot.js puts
      openvibe-shared's look-boot here: it paints the look this browser last painted here (ov_paint), or the one a
      link from another OpenVibe page carried (?ov_look=), with the display settings (the season switch among them).
      theme-loader.js loads with defer, so without it the default palette (or an old season) showed first. -->
@@ -46,6 +47,7 @@
 <link rel="stylesheet" href="/shared/showcase.css">
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:where(.openvibe-navbar,.openvibe-navbar-dropdown) :where(svg:not([width]),svg:not([height])){width:18px;height:18px}
 :root{
     --bg-primary:#0a0f1c;--bg-secondary:#101828;--bg-card:#131c2e;--bg-hover:#1c2a44;
     --border:#1f2d47;--border-light:#2c3d5c;
@@ -65,6 +67,8 @@ a{color:inherit}
 .bg-orbs .orb:nth-child(1){width:440px;height:440px;background:var(--accent);top:-120px;left:-120px}
 .bg-orbs .orb:nth-child(2){width:380px;height:380px;background:var(--secondary);top:30%;right:-140px;animation-delay:-8s}
 .bg-orbs .orb:nth-child(3){width:320px;height:320px;background:var(--accent-dark);bottom:-100px;left:35%;animation-delay:-16s}
+/* At rest the lights hold where they are: a drift has no end to wait for, and pausing it never jumps. */
+body.is-resting .bg-orbs .orb{animation-play-state:paused}
 @keyframes orb-drift{
     0%{transform:translate(0,0) scale(1)}
     50%{transform:translate(-30px,40px) scale(1.08)}
@@ -105,6 +109,11 @@ a{color:inherit}
 html[data-theme-mode="light"] .hw{background-image:linear-gradient(180deg,var(--b),var(--c))}
 .hw-more{display:inline-block;vertical-align:.14em;margin-left:.08em;padding:.16em .55em .2em;border-radius:999px;font-size:.6em;font-weight:800;color:var(--on-accent,#fff);text-decoration:none;white-space:nowrap;background:linear-gradient(135deg,var(--accent),var(--secondary));box-shadow:0 .25em .8em color-mix(in srgb,var(--accent) 40%,transparent);transition:transform var(--ov-dur-2,.15s)}
 .hw-more:hover{transform:translateY(calc(-2px * var(--ov-move,1)))}
+/* Pad the actual link box (including the shortest word), even on touch/mouse hybrids. */
+@media (any-pointer: coarse), (hover: none) {
+    .hw,.hw-more{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-inline-size:44px;min-block-size:44px}
+    .hw{padding-block:.16em}
+}
 /* 12-18 23:4x, the showcase (server/home/showcase.js; the owner: "centers in or zooms on each site … as they go by and
    shows some kind of cool animated visual … engaged and also knowledgeable"). Without the script it is a row you swipe. */
 .hw.is-lit{filter:brightness(1.2) saturate(1.25);text-shadow:none;background-size:100% 100%;transform:translateY(calc(-2px * var(--ov-move,1)));position:relative}
@@ -137,8 +146,10 @@ html[data-theme-mode="light"] .hw{background-image:linear-gradient(180deg,var(--
 .shw-stage::-webkit-scrollbar{display:none}
 .shw-slide{flex:0 0 100%;scroll-snap-align:center;display:grid;gap:14px;min-width:0}
 .shw.is-js .shw-stage{display:grid;overflow:visible;touch-action:pan-y}
-.shw.is-js .shw-slide{grid-area:1/1;opacity:0;transform:scale(.94) translateY(calc(10px * var(--ov-move,1)));transition:opacity .45s ease,transform .6s cubic-bezier(.2,.9,.2,1);pointer-events:none}
-.shw.is-js .shw-slide.is-on{opacity:1;transform:none;pointer-events:auto}
+/* Keep every slide in the grid to reserve its space, but switch the painted and interactive slide together.
+   The tile strip and scene art still animate; text and links must never overlap or start before they are visible. */
+.shw.is-js .shw-slide{grid-area:1/1;visibility:hidden;pointer-events:none}
+.shw.is-js .shw-slide.is-on{visibility:visible;pointer-events:auto}
 .shw-vis{position:relative;height:172px;border-radius:18px;overflow:hidden;border:1px solid hsl(var(--h) 60% 55% / .28);background:radial-gradient(90% 120% at 20% 0%,hsl(var(--h) 80% 55% / .28),transparent 60%),radial-gradient(80% 120% at 100% 100%,hsl(var(--h) 70% 45% / .22),transparent 60%),var(--bg-card)}
 .shw-vis i,.shw-vis b,.shw-vis s,.shw-vis em{position:absolute;display:block;font-style:normal;text-decoration:none}
 .shw-copy{display:grid;gap:8px;min-width:0}
@@ -153,12 +164,13 @@ html[data-theme-mode="light"] .shw-kick{color:hsl(var(--h) 70% 36%)}
 .shw-go:focus-visible{outline:2px solid var(--accent-light);outline-offset:3px}
 .shw-stat{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:650;color:var(--text-secondary)}
 .shw-stat>i{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 3px color-mix(in srgb,#22c55e 25%,transparent)}
+.shw-stat-live>i{background:var(--live-red,#e5484d);box-shadow:0 0 0 3px color-mix(in srgb,var(--live-red,#e5484d) 25%,transparent)}
 .shw-ctl{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:12px;padding:0 12px}
 .shw-ctl[hidden]{display:none}
 .shw-ctl button{display:grid;place-items:center;width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:var(--text-secondary);cursor:pointer}
 .shw-ctl button:hover{background:var(--bg-hover);color:var(--text-primary)}
 .shw-ctl button:focus-visible{outline:2px solid var(--accent-light);outline-offset:-2px}
-.shw-ctl svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.shw-ctl svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
 .shw-pause .ic-play{display:none}.shw-pause[aria-pressed="true"] .ic-play{display:block;fill:currentColor}.shw-pause[aria-pressed="true"] .ic-pause{display:none}
 .shw-dots{display:flex;gap:5px;align-items:center}
 .shw-dot{position:relative;width:6px;height:6px;border-radius:999px;background:var(--border-light);overflow:hidden;transition:width .35s}
@@ -174,6 +186,10 @@ html[data-theme-mode="light"] .shw-kick{color:hsl(var(--h) 70% 36%)}
 html:is([data-ov-motion="reduced"],[data-ov-motion="calm"]) .shw{--shw-k:1.7}
 @media (prefers-reduced-motion:reduce){html:not([data-ov-motion]) .shw{--shw-k:1.7}}
 html[data-ov-motion="off"] .shw *,html[data-ov-motion="off"] .shw *::before,html[data-ov-motion="off"] .shw *::after{animation:none!important;transition:none!important}
+/* At rest (nobody there for a few seconds: server/home/rest-client.js) the showcase holds still on the app it shows: every
+   loop settles on its finished frame, the one Off shows, with a short glide from where it was (rest-client.js) instead
+   of a jump, as openvibe-shared 4.559.0's heroes rest. The next move, touch, key or scroll starts them again. */
+body.is-resting .shw *,body.is-resting .shw *::before,body.is-resting .shw *::after{animation:none!important}
 /* 12-19 (the owner, phone shot: "these are STILL CUT OFF AND NOT ALLOWING OVERFLOW"): the card clipped the app strip at its
    own border, so the zoomed tile, its badge and glow were cut and the side tiles were chopped. The card no longer
    clips: the strip keeps room above and below, its sides fade out instead of stopping hard, and the slides clip
@@ -324,7 +340,7 @@ html[data-ov-motion="off"] .shw *,html[data-ov-motion="off"] .shw *::before,html
 .belt.is-animated .belt-row{animation:belt-l 120s linear infinite}
 .belt.is-animated .belt-r{animation-name:belt-r}
 .belt.is-animated .belt-track{gap:12px;padding-right:12px}
-.belt.is-animated .belt-window:hover .belt-row{animation-play-state:paused}
+.belt.is-animated .belt-window:hover .belt-row,body.is-resting .belt.is-animated .belt-row{animation-play-state:paused}
 @keyframes belt-l{to{transform:translateX(-50%)}}
 @keyframes belt-r{from{transform:translateX(-50%)}to{transform:translateX(0)}}
 html[data-ov-motion="calm"] .belt.is-animated .belt-row{animation-duration:240s}
@@ -348,6 +364,9 @@ html[data-ov-motion="off"] .belt-app{transition:none;transform:none}
 .intent:hover,.intent:focus-visible{border-color:var(--accent);background:var(--bg-hover);outline:0;transform:translateY(-1px)}
 .intent.match{border-color:var(--accent);background:var(--bg-hover)}
 .intent.dim{opacity:.38}
+/* On a phone the two columns put the icon above the title, so the words get the card's whole width: beside it they
+   had about 80 px, and Video's line ran over eleven (the owner, 12-23). At most four lines, the count on one. */
+@media (max-width:520px){.intent{flex-direction:column;gap:8px;padding:11px 10px}.intent>.ov-appicon{margin-top:0}.intent>span:not(.ov-appicon){align-self:stretch;min-width:0}.intent small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;line-clamp:4;overflow:hidden}.intent-n{max-width:100%;padding:1px 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;vertical-align:top}}
 .hero-account{margin-top:16px;font-size:13.5px;color:var(--text-secondary)}
 .home-searchline{margin:0 auto;padding:20px 24px 0;max-width:620px;text-align:center;font-size:17px;line-height:1.6;color:var(--text-secondary)}
 .hero-account a{color:var(--accent-light);font-weight:600;text-decoration:none}html[data-theme-mode="light"] .hero-account a{color:color-mix(in srgb,var(--accent) 62%,var(--text-primary))}.hero-account a:hover{text-decoration:underline}
@@ -428,6 +447,7 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
 <body>
 
 <div class="bg-orbs"><div class="orb"></div><div class="orb"></div><div class="orb"></div></div>
+<!--OV:REST-->
 
 <div id="navbar-mount"></div>
 
@@ -490,10 +510,15 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
 
     const token = localStorage.getItem('ov_token') || getCookie('ov_token');
 
+    // navbar.js is deferred: it runs after the page is parsed, just before DOMContentLoaded. readyState turns
+    // "interactive" before the deferred scripts run, so a sign-in answer that came back in that gap found no bar and
+    // no longer "loading", and the bar was never started: no menu, no signed-in styles (plan 148, 12-23).
+    let parsed = false;
+    document.addEventListener('DOMContentLoaded', function () { parsed = true; }, { once: true });
     function initNavbar(user) {
-        // navbar.js is deferred: it runs after the page is parsed. A signed-out visit called this at once, before it had
-        // run, and the bar stayed the plain server row (2026-11-12). Until it is there, wait for the parse to finish.
-        if (typeof OpenVibeNavbar === 'undefined' && document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', function () { initNavbar(user); }, { once: true }); return; }
+        // A signed-out visit called this at once, before navbar.js had run, and the bar stayed the plain server row
+        // (2026-11-12). Until the parse has finished (and the deferred scripts with it), wait for it.
+        if (typeof OpenVibeNavbar === 'undefined' && !parsed) { document.addEventListener('DOMContentLoaded', function () { initNavbar(user); }, { once: true }); return; }
         if (typeof OpenVibeNavbar !== 'undefined') {
             OpenVibeNavbar.init({ service: 'network', notificationsRealtime: true, token: token || null, user: user || null, menu: { before: [{ id: 'ov-wallet', label: 'Wallet', short: 'Wallet', icon: 'fa-wallet', href: 'https://openvibe.network/wallet' }] }, links: [{"label":"Network","href":"/"},{"label":"Link","href":"https://openvibe.link/","icon":"fa-desktop","featured":true},{"label":"My Account","href":"https://openvibe.my/"},{"label":"Wallet","href":"/wallet"},{"label":"Themes","href":"/themes"}], networkLinks: 5 });
         }

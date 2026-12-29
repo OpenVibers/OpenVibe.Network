@@ -15,6 +15,8 @@ const cache = require('openvibe-shared/cache-policy');
  *   - providers, sessions, OAuth tokens and codes, reset and verification tokens;
  *   - modules, follows and blocks both ways, notifications, preferences, push subscriptions, effects;
  *   - history, username history, the sign-in IP log and email log;
+ *   - their cards in the network feed (feed_items), which no read lists and no later write stores again;
+ *   - creator analytics (creator_streams: the person's stream titles, times and counts);
  *   - project memberships; a project the person owns passes to another owner or admin, else it is archived and
  *     its apps revoked;
  *   - the person's paired node principals, revoked and announced as network.link.revoked@1.
@@ -25,6 +27,7 @@ const cache = require('openvibe-shared/cache-policy');
  * network.account-deletion-confirmation@1); staff (staff.users.manage) see what is still outstanding.
  */
 const express = require('express');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { ids, validate, staff } = require('openvibe-contracts');
@@ -142,9 +145,16 @@ async function receivePart(db, exportId, service, body, { now = Date.now() } = {
     const text = JSON.stringify(body);
     const bytes = Buffer.byteLength(text);
     if (bytes > PART_MAX_BYTES) throw new AccountDataError(413, 'export.part_too_large', 'a part is at most 20 MB');
-    const had = !!await db.prepare('SELECT 1 FROM account_export_parts WHERE export_id = ? AND service = ?').get(row.id, service);
-    await db.prepare('INSERT INTO account_export_parts (export_id, service, received_at, files, bytes, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (export_id, service) DO UPDATE SET received_at = excluded.received_at, files = excluded.files, bytes = excluded.bytes, body = excluded.body')
-        .run(row.id, service, iso(now), body.files.length, bytes, text);
+    // The export may have been built since it was read above: check again under the row's lock as the part is written,
+    // so a receipt is only ever given for a part the archive will hold (maybeBuild takes the same lock to commit).
+    const had = await db.tx(async () => {
+        const cur = await db.prepare('SELECT status FROM account_exports WHERE id = ? FOR UPDATE').get(row.id);
+        if (!cur || cur.status !== 'pending') throw new AccountDataError(409, 'export.closed', 'this export was already built');
+        const was = !!await db.prepare('SELECT 1 FROM account_export_parts WHERE export_id = ? AND service = ?').get(row.id, service);
+        await db.prepare('INSERT INTO account_export_parts (export_id, service, received_at, files, bytes, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (export_id, service) DO UPDATE SET received_at = excluded.received_at, files = excluded.files, bytes = excluded.bytes, body = excluded.body')
+            .run(row.id, service, iso(now), body.files.length, bytes, text);
+        return was;
+    });
     return { id: row.id, service, received_at: iso(now), replaced: had };
 }
 
@@ -212,9 +222,14 @@ async function networkPart(db, userId) {
     const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     const files = [];
     const truncated = [];
-    const add = (name, content, cut) => { files.push({ name, content }); if (cut) truncated.push(name); };
+    const cutFile = (name) => { if (!truncated.includes(name)) truncated.push(name); };
+    const add = (name, content, cut) => { files.push({ name, content }); if (cut) cutFile(name); };
+    // A limited read that lands inside a file (W3-RIGHTS-02): a cut there marks that file, so Network is never called
+    // complete while one of its files holds only the first ROW_LIMIT rows.
+    const rowsFor = async (name, table, where, params, opts) => { const r = await rowsOf(db, table, where, params, opts); if (r.truncated) cutFile(name); return r; };
     const keep = ['id', 'username', 'email', 'display_name', 'avatar_url', 'bio', 'role', 'profile_color', 'created_at', 'updated_at', 'last_seen',
-        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'card_visibility', 'subject_id'];
+        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'history_agents_forget_seq', 'history_agents_forget_at', 'history_ai_allowed', 'history_ai_read_at', 'history_ai_read_items', 'card_visibility', 'subject_id',
+        'ai_training_opt_out', 'ai_training_revision', 'profile_pics_share'];
     const account = {};
     for (const k of keep) if (k in u) account[k] = u[k];
     add('account.json', account);
@@ -230,6 +245,12 @@ async function networkPart(db, userId) {
         add('connections.json', connections.rows, connections.truncated);
         const grants = await rowsOf(db, 'connection_grants', `subject_id IN ${inS}`, subjects);
         add('connection_grants.json', grants.rows, grants.truncated);
+        // Domains proven for a private network (plan 167): the domain and its state; the TXT value is left out.
+        const meshDomains = await rowsOf(db, 'mesh_domains', `subject IN ${inS}`, subjects);
+        add('mesh_domains.json', meshDomains.rows, meshDomains.truncated);
+        // The names proposed for their machines under those domains (stored only, never published).
+        const meshNames = await rowsOf(db, 'mesh_names', `subject IN ${inS}`, subjects);
+        add('mesh_names.json', meshNames.rows, meshNames.truncated);
     }
     for (const table of ['user_mfa', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_passkeys', 'passkey_challenges']) {
         await byUser(`${table}.json`, table, { omit: ['generation', 'challenge', 'binding', 'public_key', 'passkey_handle'] });
@@ -248,19 +269,19 @@ async function networkPart(db, userId) {
     });
     // Group conversations (plan §AD.19): the groups they are in and what they said there.
     if (u.subject_id) {
-        add('groups.json', (await rowsOf(db, 'frame_group_members', "kind = 'person' AND subject = ?", [u.subject_id])).rows);
+        add('groups.json', (await rowsFor('groups.json', 'frame_group_members', "kind = 'person' AND subject = ?", [u.subject_id])).rows);
         const said = await rowsOf(db, 'frame_group_messages', "by_subject = ? AND from_kind = 'person'", [u.subject_id]);
         add('group-messages.json', said.rows, said.truncated);
     }
-    const prefs = (await rowsOf(db, 'user_preferences', 'user_id = ?', [u.id])).rows[0] || null;
+    const prefs = (await rowsFor('preferences.json', 'user_preferences', 'user_id = ?', [u.id])).rows[0] || null;
     add('preferences.json', {
         display: prefs,
-        notifications: (await rowsOf(db, 'notification_preferences', 'user_id = ?', [u.id])).rows,
-        quiet_hours: (await rowsOf(db, 'notification_quiet_hours', 'user_id = ?', [u.id])).rows[0] || null,
-        effects: (await rowsOf(db, 'user_effects', 'user_id = ?', [u.id])).rows,
-        push_devices: (await rowsOf(db, 'push_subscriptions', 'user_id = ?', [u.id], { omit: ['endpoint'] })).rows,
-        theme_history: (await rowsOf(db, 'user_theme_history', 'user_id = ?', [u.id])).rows,
-        theme_site_overrides: (await rowsOf(db, 'user_theme_site_overrides', 'user_id = ?', [u.id])).rows,
+        notifications: (await rowsFor('preferences.json', 'notification_preferences', 'user_id = ?', [u.id])).rows,
+        quiet_hours: (await rowsFor('preferences.json', 'notification_quiet_hours', 'user_id = ?', [u.id])).rows[0] || null,
+        effects: (await rowsFor('preferences.json', 'user_effects', 'user_id = ?', [u.id])).rows,
+        push_devices: (await rowsFor('preferences.json', 'push_subscriptions', 'user_id = ?', [u.id], { omit: ['endpoint'] })).rows,
+        theme_history: (await rowsFor('preferences.json', 'user_theme_history', 'user_id = ?', [u.id])).rows,
+        theme_site_overrides: (await rowsFor('preferences.json', 'user_theme_site_overrides', 'user_id = ?', [u.id])).rows,
     });
     // The menu's "Choose your feeds" (2026-11-07): the choice sits in the preferences row above; its own file makes
     // it readable without opening preferences.json. Never chosen reads as { on: null }, exactly as the route answers.
@@ -281,18 +302,24 @@ async function networkPart(db, userId) {
             ...r, doc: typeof r.doc === 'string' ? (() => { try { return JSON.parse(r.doc); } catch { return r.doc; } })() : r.doc, active: !!r.active,
         })) : []);
     await byUser('history.json', 'user_history');
-    // P1 raw requests collected under this account; omit cross-request pseudonyms from the personal ZIP.
+    // P1 raw requests collected under this account or one folded into it (nested folds too, as erasure deletes them);
+    // omit cross-request pseudonyms from the personal ZIP.
     if (await tableExists(db, 'analytics_p1_events')) {
-        const raw = await require('../analytics/p1-store').exportFor(db, u.id, ROW_LIMIT);
+        const raw = await require('../analytics/p1-store').exportFor(db, subjects, ROW_LIMIT);
         add('analytics-requests.json', raw.rows, raw.truncated);
     }
     // The Dock's state (the Dock plan 2026-10-30, K-D1): the little floating surface every OpenVibe site draws.
+    for (const [file, table] of [['action-failure-dismissals.json', 'action_failure_dismissals'], ['action-retries.json', 'action_retry_results'],
+        ['speech-allowance.json', 'speech_allowance_pauses']]) {
+        const kept = await rowsFor(file, table, 'subject = ?', [u.subject_id]);
+        add(file, kept.rows, kept.truncated);
+    }
     add('dock.json', await tableExists(db, 'dock_states')
         ? await db.prepare('SELECT subject, state, updated_at FROM dock_states WHERE subject = ?').all(u.subject_id) : []);
     // The consent registry (L24): every choice and every change, the person's own rows (revoked ones included).
     add('consents.json', await require('../consent').exportOf(db, u.subject_id));
-    add('username_legacy_display.json', (await rowsOf(db, 'username_legacy_display', 'user_id = ?', [u.id])).rows);
-    add('username_history.json', (await rowsOf(db, 'username_history', 'user_id = ?', [u.id], { omit: ['changed_by'] })).rows);
+    add('username_legacy_display.json', (await rowsFor('username_legacy_display.json', 'username_legacy_display', 'user_id = ?', [u.id])).rows);
+    add('username_history.json', (await rowsFor('username_history.json', 'username_history', 'user_id = ?', [u.id], { omit: ['changed_by'] })).rows);
     await byUser('profile_changes.json', 'user_profile_changes');
     await byUser('sign_in_log.json', 'ip_log');
     await byUser('emails_sent.json', 'email_delivery_log');
@@ -305,28 +332,55 @@ async function networkPart(db, userId) {
     const follows = await rowsOf(db, 'user_follows', 'follower_subject = ?', [u.subject_id]);
     const followers = await tableExists(db, 'user_follows') ? (await db.prepare("SELECT COUNT(*) AS n FROM user_follows WHERE target_id = ? AND active = 1").get(u.subject_id)).n : 0;
     add('follows.json', { following: follows.rows, followers_count: followers }, follows.truncated);
-    add('blocks.json', (await rowsOf(db, 'user_blocks', 'blocker_subject = ?', [u.subject_id])).rows);
+    add('blocks.json', (await rowsFor('blocks.json', 'user_blocks', 'blocker_subject = ?', [u.subject_id])).rows);
     // Saved, across the network (plan 10.1): what they saved on every site.
     const saved = await rowsOf(db, 'saved_items', 'user_id = ?', [u.id]);
     add('saved.json', saved.rows, saved.truncated);
     // One-time confirmations (12-12, ov-gate): what they confirmed once and when (18+ is the account's own flag, above).
-    add('confirmations.json', (await rowsOf(db, 'person_confirmations', 'user_id = ?', [u.id])).rows);
+    add('confirmations.json', (await rowsFor('confirmations.json', 'person_confirmations', 'user_id = ?', [u.id])).rows);
     // Ask 287: who they muted and friended, and the reports they filed. These are the person's own
     // rows; a report about them names them as the target, so it is not their export.
-    add('mutes.json', (await rowsOf(db, 'user_mutes', 'muter_subject = ?', [u.subject_id])).rows);
-    add('friends.json', (await rowsOf(db, 'user_friends', 'user_subject = ?', [u.subject_id])).rows);
-    add('reports.json', (await rowsOf(db, 'user_reports', 'reporter_subject = ?', [u.subject_id])).rows);
+    add('mutes.json', (await rowsFor('mutes.json', 'user_mutes', 'muter_subject = ?', [u.subject_id])).rows);
+    add('friends.json', (await rowsFor('friends.json', 'user_friends', 'user_subject = ?', [u.subject_id])).rows);
+    add('reports.json', (await rowsFor('reports.json', 'user_reports', 'reporter_subject = ?', [u.subject_id])).rows);
     // Presence (plan X9): the chosen state, status line, emoji, switch and the heartbeat times. No last seen
     // beyond the heartbeat the person's own tabs sent.
-    add('presence.json', (await rowsOf(db, 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
-    add('developer_projects.json', {
-        owned: (await rowsOf(db, 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
-        memberships: (await rowsOf(db, 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
-        // The agents that act for this person (WS-Z2); who revoked one may be someone else, so revoked_by stays out.
-        agents: (await rowsOf(db, 'dev_agents', 'owner_subject = ?', [u.subject_id], { omit: ['revoked_by'] })).rows,
+    add('presence.json', (await rowsFor('presence.json', 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
+    // Sharing (design 2026-11-06): the same rows erasure deletes, for the person and every folded account: what was
+    // shared with them, what they shared and with whom, the ownership transfers either way and their @name checks.
+    const inShare = `(${subjects.map(() => '?').join(',')})`;
+    const shareRows = async (table, where, twice) => subjects.length
+        ? await rowsFor('sharing.json', table, where, twice ? [...subjects, ...subjects] : subjects) : { rows: [], truncated: false };
+    const sharedWithMe = await shareRows('share_grants', `recipient_subject IN ${inShare}`);
+    const sharedByMe = await shareRows('share_grants', `owner_subject IN ${inShare}`);
+    const transfers = await shareRows('share_transfers', `from_subject IN ${inShare} OR to_subject IN ${inShare}`, true);
+    // The @name checks are keyed by account, not subject: every folded account's checks, as erasure deletes them.
+    const accountIds = await foldedAccountIds(db, u.id);
+    const nameChecks = await rowsFor('sharing.json', 'share_name_checks', `user_id IN (${accountIds.map(() => '?').join(',')})`, accountIds);
+    add('sharing.json', {
+        shared_with_me: sharedWithMe.rows, shared_by_me: sharedByMe.rows, transfers: transfers.rows, name_checks: nameChecks.rows,
     });
-    add('moderation.json', (await rowsOf(db, 'moderation_audit', 'target_subject = ?', [u.subject_id], { omit: ['actor_subject'] })).rows);
+    // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
+    add('today_streams.json', (await rowsFor('today_streams.json', 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
+    add('developer_projects.json', {
+        owned: (await rowsFor('developer_projects.json', 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
+        memberships: (await rowsFor('developer_projects.json', 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
+        // The agents that act for this person (WS-Z2); who revoked one may be someone else, so revoked_by stays out.
+        agents: (await rowsFor('developer_projects.json', 'dev_agents', 'owner_subject = ?', [u.subject_id], { omit: ['revoked_by'] })).rows,
+    });
+    add('moderation.json', (await rowsFor('moderation.json', 'moderation_audit', 'target_subject = ?', [u.subject_id], { omit: ['actor_subject'] })).rows);
     return { files, truncated };
+}
+
+/**
+ * What one service's part holds, in four separate words (W3-RIGHTS-02): missing (it did not answer), cut (it named
+ * files cut at its limit), complete (it sent the list and named none) and received (it sent no list, so it said
+ * neither). A part without a list is never called complete.
+ */
+function sectionState(s) {
+    if (s.status !== 'received') return 'missing';
+    if (!Array.isArray(s.truncated)) return 'received';
+    return s.truncated.length ? 'cut' : 'complete';
 }
 
 function readme(row, sections, now) {
@@ -338,9 +392,22 @@ function readme(row, sections, now) {
         'hashes) are never included. Media files themselves are downloaded from the links in the media part.',
         '',
     ];
+    const by = (state) => sections.filter((s) => sectionState(s) === state).map((s) => s.service);
+    const missing = by('missing');
+    const cut = by('cut');
+    if (missing.length) lines.push(`Missing services: ${missing.join(', ')}. They did not answer in time, so nothing of theirs is in this copy.`);
+    if (cut.length) lines.push(`Cut files: ${cut.join(', ')} cut some files at a limit, so those files are not whole. Each is named below.`);
+    if (!missing.length && !cut.length) {
+        lines.push(by('received').length ? 'Every service answered, and none said a file was cut.' : 'Complete: every service sent all of its files.');
+    }
+    lines.push('');
     for (const s of sections) {
-        if (s.status !== 'received') { lines.push(`${s.service}: MISSING (it did not answer before ${row.deadline}; ask for a new export later)`); continue; }
-        lines.push(`${s.service}: ${s.files} file(s)${s.truncated.length ? `; cut at the service's row limit: ${s.truncated.join(', ')}` : ''}${s.note ? ` (${s.note})` : ''}`);
+        const state = sectionState(s);
+        const note = s.note ? ` (${s.note})` : '';
+        if (state === 'missing') lines.push(`${s.service}: MISSING (it did not answer before ${row.deadline}; ask for a new export later)`);
+        else if (state === 'cut') lines.push(`${s.service}: CUT, ${s.files} file(s); cut at the service's row limit: ${s.truncated.join(', ')}${note}`);
+        else if (state === 'complete') lines.push(`${s.service}: COMPLETE, ${s.files} file(s)${note}`);
+        else lines.push(`${s.service}: ${s.files} file(s); it does not say whether any file was cut${note}`);
     }
     return lines.join('\n') + '\n';
 }
@@ -351,16 +418,20 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
     const row = await db.prepare('SELECT * FROM account_exports WHERE id = ?').get(exportId);
     if (!row || row.status !== 'pending') return false;
     const expected = JSON.parse(row.expected || '[]');
-    const parts = await db.prepare('SELECT service, received_at, files, bytes, body FROM account_export_parts WHERE export_id = ? ORDER BY service').all(row.id);
+    const partsSql = 'SELECT service, received_at, files, bytes, body, md5(body) AS h FROM account_export_parts WHERE export_id = ? ORDER BY service';
+    const parts = await db.prepare(partsSql).all(row.id);
+    const seen = (list) => JSON.stringify(list.map((p) => [p.service, p.received_at, p.h]));
     const got = new Set(parts.map((p) => p.service));
     if (!force && now < Date.parse(row.deadline) && !expected.every((s) => got.has(s))) return false;
+    let tmp = null;
     try {
         const own = await networkPart(db, row.user_id);
         const sections = [{ service: 'network', status: 'received', files: own.files.length, truncated: own.truncated }];
         const entries = own.files.map((f) => ({ name: `network/${f.name}`, data: JSON.stringify(f.content, null, 2) }));
         for (const p of parts) {
             const b = JSON.parse(p.body || '{"files":[]}');
-            sections.push({ service: p.service, status: 'received', files: b.files.length, truncated: b.truncated || [], note: b.note });
+            // A part's list is kept as sent (each name once); a part without one stays without one.
+            sections.push({ service: p.service, status: 'received', files: b.files.length, truncated: Array.isArray(b.truncated) ? [...new Set(b.truncated)] : undefined, note: b.note });
             for (const f of b.files) entries.push({ name: `${p.service}/${f.name}`, data: JSON.stringify(f.content, null, 2) });
         }
         for (const s of expected) if (!got.has(s)) sections.push({ service: s, status: 'missing' });
@@ -368,26 +439,43 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
         const buf = zip.build(entries, { date: new Date(now) });
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         const file = path.join(dir, `${row.id}.zip`);
-        fs.writeFileSync(file, buf, { mode: 0o600 });
+        tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+        fs.writeFileSync(tmp, buf, { mode: 0o600 });
         const status = expected.every((s) => got.has(s)) ? 'ready' : 'partial';
         const services = sections.map((s) => (s.status === 'received'
-            ? { service: s.service, status: 'received', files: s.files, bytes: s.service === 'network' ? Buffer.byteLength(JSON.stringify(own.files)) : parts.find((p) => p.service === s.service).bytes }
+            ? { service: s.service, status: 'received', files: s.files, bytes: s.service === 'network' ? Buffer.byteLength(JSON.stringify(own.files)) : parts.find((p) => p.service === s.service).bytes,
+                ...(Array.isArray(s.truncated) ? { truncated: [...new Set(s.truncated)].slice(0, 64) } : {}) }
             : { service: s.service, status: 'missing' }));
-        await db.tx(async () => {
+        const anyCut = sections.some((s) => sectionState(s) === 'cut');
+        // Commit only if this build is still the export's: another build (the last part's request, a second part at
+        // the same moment, the sweep) may have finished first, or a part may have arrived while this one ran. Then
+        // this archive is dropped, the other build's file is left alone and nobody is told twice; a newer part is
+        // built by its own request's call (or the next sweep).
+        const won = await db.tx(async () => {
+            const cur = await db.prepare('SELECT status FROM account_exports WHERE id = ? FOR UPDATE').get(row.id);
+            if (!cur || cur.status !== 'pending') return false;
+            if (seen(await db.prepare(partsSql).all(row.id)) !== seen(parts)) return false;
             await db.prepare('UPDATE account_exports SET status = ?, ready_at = ?, expires_at = ?, size_bytes = ?, services = ? WHERE id = ?')
                 .run(status, iso(now), iso(now + EXPORT_KEEP_MS), buf.length, JSON.stringify(services), row.id);
             await db.prepare('UPDATE account_export_parts SET body = NULL WHERE export_id = ?').run(row.id);
+            fs.renameSync(tmp, file);
+            tmp = null;
+            return true;
         });
+        if (!won) return false;
         if (notify) {
             try {
-                notify(row.user_id, { title: 'Your data export is ready', message: status === 'ready' ? 'Download it from your account page within 7 days.' : 'Some services did not answer in time; the archive says which. Download it from your account page within 7 days.' });
+                notify(row.user_id, { title: 'Your data export is ready', message: `${status === 'ready' ? '' : 'Some services did not answer in time; the archive says which. '}${anyCut ? 'Some files were cut at a limit; the archive names them. ' : ''}Download it from your account page within 7 days.` });
             } catch { /* the page shows it anyway */ }
         }
         return true;
     } catch (e) {
-        await db.prepare("UPDATE account_exports SET status = 'failed', error = ? WHERE id = ?").run(String(e.message).slice(0, 300), row.id);
+        // Only a build still pending fails: a build another call already finished stays as it is.
+        await db.prepare("UPDATE account_exports SET status = 'failed', error = ? WHERE id = ? AND status = 'pending'").run(String(e.message).slice(0, 300), row.id);
         console.error('[AccountData] export build failed:', row.id, e.message);
         return false;
+    } finally {
+        if (tmp) { try { fs.rmSync(tmp, { force: true }); } catch { /* nothing to remove */ } }
     }
 }
 
@@ -458,6 +546,10 @@ async function cancelDeletion(db, userId, { now, requestId, operator, reason } =
             }
         }
         const by = operator ? 'staff:' + (operator.subject_id || operator.id) : 'person';
+        const released = await db.prepare(`SELECT 1 FROM account_restart_tokens
+            WHERE user_id = ? AND used_at IS NOT NULL LIMIT 1`).get(userId);
+        if (released) throw new AccountDataError(409, 'deletion.restart_in_progress',
+            'This account is being deleted after its address was released for a new account.');
         // A delayed staff action for a cancelled request cannot cancel a replacement.
         const row = await db.prepare(`UPDATE account_deletions SET status = 'cancelled', cancelled_at = ?, cancelled_by = ?
             WHERE user_id = ? AND status = 'scheduled' ${requestId ? 'AND id = ?' : ''} RETURNING *`)
@@ -466,6 +558,55 @@ async function cancelDeletion(db, userId, { now, requestId, operator, reason } =
         if (operator) await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
             .run(operator.id, 'account_deletion_cancelled', JSON.stringify({ deletion_id: row.id, subject: row.subject, reason: reason.slice(0, 500) }));
         return deletionView(row);
+    });
+}
+
+/** Mail a one-use proof to the verified primary address before releasing it for a new account. */
+async function requestRestart(db, user, claims, emailService, baseUrl, { now = Date.now() } = {}) {
+    assertPerson(user);
+    const age = now / 1000 - Number(claims?.auth_time);
+    if (!Number.isFinite(age) || age < -5 || age > FRESH_SIGN_IN_S) {
+        throw new AccountDataError(401, 'deletion.sign_in_again', 'Sign in again, then choose Start a new account.');
+    }
+    const row = await db.prepare(`SELECT u.id, u.email, u.email_verified, d.id AS deletion_id FROM users u
+        JOIN account_deletions d ON d.user_id = u.id AND d.status = 'scheduled'
+        WHERE u.id = ? AND u.deleted_at IS NULL`).get(user.id);
+    if (!row || !row.email || !row.email_verified) {
+        throw new AccountDataError(409, 'deletion.restart_unavailable', 'This account needs a verified address and a scheduled deletion.');
+    }
+    const anotherHolder = await db.prepare(`SELECT 1 FROM users WHERE lower(email) = lower(?) AND id <> ? AND deleted_at IS NULL
+        UNION SELECT 1 FROM account_emails ae JOIN users owner ON owner.id = ae.user_id
+        WHERE lower(ae.email) = lower(?) AND ae.user_id <> ? AND ae.verified = 1 AND owner.deleted_at IS NULL LIMIT 1`)
+        .get(row.email, row.id, row.email, row.id);
+    if (anotherHolder) throw new AccountDataError(409, 'deletion.address_shared',
+        'This address is also verified on another account. Sign in to that account by username and choose which account should keep the address.');
+    const recent = await db.prepare('SELECT created_at FROM account_restart_tokens WHERE user_id = ? ORDER BY created_at DESC LIMIT 1').get(user.id);
+    if (recent && Date.parse(recent.created_at) > now - 10 * 60_000) {
+        throw new AccountDataError(429, 'deletion.restart_wait', 'Please wait ten minutes before asking for another link.');
+    }
+    const token = crypto.randomBytes(32).toString('base64url');
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    await db.prepare('INSERT INTO account_restart_tokens (token_hash, user_id, email, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
+        .run(hash, row.id, row.email, iso(now), iso(now + 60 * 60_000));
+    const url = `${String(baseUrl).replace(/\/$/, '')}/login?restart=${encodeURIComponent(token)}`;
+    const sent = await emailService.sendAccountRestartEmail({ to: row.email, url });
+    if (!sent) throw new AccountDataError(503, 'deletion.restart_mail_unavailable', 'The email could not be sent. Please try again later.');
+    return { sent: true };
+}
+
+async function finishRestart(db, token, { now = Date.now() } = {}) {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(String(token || ''))) return false;
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    return db.tx(async () => {
+        const proof = await db.prepare('SELECT * FROM account_restart_tokens WHERE token_hash = ? FOR UPDATE').get(hash);
+        if (!proof || proof.used_at || Date.parse(proof.expires_at) <= now) return false;
+        const user = await db.prepare('SELECT id, email, email_verified FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE').get(proof.user_id);
+        const deletion = await db.prepare("SELECT id FROM account_deletions WHERE user_id = ? AND status = 'scheduled'").get(proof.user_id);
+        if (!user || !deletion || !user.email_verified || user.email?.toLowerCase() !== proof.email.toLowerCase()) return false;
+        await db.prepare('UPDATE users SET email = NULL, email_verified = 0 WHERE id = ?').run(user.id);
+        await db.prepare('DELETE FROM account_emails WHERE user_id = ? AND lower(email) = lower(?)').run(user.id, proof.email);
+        await db.prepare('UPDATE account_restart_tokens SET used_at = ? WHERE token_hash = ?').run(iso(now), hash);
+        return true;
     });
 }
 
@@ -516,7 +657,9 @@ async function eraseOnce(db, candidate, at, now) {
         const del = async (table, where, params, key = table) => { if (await tableExists(db, table)) count(key, (await db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...params)).changes); };
 
         await require('./usernames').retire(db, locked, now);
-        for (const t of ['username_legacy_display', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'password_reset_tokens', 'notifications',
+        // The account's email addresses go too (their per-app grants with them, ON DELETE CASCADE): a deleted account
+        // does not stay verified for an address, so the person can use it again on a new account.
+        for (const t of ['account_restart_tokens', 'username_legacy_display', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'account_emails', 'password_reset_tokens', 'notifications',
             'notification_preferences', 'notification_quiet_hours', 'notification_digest_runs', 'user_preferences', 'user_effects', 'push_subscriptions', 'user_history', 'username_history', 'user_profile_changes',
             'ip_log', 'email_delivery_log', 'user_theme_history', 'user_theme_site_overrides']) await del(t, `user_id IN ${inU}`, userIds);
         await del('stream_live_ends', `streamer_key IN ${inK}`, userKeys, 'stream_live_ends');
@@ -530,17 +673,34 @@ async function eraseOnce(db, candidate, at, now) {
         // Notifications this person sent others stay, without their name or picture.
         if (await tableExists(db, 'notifications')) await db.prepare(`UPDATE notifications SET sender_id = NULL, sender_name = 'Deleted account', sender_avatar = NULL WHERE sender_id IN ${inU}`).run(...userIds);
         if (await tableExists(db, 'analytics_events')) await db.prepare(`UPDATE analytics_events SET user_id = NULL WHERE user_id IN ${inU}`).run(...userIds);
+        // A guest this person joined (POST /api/auth/anon/:token/link) stays a guest, no longer tied to the deleted account,
+        // so the same person signing up again can link it.
+        count('guest_links', (await db.prepare(`UPDATE anon_users SET linked_user_id = NULL, linked_at = NULL WHERE linked_user_id IN ${inU}`).run(...userIds)).changes);
         await del('analytics_p1_events', `account IN ${inS}`, subjects);
+        await del('creator_streams', `creator_subject IN ${inS}`, subjects, 'creator_streams');
         await del('user_modules', `subject_id IN ${inS}`, subjects, 'modules');
         await del('person_presence', `subject_id IN ${inS}`, subjects, 'presence');
         // Linked accounts and their per-site grants (plan-restream B1): credentials are gone with the person and
         // every folded account, never left active for a tombstoned subject.
         await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
         await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
+        // Domains proven for a private network (plan 167): the proof goes with the person.
+        await del('mesh_names', `subject IN ${inS}`, subjects, 'mesh_names');
+        await del('mesh_domains', `subject IN ${inS}`, subjects, 'mesh_domains');
+        // Connect (server/connect/): the sealed app logins and keys, every caller (its keys and grants: connect_grants
+        // cascades), the approvals, standing rules, call log and daily counters of the person and every folded account.
+        // A key of theirs answers 401 after this (connect/auth.js openAccount), and a call already under way writes no
+        // row back (callers.NOT_ERASED).
+        if (await tableExists(db, 'connect_credentials')) for (const s of subjects) count('connect_credentials', (await require('../connect/vault').eraseFor(db, s)).erased);
+        await del('connect_callers', `subject IN ${inS}`, subjects, 'connect_callers');
+        for (const t of ['connect_approvals', 'connect_rules', 'connect_log', 'connect_usage_daily']) await del(t, `subject IN ${inS}`, subjects);
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
         // The Dock's state (the Dock plan 2026-10-30, K-D1): the person's own row, gone with them.
+        await del('action_failure_dismissals', `subject IN ${inS}`, subjects, 'action_failure_dismissals');
+        await del('action_retry_results', `subject IN ${inS}`, subjects, 'action_retry_results');
+        await del('speech_allowance_pauses', `subject IN ${inS}`, subjects, 'speech_allowance_pauses');
         await del('dock_states', `subject IN ${inS}`, subjects, 'dock_states');
         // Group conversations (plan §AD.19): their places in groups and the runs kept for them go; what they said is
         // emptied (the thread keeps its order for the others), and agent answers they started no longer name them.
@@ -553,12 +713,28 @@ async function eraseOnce(db, candidate, at, now) {
         // People's own controls (2026-11-11): the layouts they made, and their share links, go with them.
         await del('ui_layouts', `subject_id IN ${inS}`, subjects, 'ui_layouts');
         await del('user_follows', `follower_subject IN ${inS} OR target_id IN ${inS}`, [...subjects, ...subjects], 'follows');
+        // The kept versions of their Today streams (the events consumer's today_event_states): gone with the streamer.
+        await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');
+        // Their cards in the network feed (a Live "<name> went live: …" card keeps the name in its title, and its first
+        // frame): gone with them, with the saved place of a removed Today card of theirs and the handles that named them.
+        // A collector's write after this finds the account erased and stores nothing (feed/store.js erasedActor).
+        await del('feed_today_tombstones', `source_id IN (SELECT source_id FROM feed_items WHERE source_service = 'today'
+            AND source_type = 'event' AND actor_subject IN ${inS})`, subjects, 'feed_today_tombstones');
+        await del('feed_items', `actor_subject IN ${inS}`, subjects, 'feed_items');
+        await del('feed_channel_people', `subject_id IN ${inS}`, subjects, 'feed_channel_people');
+        await del('feed_quest_people', `subject IN ${inS}`, subjects, 'feed_quest_people');
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');
         // Reports by or about the person go. user_report_intake stays: a count per month and reason naming nobody, which
         // the public transparency counts read, so this erasure cannot be seen there (server/identity/report-transparency.js).
         await del('user_reports', `reporter_subject IN ${inS} OR target_subject IN ${inS}`, [...subjects, ...subjects], 'reports');
+        // Sharing (design 2026-11-06): Network's index of what was shared with or by them, the transfers either way
+        // (a pending offer from or to them no longer waits in anyone's list) and their @name checks. A late share
+        // event naming an erased account is refused (server/sharing/store.anyErased), so none of it comes back.
+        await del('share_grants', `recipient_subject IN ${inS} OR owner_subject IN ${inS}`, [...subjects, ...subjects], 'share_grants');
+        await del('share_transfers', `from_subject IN ${inS} OR to_subject IN ${inS}`, [...subjects, ...subjects], 'share_transfers');
+        await del('share_name_checks', `user_id IN ${inU}`, userIds, 'share_name_checks');
         // The person's agents first (WS-Z2), then the agents of the projects archived below.
         // Their projects' locks first, as agent creation takes them (developer/store.lockProject): no agent of theirs is created after this.
         if (await tableExists(db, 'dev_projects')) {
@@ -610,10 +786,22 @@ async function eraseOnce(db, candidate, at, now) {
             const u = await db.prepare('SELECT subject_id FROM users WHERE id = ?').get(id);
             const name = `deleted-${String(u.subject_id || id).slice(-12).toLowerCase()}`;
             const set = { username: name, email: null, password_hash: '!deleted', display_name: null, avatar_url: null, bio: '', card_visibility: '{}', profile_color: null, ban_reason: null,
-                name_effect: null, particle_effect: null, email_verified: 0, email_verified_at: null, email_bounced_at: null, email_bounce_reason: null, deleted_at: at };
+                name_effect: null, particle_effect: null, email_verified: 0, email_verified_at: null, email_bounced_at: null, email_bounce_reason: null,
+                // History's AI analysis (plan 372): the choice, when and how many it last looked at, and a run a retry
+                // could replay (its key and the hash of what was sent) go with the person.
+                history_ai_allowed: 0, history_ai_read_at: null, history_ai_read_items: 0, history_ai_pending_key: null, history_ai_pending_hash: null, history_ai_pending_at: null,
+                deleted_at: at };
             const keys = Object.keys(set).filter((k) => cols.includes(k));
             await db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => set[k]), id);
             count('accounts', 1);
+        }
+        // "Use my public posts for AI training" (network.ai_training.changed@1): a deletion is off for the account, at a
+        // revision above every revision its ids had, queued here with the deletion so a site that only knew "on" stops
+        // while it is still erasing. The tombstone keeps that revision; the check answers one above it.
+        if (cols.includes('ai_training_revision')) {
+            const revision = Math.max(0, ...locked.map((u) => Number(u.ai_training_revision) || 0)) + 1;
+            await db.prepare('UPDATE users SET ai_training_opt_out = true, ai_training_revision = ? WHERE id = ?').run(revision, user.id);
+            for (const s of subjects) await eventRelay.writerFor(db).enqueue(require('./ai-training').buildEnvelope({ subject: s, revision, use: false, at }));
         }
         await revocation.revokeTokens(db, user.id, { reason: 'account_deleted', actor: { type: 'user', id: subject }, strict: true });
         const expected = await expectedServices(db, CONFIRM);
@@ -679,7 +867,7 @@ function sendError(res, e) {
  * Routers: `me` under /api/v1/account (the person), `internal` under /internal (service tokens: contributeGuard,
  * confirmGuard) and `admin` under /api/admin/account-deletions (staff.users.manage).
  */
-function routers({ requireAuth, staffClaims, contributeGuard, confirmGuard, dir, notify }) {
+function routers({ requireAuth, staffClaims, contributeGuard, confirmGuard, dir, notify, emailService, baseUrl }) {
     const me = express.Router();
     me.use(express.json({ limit: '8kb' }));
     const noStore = (res) => res.set('Cache-Control', cache.htmlHeaders({ private: true }));
@@ -731,6 +919,17 @@ function routers({ requireAuth, staffClaims, contributeGuard, confirmGuard, dir,
             noStore(res).json(out);
         } catch (e) { sendError(res, e); }
     });
+    me.post('/deletion/start-new', requireAuth, async (req, res) => {
+        try { noStore(res).json(await requestRestart(req.app.locals.db, req.user, req.tokenClaims, emailService, baseUrl)); }
+        catch (e) { sendError(res, e); }
+    });
+    me.post('/deletion/start-new/confirm', async (req, res) => {
+        try {
+            const done = await finishRestart(req.app.locals.db, req.body?.token);
+            if (!done) return noStore(res).status(400).json({ error: 'deletion.restart_link_invalid', detail: 'This link has expired or has already been used.' });
+            noStore(res).json({ done: true });
+        } catch (e) { sendError(res, e); }
+    });
 
     const internal = express.Router();
     const service = (req) => String((req.principal && req.principal.sub) || '').replace(/^svc:/, '');
@@ -778,5 +977,5 @@ function routers({ requireAuth, staffClaims, contributeGuard, confirmGuard, dir,
 
 module.exports = {
     ensureSchema, startExport, receivePart, maybeBuild, networkPart, exportFile, exportView, scheduleDeletion, cancelDeletion, erase,
-    receiveConfirmation, sweep, routers, expectedServices, AccountDataError, GRACE_MS, EXPORT_DEADLINE_MS, EXPORT_KEEP_MS,
+    receiveConfirmation, sweep, routers, expectedServices, requestRestart, finishRestart, AccountDataError, GRACE_MS, EXPORT_DEADLINE_MS, EXPORT_KEEP_MS,
 };

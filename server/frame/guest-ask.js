@@ -37,9 +37,20 @@
  *   - OpenVibe.AI out (unreachable, resting, or no provider could answer): 502 guest.ai_unavailable, not counted (502,
  *     not 503: readers take 503 for the day's budget and offer only the sign-in, while this one is worth a retry);
  *   - anything else (a timeout, a run still going, a malformed reply): 502 guest.answer_failed, not counted.
+ * A cached answer (OpenVibe.AI's run status `cached`, no provider called, cost 0) is an answer: it counts, and the
+ * whole hold is given back to the day's spend.
+ *
+ * Public page text (plan #329, 12-24; off unless NETWORK_GUEST_AI_PUBLIC_CONTEXT=1): OpenVibe.AI shares a guest's
+ * answer with every guest who asks the same thing for an hour, so it must not share one built from page text a
+ * browser sent (`context`: anything a page puts in its title). When the guest is on an open site's home page (the
+ * page line the shared client sends ends "(https://<the site's host>/)"), Network sends `public_context` instead:
+ * text it writes itself from the site list (the site's full name and tagline, public in its manifest), with `site`
+ * from the same list, and the browser's words are not sent at all. Any other page keeps `context`. Turn it on only once network.guest_answer
+ * takes `public_context` (its input schema refuses fields it does not know: the question would fail and not count).
  */
 const crypto = require('crypto');
 const express = require('express');
+const { siteForHost, fullName } = require('./sites');
 
 const MAX_NUMBER = 100_000;          // the work: on average 50k SHA-256s in the browser
 const CHALLENGE_MS = 5 * 60_000;
@@ -52,6 +63,22 @@ const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u0008\u000b
 const sha256hex = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const today = (ms) => new Date(ms).toISOString().slice(0, 10);
 
+/**
+ * The public page a page line names, or null when it is not known to be public. Only an open site's home page (https,
+ * the site's own host, path "/", no query, no port) is. → { text, site }: the site's full name and tagline and its id,
+ * from the site list, never a word of what the browser sent. Anything that cannot be read is not public.
+ */
+function publicPage(context) {
+    const m = /\((https:\/\/[^\s()]+)\)\s*$/.exec(String(context || ''));
+    if (!m) return null;
+    let u;
+    try { u = new URL(m[1]); } catch { return null; }
+    if (u.protocol !== 'https:' || u.port || u.username || u.password || u.search || u.hash || u.pathname !== '/') return null;
+    const site = siteForHost(u.hostname);
+    if (!site || site.status !== 'open' || u.hostname !== site.host || !SITE_RE.test(String(site.id))) return null;
+    return { text: clean(`${fullName(site)}, its home page${site.tagline ? `: ${site.tagline}` : ''} (https://${site.host}/)`, 300), site: site.id };
+}
+
 function createGuestAsk({
     db, secret, aiUrl = 'http://127.0.0.1:4700', serviceToken, fetchImpl = globalThis.fetch, now = Date.now, log = console,
     dailyAsks = Number(process.env.NETWORK_GUEST_AI_DAILY_ASKS) || 3000,
@@ -59,6 +86,8 @@ function createGuestAsk({
     // What one question may cost at most (450 tokens on the cheapest interactive model costs well under this): held
     // on the day's spend from the reservation until OpenVibe.AI says what the answer really cost.
     holdUsd = Number(process.env.NETWORK_GUEST_AI_HOLD_USD) || 0.01,
+    // Send a known-public page as public_context (see the head of this file). Off by default.
+    publicContext = process.env.NETWORK_GUEST_AI_PUBLIC_CONTEXT === '1',
 } = {}) {
     if (!secret) throw new Error('guest ask: a secret is required');
     const key = crypto.createHash('sha256').update(`guest-ask:${secret}`).digest();
@@ -191,7 +220,8 @@ function createGuestAsk({
         return { outcome: 'failed', usd, why };
     }
 
-    async function answer({ question, context, site, guestKey }) {
+    async function answer({ question, context, publicText, site, guestKey }) {
+        // A known-public page goes as public_context, its site from the site list; any other as the browser sent it.
         let r;
         try {
             r = await fetchImpl(`${aiBase}/api/v1/runs?wait=40000`, {
@@ -199,7 +229,7 @@ function createGuestAsk({
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serviceToken()}` },
                 body: JSON.stringify({
                     workflow: 'network.guest_answer',
-                    input: { question, ...(context ? { context } : {}), ...(site ? { site } : {}) },
+                    input: { question, ...(publicText ? { public_context: publicText } : context ? { context } : {}), ...(site ? { site } : {}) },
                     attribution: { service: 'network', type: 'guest', id: guestKey },
                 }),
                 signal: AbortSignal.timeout(45_000),
@@ -250,7 +280,10 @@ function createGuestAsk({
         }
         let a;
         try {
-            a = await answer({ question, context: clean(b.context, 2000), site: SITE_RE.test(String(b.site || '')) ? String(b.site) : '', guestKey });
+            const context = clean(b.context, 2000);
+            const page = publicContext ? publicPage(context) : null;
+            const site = page ? page.site : SITE_RE.test(String(b.site || '')) ? String(b.site) : '';
+            a = await answer({ question, context, publicText: page ? page.text : '', site, guestKey });
         } catch (err) {
             a = { outcome: 'failed', usd: null, why: err && err.message };
         }
@@ -279,4 +312,4 @@ function createGuestAsk({
     return { router, challenge, checkProof, _hashOf: hashOf };
 }
 
-module.exports = { createGuestAsk, MAX_NUMBER, PER_GUEST, PER_ADDRESS };
+module.exports = { createGuestAsk, publicPage, MAX_NUMBER, PER_GUEST, PER_ADDRESS };

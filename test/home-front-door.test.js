@@ -20,10 +20,24 @@ const live = activity.liveStreams({ streams: [
     { is_live: 0, username: 'offline', title: 'ended' },
     { is_live: 1, is_nsfw: 0, username: 'bob', title: 'Big stream', thumbnail_url: 'javascript:alert(1)', total_viewer_count: 1200 },
 ] });
-assert.deepStrictEqual(live.map((s) => s.name), ['@bob', '@alice'], 'live and SFW only, most watched first, named by @handle');
+assert.deepStrictEqual(live.map((s) => s.name), ['@bob', '@Alice'], 'live and SFW only, most watched first, preserving display spelling');
 assert.strictEqual(live[1].thumb, 'https://openvibe.live/api/thumbnails/a.jpg', 'a relative thumbnail becomes the public https URL');
 assert.strictEqual(live[0].thumb, null, 'a non-https thumbnail is dropped');
 assert.strictEqual(live[1].url, 'https://openvibe.live/@alice');
+// A face from another host (a Twitch avatar) goes through Network's signed picture address: the page's img-src does not allow the
+// host itself, and the card had an empty circle (12-29). OpenVibe's own stay as they are; without a door there is none.
+{
+    const twitch = 'https://static-cdn.jtvnw.net/jtv_user_pictures/x-profile_image-150x150.png';
+    assert.strictEqual(activity.withPictures({ avatar: twitch }).avatar, null, 'no door: no face, never a blocked address');
+    activity.configure({ picture: require('../server/feed/pictures').createPictures({ privateKey: 'k', baseUrl: 'https://openvibe.network' }).addressOf });
+    const face = new URL(activity.withPictures({ avatar: twitch }).avatar);
+    assert.strictEqual(face.origin + face.pathname, 'https://openvibe.network/api/v1/feed/picture');
+    assert.strictEqual(face.searchParams.get('u'), twitch);
+    assert.ok(face.searchParams.get('s'), 'signed');
+    const still = 'https://static-cdn.jtvnw.net/previews-ttv/live_user_x-320x180.jpg';
+    assert.strictEqual(new URL(activity.withPictures({ avatar: null, thumb: still }).thumb).searchParams.get('u'), still, 'a thumbnail from there the same way');
+    for (const own of ['https://openvibe.media/o/med_1', 'https://openvibe.live/a.png', null]) assert.deepStrictEqual(activity.withPictures({ avatar: own, thumb: own }), { avatar: own, thumb: own });
+}
 // No thumbnail is no picture (it was openvibe.live's home page, drawn as a blank box): the card falls back to the avatar.
 const bare = activity.liveStreams({ streams: [{ is_live: 1, username: 'cara', title: 't', thumbnail_url: null, avatar_url: 'https://openvibe.media/o/med_1' }, { is_live: 1, username: 'dee', title: 't', thumbnail_url: '', avatar_url: '' }] });
 assert.deepStrictEqual(bare.map((s) => [s.thumb, s.avatar]), [[null, 'https://openvibe.media/o/med_1'], [null, null]]);
@@ -121,6 +135,7 @@ for (const [label, href] of [['Network', '/'], ['Link', 'https://openvibe.link/'
 }
 assert.ok(/<form class="intent-bar" action="https:\/\/openvibe.tools\/search" method="get"/.test(html), 'the search works without JavaScript (a tool search)');
 for (const [id, , verb, , href] of home.INTENTS) {
+    if (id === 'tips' || id === 'vip') continue; // Billing did not answer: no invitation to pay.
     assert.ok(html.includes(`href="${href}" data-id="${id}"`), `intent ${id} links to ${href}`);
     assert.ok(html.includes(`<b>${verb}</b>`), `intent ${id} says "${verb}"`);
 }
@@ -328,6 +343,11 @@ assert.ok(/<b>1,234<\/b><span>accounts/.test(html) && /<b>37<\/b><span>services 
         const page = home.render().html;
         const tiles = [...page.matchAll(/<span class="ov-icon"([^>]*)><svg viewBox="0 0 48 48"><use href="#ovi-([a-z0-9-]+)"/g)];
         assert.ok(tiles.length > 20, `tiles drawn: ${tiles.length}`);
+        const head = page.slice(0,page.indexOf('</head>'));
+        assert.match(head,/\.ov-appicon\{[^}]*width:var\(--ova-size\);height:var\(--ova-size\)/,'repeated sprite boxes have their sizes in the first HTML');
+        assert.match(head,/\.ov-appicon>\.ov-icon svg\{[^}]*width:126%;height:126%/,'art fits its sized, clipped app box before external CSS');
+        assert.equal((head.match(/\.ov-appicon\{--ova-h:/g)||[]).length,1,'identical app sizing CSS transmitted once');
+        assert.ok(!head.includes('/js/icon-sizes.js'),'no extra homepage script for server-rendered sprite sizes');
         assert.ok(tiles.every(([, attrs, name]) => attrs.includes(`data-icon="${name}"`) && attrs.includes(`data-ovi="${name}"`)), 'every tile names its own icon');
         const { document } = parseHTML(page);
         const directory = document.querySelector('#network .home-fade');

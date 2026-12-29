@@ -198,12 +198,31 @@ const cookieOf = (req, name) => {
 function createOAuthRoutes({ db, config, authCtx, env = process.env, fetchImpl = globalThis.fetch, userOf = null } = {}) {
     const router = express.Router();
     const session = require('../auth/session');
+    // The person is the page cookie's session (or a Bearer), as on the Apps page these start from, never ov_sso: both
+    // routes are page loads, which always carry the Lax page cookie, so ov_sso without it is a sign-out whose ov_sso was
+    // left behind, and an app connected for it would be stored in the account signed out of.
     const personOf = userOf || (async (req) => {
-        const token = session.requestToken(req);
+        const token = session.sessionToken(req);
         if (!token) return null;
         const out = await session.verifySession(token, authCtx);
         return out.error ? null : out.user;
     });
+    // Everyone the callback's request is signed in as: the person above and, apart from it, the cross-site ov_sso
+    // cookie's session (marked or not). The start may go as the page cookie alone, but a callback that stores tokens
+    // must not when any session the browser carries is another account's: a browser left with only someone else's
+    // ov_sso (they signed in elsewhere, or finished the provider's consent here) would otherwise store their tokens for
+    // the account the link started as. A session that fails to verify for a reason other than being invalid throws.
+    const peopleOf = userOf ? async (req) => [await userOf(req)].filter(Boolean) : async (req) => {
+        const seen = new Set();
+        const out = [];
+        for (const token of [session.sessionToken(req), (req.cookies && req.cookies.ov_sso) || cookieOf(req, 'ov_sso')]) {
+            if (!token || seen.has(token)) continue;
+            seen.add(token);
+            const r = await session.verifySession(token, authCtx);
+            if (!r.error && r.user) out.push(r.user);
+        }
+        return out;
+    };
     const subjectOfUser = (u) => u.subject_id || u.subject || String(u.id);
     const secure = /^https:/i.test(baseOf(config));
     const cookie = (value, maxAgeS) => `${COOKIE}=${value}; Path=${COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=${maxAgeS}${secure ? '; Secure' : ''}`;
@@ -260,9 +279,14 @@ function createOAuthRoutes({ db, config, authCtx, env = process.env, fetchImpl =
         if (!sameText(nonce, st.n)) return back(res, st.a, 'browser');
         const def = registry.get(st.a);
         if (!def || !def.oauth) return back(res, null, 'expired');
-        // Signed in as someone else since it started: nothing is stored for either.
-        const now = await personOf(req).catch(() => null);
-        if (now && subjectOfUser(now) !== st.s) return back(res, def.key, 'browser');
+        // Signed in as someone else since it started, on the page cookie or on ov_sso: nothing is stored for either. A
+        // session that could not be checked is not read as nobody: nothing is stored then either.
+        let present;
+        try { present = await peopleOf(req); } catch (err) {
+            console.warn(`[Connect] ${def.name} sign-in: the session could not be checked: ${err.message}`);
+            return back(res, def.key, 'failed');
+        }
+        if (present.some((u) => subjectOfUser(u) !== st.s)) return back(res, def.key, 'browser');
         if (req.query.error) return back(res, def.key, 'declined');
         const code = typeof req.query.code === 'string' ? req.query.code : '';
         if (!code || code.length > 2048) return back(res, def.key, 'declined');

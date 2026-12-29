@@ -21,6 +21,8 @@ https.request = (opts, onRes) => {
     assert.equal(opts.hostname, 'api.resend.com');
     const req = new EventEmitter();
     req.write = () => {};
+    req.setTimeout = () => req;   // the sender bounds each provider call (email-service.js); the stand-in answers at once
+    req.destroy = () => {};
     req.end = () => setImmediate(() => {
         const res = new EventEmitter();
         res.statusCode = 200;

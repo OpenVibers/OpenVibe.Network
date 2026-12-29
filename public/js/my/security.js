@@ -59,14 +59,36 @@ function renderNotifInbox() {
 }
 
 // Notification preferences
+// The account these settings belong to: the one the page's header shows (myPageAccount, set by loadUser). Every read
+// and save here goes with the token of that account, taken when the read starts or the choice is made, never the one
+// active when a queued save leaves: another tab switching from A to B must not put A's choice on B, nor show B's
+// settings (or B's read-back) under A's name. Once another tab switched, the card asks for a reload instead.
+const NOTIF_SWITCHED = 'You switched accounts in another tab. Reload this page to manage these settings.';
+function notifAccountToken() {
+    const owner = typeof myPageAccount !== 'undefined' ? myPageAccount : null;
+    const token = getAuthToken();
+    if (!owner || !token) return null;
+    const active = localStorage.getItem('openvibe_active_account');
+    if (String(active ?? '') !== String(owner.active ?? '')) return null;
+    return active != null || token === owner.token ? token : null;   // no account list: only the very same token
+}
+// A save is done only when the server says so: an answer without ok (a proxy's page, which apiFetch hands back as {})
+// is no save.
+function savedOk(answer) {
+    if (!answer || answer.ok !== true) throw new Error('Unexpected answer');
+    return answer;
+}
+
 const CATEGORIES = ['social','chat','game','stream','economy','achievement','moderation','system','service','admin'];
 
 // What one channel of a stored row means: push NULL (no explicit choice) is on; email NULL is on for go-live
-// (stream) alerts only; the rest are 0/1 (numbers or numeric strings, as the database hands them back).
+// (stream) alerts and for a category with a digest (picking the digest is the opt-in, so the digest is mailed:
+// the switch shows on, and turning it off stops the digest); the rest are 0/1 (numbers or numeric strings, as the
+// database hands them back).
 function prefOn(p, cat, field) {
     const v = p ? p[field] : undefined;
     if (field === 'push') return v === null || v === undefined || !!Number(v);
-    if (field === 'email') return (v === null || v === undefined) ? cat === 'stream' : !!Number(v);
+    if (field === 'email') return (v === null || v === undefined) ? (cat === 'stream' || ['hourly', 'daily', 'weekly'].includes(p && p.digest)) : !!Number(v);
     return v === undefined ? true : !!Number(v);
 }
 
@@ -80,8 +102,17 @@ async function loadNotifPrefs() {
     if (isAnonSession()) return;
     const render = ++_prefRender;
     const epoch = _prefEpoch;
+    const token = notifAccountToken();
+    if (!token) {
+        const grid = document.getElementById('notif-prefs');
+        if (!grid) return;
+        grid.querySelectorAll('.notif-load').forEach(r => r.remove());
+        grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
+        grid.querySelector('.notif-load').textContent = NOTIF_SWITCHED;
+        return;
+    }
     try {
-        const data = await apiFetch('/api/notifications/preferences');
+        const data = await apiFetch('/api/notifications/preferences', { token });
         if (render !== _prefRender) return;
         const prefsMap = {};
         for (const p of data.preferences) prefsMap[p.category] = p;
@@ -122,15 +153,79 @@ async function loadNotifPrefs() {
             `;
             grid.insertAdjacentHTML('beforeend', html);
         }
-    } catch (err) { console.error('Failed to load notif prefs:', err); }
+        fillDigestZone(data.preferences, token);
+    } catch (err) {
+        console.error('Failed to load notif prefs:', err);
+        // A failed read says so and offers Try again: column names over no rows looked like a page with no settings.
+        if (render !== _prefRender) return;
+        const grid = document.getElementById('notif-prefs');
+        if (!grid) return;
+        grid.querySelectorAll('.notif-load').forEach(r => r.remove());
+        grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
+        showLoadFailed(grid.querySelector('.notif-load'), 'your notification settings', err, () => loadNotifPrefs());
+    }
 }
 
-async function setDigest(sel) {
-    const before = sel.dataset.was || 'off';
-    try {
-        await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: sel.dataset.cat, digest: sel.value }) });
-        sel.dataset.was = sel.value;
-    } catch (err) { sel.value = before; }
+// A daily or weekly digest chosen before its zone was kept (or on a device that sent none) comes at 08:00 UTC. Send
+// this device's zone once per page, as the page's account; the server fills only digests that still have none, so a
+// repeat changes nothing. An answer without ok is no save: the next load tries again.
+let _digestZoneSent = false;
+function fillDigestZone(prefs, token) {
+    if (_digestZoneSent || !token || !(prefs || []).some((p) => (p.digest === 'daily' || p.digest === 'weekly') && !p.digest_tz)) return;
+    let tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* no zone: the server keeps UTC */ }
+    if (!tz) return;
+    _digestZoneSent = true;
+    apiFetch('/api/notifications/preferences/digest-zone', { method: 'POST', token, body: JSON.stringify({ tz }) })
+        .then(savedOk)
+        .catch(() => { _digestZoneSent = false; });   // not saved: the next load tries again
+}
+
+// The zone sent with a digest choice (daily and weekly come around 08:00 on this clock, even with no quiet hours saved).
+function digestZone(choice) {
+    if (choice === 'off') return '';
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }   // the server keeps UTC
+}
+
+// A digest choice that fails is read back: the menu shows what the server holds, and says when that is not the choice.
+// Choices of one category are saved one after another (two quick choices cannot reach the server out of order), and
+// only the newest choice moves the menu or speaks: an older save's late failure or read-back never undoes it.
+const _digestSaves = new Map();   // category -> { chain, seq }
+function setDigest(sel) {
+    const cat = sel.dataset.cat;
+    const chosen = sel.value;
+    const token = notifAccountToken();
+    if (!token) { sel.value = sel.dataset.was || 'off'; toast(NOTIF_SWITCHED, 'error'); return Promise.resolve(); }
+    const entry = _digestSaves.get(cat) || { chain: Promise.resolve(), seq: 0 };
+    _digestSaves.set(cat, entry);
+    const seq = ++entry.seq;
+    const newest = () => seq === entry.seq;
+    entry.chain = entry.chain.then(async () => {
+        try {
+            const body = { category: cat, digest: chosen };
+            const tz = digestZone(chosen);
+            if (tz) body.tz = tz;
+            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify(body) }));
+            sel.dataset.was = chosen;
+            // The digest changes what an Email switch with no choice of its own means: show it as the server reads
+            // it now (only for the newest choice; an older save that settles later does not repaint).
+            if (newest()) await loadNotifPrefs();
+        } catch (err) {
+            let held = null;
+            try {
+                const data = await apiFetch('/api/notifications/preferences', { token });
+                if (!data || !Array.isArray(data.preferences)) throw new Error('Unexpected answer');
+                const p = data.preferences.find((r) => r.category === cat);
+                held = p && ['hourly', 'daily', 'weekly'].includes(p.digest) ? p.digest : 'off';
+            } catch (e) { held = null; }
+            if (held !== null) sel.dataset.was = held;
+            if (!newest()) return;
+            if (held === null) { sel.value = sel.dataset.was || 'off'; toast('Not confirmed: reload to see how these emails come.', 'error'); return; }
+            sel.value = held;
+            if (held !== chosen) toast('Not saved: ' + (err && err.message ? err.message : 'try again'), 'error');
+        }
+    });
+    return entry.chain;
 }
 
 // Quiet hours: the person's window in their own time zone (Network keeps it; the bell and email follow it).
@@ -138,13 +233,35 @@ async function loadQuietHours() {
     if (isAnonSession()) return;
     const form = document.getElementById('quiet-form');
     if (!form || form.dataset.ready) return;
+    // A failed read hides the form until Try again works: showing "Off" with the default hours was not what the
+    // person had, and saving that form would have replaced their window.
+    // An answer without ok (a captive portal's or a proxy's page, which apiFetch hands back as {}) is no read either.
+    const token = notifAccountToken();
+    if (!token) {
+        form.style.display = 'none';
+        let box = document.getElementById('quiet-load');
+        if (!box) { box = document.createElement('div'); box.id = 'quiet-load'; form.after(box); }
+        box.textContent = NOTIF_SWITCHED;
+        return;
+    }
+    let q = null;
+    try {
+        q = await apiFetch('/api/notifications/quiet-hours', { token });
+        if (!q || q.ok !== true) throw new Error('Unexpected answer');
+    } catch (e) {
+        form.style.display = 'none';   // not hidden: .quiet-form's display:grid would win over it
+        let box = document.getElementById('quiet-load');
+        if (!box) { box = document.createElement('div'); box.id = 'quiet-load'; form.after(box); }
+        showLoadFailed(box, 'your quiet hours', e, () => loadQuietHours());
+        return;
+    }
+    document.getElementById('quiet-load')?.remove();
+    form.style.display = '';
     const tzSel = document.getElementById('quiet-tz');
     const device = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { return 'UTC'; } })();
     let zones = [];
     try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) { zones = [device, 'UTC']; }
     if (!zones.includes('UTC')) zones.unshift('UTC');
-    let q = null;
-    try { q = await apiFetch('/api/notifications/quiet-hours'); } catch (e) { q = null; }
     const tz = q && q.enabled ? q.tz : device;
     if (!zones.includes(tz)) zones.unshift(tz);
     tzSel.textContent = '';
@@ -157,11 +274,13 @@ async function loadQuietHours() {
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const status = document.getElementById('quiet-status');
+        const saveToken = notifAccountToken();
+        if (!saveToken) { status.textContent = NOTIF_SWITCHED; return; }
         status.textContent = 'Saving…';
         try {
-            const saved = await apiFetch('/api/notifications/quiet-hours', { method: 'PUT', body: JSON.stringify({
+            const saved = savedOk(await apiFetch('/api/notifications/quiet-hours', { method: 'PUT', token: saveToken, body: JSON.stringify({
                 enabled: document.getElementById('quiet-on').checked, start: document.getElementById('quiet-start').value,
-                end: document.getElementById('quiet-end').value, tz: tzSel.value }) });
+                end: document.getElementById('quiet-end').value, tz: tzSel.value }) }));
             showQuietStatus(saved, 'Saved. ');
         } catch (err) { status.textContent = 'Not saved: ' + (err && err.message ? err.message : 'try again'); }
     });
@@ -199,10 +318,11 @@ function prefSwitchNow(cat, field, tapped) {
     return now || tapped;
 }
 // What the server holds for one channel, read back now; null when it cannot be read.
-async function readPrefBack(cat, field) {
+async function readPrefBack(cat, field, token) {
     try {
-        const data = await apiFetch('/api/notifications/preferences');
-        const p = (data.preferences || []).find((r) => r.category === cat);
+        const data = await apiFetch('/api/notifications/preferences', { token });
+        if (!data || !Array.isArray(data.preferences)) return null;
+        const p = data.preferences.find((r) => r.category === cat);
         return prefOn(p || null, cat, field);
     } catch (err) { return null; }
 }
@@ -217,6 +337,8 @@ function togglePref(btn) {
     const field = btn.dataset.field;
     const key = cat + ':' + field;
     const want = !btn.classList.contains('on');
+    const token = notifAccountToken();
+    if (!token) { toast(NOTIF_SWITCHED, 'error'); return Promise.resolve(); }
     const entry = _prefSaves.get(key) || { chain: Promise.resolve(), seq: 0, pending: 0, want, saved: !want, known: true, settledAt: 0 };
     const seq = ++entry.seq;
     entry.want = want;
@@ -226,12 +348,12 @@ function togglePref(btn) {
         let outcome = 'saved';
         let reason = '';
         try {
-            await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: cat, [field]: want }) });
+            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify({ category: cat, [field]: want }) }));
             entry.saved = want; entry.known = true;
         } catch (err) {
             reason = err && err.message ? err.message : 'try again';
             if (seq === entry.seq) {
-                const held = await readPrefBack(cat, field);
+                const held = await readPrefBack(cat, field, token);
                 if (held === null) { entry.known = false; outcome = 'unknown'; }
                 else { entry.saved = held; entry.known = true; outcome = held === want ? 'saved' : 'refused'; }
             } else {
@@ -273,17 +395,31 @@ async function loadSignInMethods() {
     try {
         const [listed, statuses] = await Promise.all([
             apiFetch('/api/auth/connect'),
-            apiFetch('/api/auth/connect/apps/status').catch(() => ({ apps: {} })),
+            // null: the person's link state could not be read. It stays unknown: never drawn as "not linked".
+            apiFetch('/api/auth/connect/apps/status').catch(() => null),
         ]);
-        const providers = listed.providers || [];
-        const apps = statuses.apps || {};
+        const known = !!(statuses && statuses.apps);
+        const apps = known ? statuses.apps : {};
+        const ways = known && statuses.ways_in ? statuses.ways_in : {};
+        // The offered apps, then any the person has linked that are not offered today (switched off at the provider or
+        // by the owner): still theirs, shown as not working, so they know it is not a way in right now.
+        const providers = (listed.providers || []).slice();
+        for (const [id, st] of Object.entries(apps)) {
+            if (st && st.linked && !providers.some((p) => p.id === id)) providers.push({ id, name: st.name || id });
+        }
+        const unread = '<p class="muted" style="font-size:13px">Which sign-in apps are linked to your account could not be read just now. Reload the page to try again.</p>';
         if (!providers.length) {
-            el.innerHTML = '<p class="muted" style="font-size:13px">No sign-in apps are set up on this network yet. Your password and passkeys still work.</p>';
+            el.innerHTML = known ? '<p class="muted" style="font-size:13px">No sign-in apps are set up on this network yet. Your password and passkeys still work.</p>' : unread;
             return;
         }
         const rows = providers.map((p) => {
             const st = apps[p.id] || {};
             const name = esc(p.name);
+            if (!known) {
+                return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
+                    <span class="svc-icon">${signInGlyph(p.id)}</span>
+                    <div><div class="svc-name">${name}</div><div class="svc-user">could not be checked just now</div></div></div>`;
+            }
             if (!st.linked) {
                 return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
                     <span class="svc-icon">${signInGlyph(p.id)}</span>
@@ -291,15 +427,22 @@ async function loadSignInMethods() {
                     <button class="btn" type="button" onclick="linkSignInApp('${esc(p.id)}')">Link ${name}</button></div>`;
             }
             const who = st.linked.service_username ? '@' + esc(st.linked.service_username) : 'linked';
+            // usable: true, false, or null when whether it works cannot be told right now (never shown as either).
+            const down = st.usable === false ? ' · not working right now' : st.usable === null ? ' · cannot be checked right now' : '';
+            // Whether another linked app works cannot be read: removing waits, and the row does not call this the only way in.
+            const othersUnknown = (ways.unknown_linked || []).some((id) => id !== p.id);
+            // Removing it needs another way in that works today; while there is none, the row says what to add.
             const remove = st.can_unlink
                 ? `<button class="btn" type="button" onclick="unlinkSignInApp('${esc(p.id)}')">Remove</button>`
-                : '<span class="svc-status" title="Set a password or link another app first">Your only way in</span>';
+                : othersUnknown ? '<span class="svc-status">Cannot be checked right now</span>'
+                    : down ? '<span class="svc-status">Set a password or link another app</span>'
+                        : '<span class="svc-status" title="Set a password or link another app that works first">Your only working way in</span>';
             return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
                 <span class="svc-icon">${signInGlyph(p.id)}</span>
-                <div><div class="svc-name">${name}</div><div class="svc-user">${who}</div></div>
+                <div><div class="svc-name">${name}</div><div class="svc-user">${who}${down}</div></div>
                 ${remove}</div>`;
         }).join('');
-        el.innerHTML = rows;
+        el.innerHTML = rows + (known ? '' : unread);
     } catch (err) {
         el.innerHTML = '<p class="muted" style="font-size:13px">Your sign-in apps could not be read just now. Reload the page to try again.</p>';
     }
@@ -378,8 +521,11 @@ let _histOffset = 0, _histService = '', _histTimer = null, _histLoaded = false;
 // settings change still out, never puts older settings back, and a read that fails says the settings are unknown instead
 // of leaving the last ones in view. _histReadSeq numbers the reads, _histSettingsGen the settings changes sent,
 // _histPutsOut the changes not answered yet.
-let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = null;
-const HIST_TOGGLES = [['hist-pause', (d) => !d.paused], ['hist-agents', (d) => !!d.agents_allowed], ['hist-private', (d) => !!d.keep_private], ['hist-mature', (d) => !!d.keep_mature]];
+let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = null, _histForgotAt = null;
+// What the newest read said about AI looks (plan 372): whether the server offers them, the person's choice and the last
+// look (`ai_last_read`). A settings answer that leaves the choice out keeps the last one known.
+let _histAi = { analysis: false, allowed: false, last: null };
+const HIST_TOGGLES = [['hist-pause', (d) => !d.paused], ['hist-agents', (d) => !!d.agents_allowed], ['hist-private', (d) => !!d.keep_private], ['hist-mature', (d) => !!d.keep_mature], ['hist-ai', (d) => !!d.ai_allowed]];
 function histShowToggles(data) {
     for (const [id, on] of HIST_TOGGLES) { const cb = document.getElementById(id); cb.checked = on(data); cb.indeterminate = false; }
 }
@@ -389,6 +535,9 @@ function histSettingsUnknown() {
     note.textContent = 'Could not check your history settings, so whether your agents may read your history is unknown. Reload the page to check.';
     note.dataset.state = 'unknown';
     note.hidden = false;
+    // A past AI look that was in view is not dropped as if there were none: its record is unknown now too.
+    const ai = document.getElementById('hist-ai-note');
+    if (_histAi.analysis || _histAi.last) { ai.textContent = 'Could not check when AI last looked at your visits.'; ai.dataset.state = 'unknown'; ai.hidden = false; }
 }
 function histDebounce() { clearTimeout(_histTimer); _histTimer = setTimeout(() => loadHistory(false), 250); }
 function histFilter(svc, btn) { _histService = svc; document.querySelectorAll('#hist-chips button').forEach(b => b.classList.toggle('active', b === btn)); loadHistory(false); }
@@ -405,7 +554,11 @@ async function loadHistory(more) {
         const data = await apiFetch('/api/history?' + q);
         if (seq !== _histReadSeq) return; // a newer read owns the list and the settings
         // A settings change out when this read started or sent since: its answer, and the read after it, are newer.
-        if (gen === _histSettingsGen) { histShowToggles(data); _histLastRead = data.agents_last_read || null; histAgentsNote(data); }
+        if (gen === _histSettingsGen) {
+            histShowToggles(data); _histLastRead = data.agents_last_read || null; _histForgotAt = data.agents_forgot_at || null; histAgentsNote(data);
+            _histAi = { analysis: data.ai_analysis === true, allowed: data.ai_allowed === true, last: data.ai_last_read || null }; histAiNote(data);
+        }
+        document.getElementById('hist-ai-row').hidden = !data.ai_analysis;
         if (!_histLoaded || !more) {
             const chips = document.getElementById('hist-chips');
             chips.innerHTML = `<button class="${_histService ? '' : 'active'}" onclick="histFilter('', this)">All</button>` + (data.services || []).map(s => `<button class="${_histService === s.service ? 'active' : ''}" onclick="histFilter('${esc(s.service)}', this)">${esc(s.label || s.service)} <span style="opacity:.6">${s.count}</span></button>`).join('');
@@ -443,7 +596,11 @@ async function histPutSettings(cb, body, done) {
     try {
         const settings = await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify(body) });
         _histPutsOut--;
-        if (gen === _histSettingsGen && !_histPutsOut) { histShowToggles(settings); histAgentsNote({ ...settings, agents_last_read: _histLastRead }); }
+        if (gen === _histSettingsGen && !_histPutsOut) {
+            histShowToggles(settings); _histForgotAt = settings.agents_forgot_at || _histForgotAt; histAgentsNote({ ...settings, agents_last_read: _histLastRead });
+            if ('ai_allowed' in settings) _histAi.allowed = settings.ai_allowed === true;
+            histAiNote({ ...settings, ai_allowed: _histAi.allowed });
+        }
         if (done) done();
     } catch (e) { _histPutsOut--; if (gen === _histSettingsGen) cb.checked = !cb.checked; toast(e.message, 'error'); }
     loadHistory(false);
@@ -462,6 +619,32 @@ function histAgentsNote(data) {
         const when = new Date(last.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         const read = `An agent last read ${last.items} ${last.items === 1 ? 'item' : 'items'} on ${when} (${last.reads} ${last.reads === 1 ? 'read' : 'reads'} in all).`;
         text = text ? `${text} ${read}` : (data.agents_allowed ? read : `Agents are off. ${read}`);
+    }
+    // The forget signal: after a stop or a removal, agents drop what they kept from earlier reads.
+    const forgot = data.agents_forgot_at || _histForgotAt;
+    if (forgot && last) {
+        const when = new Date(forgot).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        text += ` Agents were told to forget what they read on ${when}.`;
+    }
+    note.textContent = text;
+    delete note.dataset.state;
+    note.hidden = !text;
+}
+// The last AI look at the visits (plan 372), to review like the agents note: when it ran and how many titles it saw.
+// Network keeps only those two; nothing shows when the server sends no AI look (before it, or with no look yet).
+function histAiNote(data) {
+    const note = document.getElementById('hist-ai-note');
+    const last = _histAi.last;
+    // AI may look only while the server offers it and the choice is on: with the server off, a choice still stored as
+    // on is not "AI looks" (GET /api/history sends ai_allowed from the stored choice either way).
+    const on = _histAi.analysis && !!data.ai_allowed;
+    let text = '';
+    if (on) text = data.paused ? 'History is paused, so AI can\'t look at it.' : (last ? '' : 'AI hasn\'t looked at your visits yet.');
+    if (last) {
+        const at = new Date(last.at), items = Number(last.items) || 0;
+        const when = Number.isNaN(at.getTime()) ? 'at a time we could not read' : 'on ' + at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const saw = `${when} and saw ${items} ${items === 1 ? 'title' : 'titles'}.`;
+        text = text ? `${text} It last looked ${saw}` : (on ? `AI last looked ${saw}` : `AI can't look at your visits now. It last looked ${saw}`);
     }
     note.textContent = text;
     delete note.dataset.state;
@@ -482,9 +665,37 @@ async function historySummary() {
         box.hidden = false;
     } catch (e) { toast(e.message, 'error'); }
 }
+// AI analysis of recent visits (plan 372): only kinds and titles go; the answer shows once here. Network keeps only when
+// and how many; OpenVibe.AI keeps the request (the titles and its answer) with the person's other AI runs.
+function toggleHistoryAi(cb) {
+    return histPutSettings(cb, { ai_allowed: cb.checked }, () => { if (!cb.checked) document.getElementById('hist-ai-out').hidden = true; });
+}
+async function historyAnalysis() {
+    const out = document.getElementById('hist-ai-out'), btn = document.getElementById('hist-ai-go');
+    const period = document.getElementById('hist-summary-period').value === 'week' ? 'week' : 'day';
+    btn.disabled = true;
+    try {
+        const r = await apiFetch('/api/v1/history/analysis', { method: 'POST', body: JSON.stringify({ period }) });
+        out.replaceChildren();
+        if (!r.text) out.textContent = 'Nothing to look at in this period.';
+        else {
+            const note = document.createElement('small');
+            note.textContent = `OpenVibe.AI saw ${r.items.length} ${r.items.length === 1 ? 'title' : 'titles'} and their kinds, no addresses, searches, private or mature pages. OpenVibe.AI keeps this request, the titles and its answer, with your other AI runs (30 days by default).`;
+            out.append(r.text, note);
+        }
+        out.hidden = false;
+    } catch (e) {
+        const words = { not_allowed: 'Turn on "Let AI look at my recent visits" first.', paused: 'Your history is paused, so AI can\'t look at it.', busy: 'Still working on the last one.', forgotten: 'Your history changed while this ran, so nothing was sent. Try again.', changed: 'Your history changed while AI answered, so the answer was dropped.' };
+        toast(words[e.message] || e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        // A send leaves its mark (when, how many titles) also when AI then fails: a fresh read shows it in the AI note.
+        loadHistory(false);
+    }
+}
 async function clearHistory() {
     if (!confirm('Delete your whole OpenVibe history? This cannot be undone.')) return;
-    try { await apiFetch('/api/history', { method: 'DELETE' }); _histLoaded = false; loadHistory(false); toast('History cleared.', 'success'); } catch (e) { toast(e.message, 'error'); }
+    try { await apiFetch('/api/history', { method: 'DELETE' }); _histLoaded = false; document.getElementById('hist-ai-out').hidden = true; loadHistory(false); toast('History cleared.', 'success'); } catch (e) { toast(e.message, 'error'); }
 }
 async function removeHistoryItem(ev, id) {
     ev.preventDefault(); ev.stopPropagation();
@@ -492,14 +703,68 @@ async function removeHistoryItem(ev, id) {
     try { await apiFetch('/api/history/' + id, { method: 'DELETE' }); if (el) { el.style.transition = 'opacity .2s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 200); } } catch (e) { toast(e.message, 'error'); }
 }
 
+// The Security section's cards read the first time the section is shown, once (plan new 32), not with the page's
+// fifteen other first reads: all of them at once from a phone and a desktop on one address failed some cards. Opened
+// as the page loads (/security, #security), the cards wait for those reads, at most SECURITY_FIRST_WAIT_MS.
+// Before they read, the active account must still be the header's (myPageAccount): another tab switching to B while
+// this page sat on Profile must not list B's sessions, apps and blocks, with B's Revoke buttons, under A's name.
+const SECURITY_FIRST_WAIT_MS = 3000;
+let securitySectionLoad = null;
+function loadSecuritySection() {
+    // Signed out, an anonymous page, or this account not known yet: loadUser starts it once it is (if the section is
+    // open then). A page of a full account whose tab went anonymous since is a switch, said below.
+    if (securitySectionLoad || typeof myPageAccount === 'undefined' || !myPageAccount) return securitySectionLoad;
+    securitySectionLoad = (async () => {
+        if (myPageReads) await Promise.race([myPageReads, new Promise((r) => setTimeout(r, SECURITY_FIRST_WAIT_MS))]);
+        await loadSecurityCards();
+    })();
+    return securitySectionLoad;
+}
+// The Security section's cards, in page order and two reads at a time (SECURITY_READS_AT_ONCE): five at once still went
+// over the request limit from a phone and a desktop on one address. A card waiting its turn would read with whichever
+// account is active when it starts, so each loader checks the account itself (securityReadToken) right before its read:
+// this first read, a card's Try again and the refresh after a Revoke, Block or Unblock all read as the header's account
+// or not at all. The same account with a renewed token is still the same account.
+function loadSecurityCards() {
+    return loadInTurn([loadMfaSettings, loadPasskeySettings, loadSessions, loadApps, loadBlocks], SECURITY_READS_AT_ONCE);
+}
+// The token a Security card reads with: the header's account's (notifAccountToken), taken as the read leaves. Another
+// tab switched to B (or to anonymous mode): null, and the card says so and offers Reload instead of drawing B's
+// sessions, apps or blocks, with B's Revoke and Unblock buttons, under A's name.
+function securityReadToken(id, title) {
+    const token = notifAccountToken();
+    if (!token) showSecuritySwitched(id, title);
+    return token;
+}
+function showSecuritySwitched(id, title) {
+    const box = document.getElementById(id);
+    if (!box) return;
+    const p = document.createElement('p');
+    p.className = 'load-failed';
+    p.setAttribute('role', 'status');
+    p.textContent = 'You switched accounts in another tab. Reload this page to see this account’s settings.';
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'btn btn-outline load-again';
+    again.textContent = 'Reload';
+    again.addEventListener('click', () => location.reload());
+    p.append(' ', again);
+    const head = title ? document.createElement('h3') : null;
+    if (head) head.textContent = title;
+    box.hidden = false;
+    box.replaceChildren(...(head ? [head, p] : [p]));
+}
+
 // Sessions
 async function loadSessions() {
+    const token = securityReadToken('sessions-list', '');
+    if (!token) return;
     if (isAnonSession()) {
         document.getElementById('sessions-list').innerHTML = '<p style="color:var(--text-muted);font-size:13px">Anonymous mode does not create device sessions.</p>';
         return;
     }
     try {
-        const data = await apiFetch('/api/auth/sessions');
+        const data = await apiFetch('/api/auth/sessions', { token });
         const list = document.getElementById('sessions-list');
         list.replaceChildren();
         if (!(data.sessions || []).length) {
@@ -530,9 +795,11 @@ async function loadSessions() {
 async function loadBlocks() {
     const box = document.getElementById('blocks-list');
     if (!box) return;
+    const token = securityReadToken('blocks-list', '');
+    if (!token) return;
     if (isAnonSession()) { box.textContent = 'Anonymous identities cannot block people.'; return; }
     try {
-        const data = await apiFetch('/api/v1/me/blocks');
+        const data = await apiFetch('/api/v1/me/blocks', { token });
         box.replaceChildren();
         if (!(data.blocks || []).length) {
             const p = document.createElement('p'); p.style.cssText = 'color:var(--text-muted);font-size:13px'; p.textContent = 'You have not blocked anyone.';
@@ -563,8 +830,11 @@ async function blockPerson(e) {
     const status = document.getElementById('blocks-status');
     const name = input.value.trim().replace(/^@/, '');
     if (!name) return;
+    // As the header's account, like the list it adds to: with B made active in another tab, A's form blocks nobody for B.
+    const token = securityReadToken('blocks-list', '');
+    if (!token) return;
     try {
-        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(name), { method: 'PUT' });
+        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(name), { method: 'PUT', token });
         if (status) status.textContent = `Blocked @${name}.`;
         input.value = '';
     } catch (err) {
@@ -574,10 +844,14 @@ async function blockPerson(e) {
 }
 async function unblockPerson(b, btn) {
     const status = document.getElementById('blocks-status');
+    // The Unblock of A's list goes as A or not at all: as B (made active in another tab) it would lift B's block of the
+    // same person.
+    const token = securityReadToken('blocks-list', '');
+    if (!token) return;
     btn.disabled = true;
     try {
-        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(b.subject), { method: 'DELETE' });
-        if (status) status.textContent = `Unblocked ${b.username ? '@' + b.username : 'that account'}.`;
+        await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(b.subject), { method: 'DELETE', token });
+        if (status) status.textContent = `Unblocked ${b.username ? '@' + (b.display_name || b.username) : 'that account'}.`;
     } catch (e) {
         if (status) status.textContent = e.status === 404 ? 'Already unblocked.' : 'Could not unblock. Try again.';
     }
@@ -585,31 +859,46 @@ async function unblockPerson(b, btn) {
 }
 
 async function revokeSession(id, btn) {
+    const token = securityReadToken('sessions-list', '');
+    if (!token) return;
     if (btn) btn.disabled = true;   // one press, one revoke
-    try { await apiFetch('/api/auth/sessions/' + encodeURIComponent(id), { method: 'DELETE' }); loadSessions(); }
+    try { await apiFetch('/api/auth/sessions/' + encodeURIComponent(id), { method: 'DELETE', token }); loadSessions(); }
     catch (err) { if (btn) btn.disabled = false; alert('Error: ' + err.message); }
 }
 
 async function revokeAllSessions() {
     if (!confirm('Sign out every other device? They will need to sign in again. You stay signed in here.')) return;
+    // A's page signs out A's other devices, never those of B (made active in another tab).
+    const token = securityReadToken('sessions-list', '');
+    if (!token) return;
     try {
-        const data = await apiFetch('/api/auth/sessions', { method: 'DELETE' });
-        if (data.token) {
-            localStorage.setItem('ov_token', data.token);
-            document.cookie = `ov_token=${data.token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
-        }
+        const data = await apiFetch('/api/auth/sessions', { method: 'DELETE', token });
+        keepRenewedToken(data.token);
         loadSessions();
         alert('Signed out everywhere else.');
     } catch (err) { alert('Error: ' + err.message); }
+}
+
+// A fresh token for this page's own account (Sign out other devices, a password change: every older one has ended),
+// from a request sent with the header's account's token (notifAccountToken). It stays the header's account: a page
+// without an account list knows its account only by that token, so the page keeps the new one too, or the next read
+// of a card (the blocks list after a Block) would take the renewal for another tab's switch and offer Reload.
+function keepRenewedToken(token) {
+    if (!token) return;
+    if (typeof myPageAccount !== 'undefined' && myPageAccount) myPageAccount = { ...myPageAccount, token };
+    localStorage.setItem('ov_token', token);
+    document.cookie = `ov_token=${token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
 }
 
 // Signed-in apps (public OAuth clients; the extension's Dock sign-in)
 async function loadApps() {
     const list = document.getElementById('apps-list');
     if (!list) return;
+    const token = securityReadToken('apps-list', '');
+    if (!token) return;
     if (isAnonSession()) { list.textContent = 'Anonymous mode has no app sign-ins.'; return; }
     try {
-        const data = await apiFetch('/api/auth/apps');
+        const data = await apiFetch('/api/auth/apps', { token });
         list.replaceChildren();
         const apps = data.apps || [];
         if (!apps.length) {
@@ -741,13 +1030,16 @@ document.getElementById('password-form').addEventListener('submit', async (e) =>
     if (isAnonSession()) { alert('Anonymous identities do not have passwords.'); return; }
     const newPw = document.getElementById('sec-new-pw').value;
     if (newPw !== document.getElementById('sec-confirm-pw').value) { alert('Passwords do not match'); return; }
+    // The header's account's password: with B made active in another tab, nothing is sent.
+    if (typeof myPageAccount === 'undefined' || !myPageAccount) { alert('Your account is still loading. Try again in a moment.'); return; }
+    const token = notifAccountToken();
+    if (!token) { alert('You switched accounts in another tab. Reload this page to change your password.'); return; }
     try {
-        const data = await apiFetch('/api/auth/change-password', { method: 'POST', body: JSON.stringify({
+        const data = await apiFetch('/api/auth/change-password', { method: 'POST', token, body: JSON.stringify({
             current_password: document.getElementById('sec-current-pw').value,
             new_password: newPw,
         })});
-        localStorage.setItem('ov_token', data.token);
-        document.cookie = `ov_token=${data.token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
+        keepRenewedToken(data.token);
         alert(data.message || 'Password changed!');
         document.getElementById('password-form').reset();
     } catch (err) { alert('Error: ' + err.message); }

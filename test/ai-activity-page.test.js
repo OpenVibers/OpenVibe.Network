@@ -1,140 +1,131 @@
 'use strict';
-
+// The page and feed use one daily snapshot; ranges and comparisons keep exact counts.
 const assert = require('node:assert/strict');
 const express = require('express');
 const { once } = require('node:events');
-const { mount: mountPage } = require('../server/ai-activity-page');
-const { mount: mountApi } = require('../server/ai-activity');
-const { eventFrame, mount: mountClient, readSnapshot, readStream, snapshotOf } = require('../public/js/ai-activity-page');
-
-const end = '2026-12-19T12:00:00.000Z';
-const hour = '2026-12-19T11:00:00.000Z';
-const bucket = { site: 'live', kind: 'chat_summary', hour, count: 'a few' };
-const body = (buckets) => ({ as_of: end, window_hours: 24, timezone: 'UTC', buckets });
-const response = (s, type = 'application/json') => new Response(s, { headers: { 'Content-Type': type } });
-const signal = new AbortController().signal;
-const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-
-// The real page client against a real route, in a minimal DOM: every status it shows, in order.
-async function watchPage(app, ms) {
-    const server = app.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const node = (tag) => ({
-        tag, dataset: {}, textContent: '', hidden: false, children: [], setAttribute() {},
-        append(...c) { this.children.push(...c); },
-        replaceChildren(...c) { this.children = c.flatMap(x => (x.tag === '#fragment' ? x.children : [x])); },
-    });
-    const board = node('div'), status = node('p'), states = [], events = {};
-    Object.defineProperty(status.dataset, 'state', { set(v) { states.push(v); }, get() { return states.at(-1); } });
-    const ids = { 'aia-buckets': board, 'aia-status': status, 'aia-window': node('p') };
-    const doc = { hidden: false, getElementById: id => ids[id], createElement: node, createDocumentFragment: () => node('#fragment'), addEventListener() {} };
-    const base = 'http://127.0.0.1:' + server.address().port;
-    mountClient(doc, { fetch: (p, o) => fetch(base + p, o), addEventListener: (type, fn) => { events[type] = fn; } });
-    try {
-        await wait(ms);
-        return { states: [...states], cards: board.children.length };
-    } finally {
-        events.pagehide();
-        server.closeAllConnections();
-        await new Promise(resolve => server.close(resolve));
-    }
-}
-
+const { mount, render, dayOf, createDay } = require('../server/ai-activity-page');
+const { parse: parseExamples } = require('../server/ai-work-examples');
+const FROM = Date.parse('2026-12-25T21:00:00Z'), HOUR = 3600000;
+const period = (n) => ({ total: n, work: [{ workflow: 'live.moments.pick', n }], facts: { average_ms: 2000, timed_runs: n, own_runs: n, lent_runs: 0, located_runs: n } });
+const answer = () => ({ from: new Date(FROM).toISOString(), as_of: new Date(FROM + 24 * HOUR).toISOString(), hours: 24, ...period(240),
+    by_hour: Array.from({ length: 24 }, (_, i) => ({ hour: new Date(FROM + i * HOUR).toISOString(), n: 10, work: period(10).work })),
+    history: Array.from({ length: 720 }, (_, i) => ({ hour: new Date(FROM + (i - 696) * HOUR).toISOString(), n: 10, work: period(10).work })),
+    comparisons: { previous_day: period(200), previous_week: period(120) },
+    periods: { week: { ...period(1680), previous: period(1000) }, month: { ...period(7200), previous: period(6000) } },
+});
+const ok = (body) => ({ ok: true, json: async () => body });
+const quiet = { warn() {} };
 async function main() {
-    // The actual shell exposes no data, does not require any identity, and keeps its
-    // styling/JS assets separate. No public API route is added by this UI patch.
-    const mounts = [];
-    mountPage({ get: (path, route) => mounts.push([path, route]) }, { applyLook: html => html.replace('<!--ov:look-boot-->', '<!--theme test-->') });
-    assert.deepEqual(mounts.map(x => x[0]), ['/ai']);
-    const shell = { set() { return this; }, type() { return this; }, send(html) { this.html = html; } };
-    mounts[0][1]({}, shell);
-    assert.match(shell.html, /<h1>AI at work<\/h1>/);
-    assert.match(shell.html, /id="aia-status"[^>]+role="status"/);
-    assert.match(shell.html, /<!--theme test-->/);
-    assert.match(shell.html, /<div id="aia-buckets"><\/div>/);
-    assert.doesNotMatch(shell.html, /<li class="aia-bucket"|<script>.*innerHTML/);
-
-    const big = { ...bucket, site: 'ai', kind: 'ai_run', count: 3 };
-    assert.deepEqual(snapshotOf(body([bucket, big])), { as_of: end, buckets: [big, bucket] });
-    assert.deepEqual(snapshotOf(body([])), { as_of: end, buckets: [] });
-    assert.deepEqual(snapshotOf(body([{ ...bucket, hour: '2026-12-18T12:00:00.000Z' }])).buckets.length, 1);
-    for (const bad of [
-        null, { ...body([]), total: 42 }, { ...body([]), timezone: 'PST' },
-        { ...body([]), window_hours: 23 }, { ...body([]), as_of: '2026-12-19T12:01:00.000Z' },
-        { ...body([]), as_of: '2026-02-30T12:00:00.000Z' },
-        body([bucket, { ...bucket, count: 3 }]), body(Array(1153).fill(bucket)),
-        ...[
-            { site: '<img src=x>' }, { kind: 'constructor' }, { hour: end },
-            { hour: '2026-12-18T11:00:00.000Z' }, { hour: '2026-12-19T11:00:00Z' },
-            { hour: '2026-12-19T11:30:00.000Z' }, { count: 0 }, { count: 2 }, { count: '3' },
-            { count: 4.1 }, { count: 2 ** 53 }, { actor: 'private' }, { note: 'not allowed' },
-        ].map(x => body([{ ...bucket, ...x }])),
-    ]) assert.equal(snapshotOf(bad), null, JSON.stringify(bad).slice(0, 220));
-
-    const calls = [];
-    const fetchFor = (res) => async (...args) => { calls.push(args); return res; };
-    assert.deepEqual(await readSnapshot(fetchFor(response(JSON.stringify(body([])))), signal), { as_of: end, buckets: [] });
-    assert.deepEqual(calls.pop(), ['/api/v1/ai/activity', {
-        headers: { Accept: 'application/json' }, signal, credentials: 'omit', cache: 'no-store', redirect: 'error',
-    }]);
-    await assert.rejects(readSnapshot(fetchFor(new Response(null, { status: 503 })), signal), /unavailable/i);
-    await assert.rejects(readSnapshot(fetchFor(response('no HTML accepted', 'text/html')), signal), /unavailable/i);
-    await assert.rejects(readSnapshot(fetchFor(response(JSON.stringify(body([{ ...bucket, count: 1 }])))), signal), /invalid/i);
-    await assert.rejects(readSnapshot(fetchFor(response(' '.repeat(262145))), signal), /too large/i);
-
-    assert.equal(eventFrame(': keep-alive'), null);
-    assert.equal(eventFrame('event: other\ndata: not rendered'), null);
-    assert.throws(() => eventFrame('event: activity\ndata: ' + JSON.stringify({ ...body([]), actor: 'private' })), /invalid/i);
-    const encoded = new TextEncoder();
-    const chunks = ['event: act', 'ivity\r\ndata: ', JSON.stringify(body([bucket])),
-        '\r\n\r', '\n: keep-alive\n\n', 'event: activity\ndata: ', JSON.stringify(body([])), '\n\n'];
-    const frames = [];
-    await readStream(fetchFor(response(new ReadableStream({
-        start(c) { for (const chunk of chunks) c.enqueue(encoded.encode(chunk)); c.close(); },
-    }), 'text/event-stream')), signal, next => frames.push(next));
-    assert.deepEqual(frames, [{ as_of: end, buckets: [bucket] }, null, { as_of: end, buckets: [] }]);
-    assert.deepEqual(calls.pop(), ['/api/v1/ai/activity/stream', {
-        headers: { Accept: 'text/event-stream' }, signal, credentials: 'omit', cache: 'no-store', redirect: 'error',
-    }]);
-    await assert.rejects(readStream(fetchFor(response('x'.repeat(262145), 'text/event-stream')), signal, assert.fail), /too large/i);
-    await assert.rejects(readStream(fetchFor(response('event: activity\ndata: ' + JSON.stringify(body([{ ...bucket, email: 'not allowed' }])) + '\n\n', 'text/event-stream')), signal, assert.fail), /invalid/i);
-
-    // The server ends every stream after its lifetime (5 minutes in production). That planned
-    // close must not empty the page or announce an outage; a stream cut by an error still does.
-    const rollup = { site: 'live', kind: 'chat_summary', hour, count: 3, visibility: 'public', public_verified: true, finalized: true };
-    const api = express();
-    mountApi(api, { clock: () => Date.parse('2026-12-19T12:34:00Z'), intervalMs: 25, lifetimeMs: 150, readClosedPublicRollups: async () => [rollup] });
-    const planned = await watchPage(api, 500);
-    assert.deepEqual(planned, { states: ['ready'], cards: 1 }, 'a planned stream close keeps the counts on screen');
-    const cut = express();
-    cut.get('/api/v1/ai/activity', (req, res) => res.json(body([bucket])));
-    cut.get('/api/v1/ai/activity/stream', (req, res) => {
-        res.type('text/event-stream').write('event: activity\ndata: ' + JSON.stringify(body([bucket])) + '\n\n');
-        setTimeout(() => res.destroy(), 50);
+    const day = dayOf(answer());
+    assert.equal(day.total, 240);
+    const examples = { live: [{ title: 'A public moment', url: 'https://openvibe.live/v/moment', image: 'https://openvibe.media/moment.jpg', published_at: '2026-12-26T20:00:00Z' }] };
+    const html = render(day, { examples });
+    assert.match(html, /aiw-big">240/);
+    assert.match(html, /\+40 \(\+20%\)/);
+    assert.match(html, /\+120 \(\+100%\)/);
+    assert.match(html, /Average running time: <b>2\.0 s/);
+    assert.match(html, /A public moment/);
+    assert.match(html, /src="https:\/\/openvibe.media\/moment.jpg"/);
+    assert.match(html, /max-width:1280px/);
+    // Each area has a colour of its own: no two parts of the chart look the same.
+    const areaColors = [...html.matchAll(/class="aiw-card" style="--site-color:([^;"]+)/g)].map((m) => m[1]);
+    assert.ok(areaColors.length && new Set(areaColors).size === areaColors.length, 'one colour per area: ' + areaColors.join(' | '));
+    assert.match(html, /ov-metrics.js/);
+    assert.equal((html.match(/<tr>/g) || []).length, 25);
+    assert.equal((render(day, { range: '7d' }).match(/<tr>/g) || []).length, 8);
+    assert.equal((render(day, { range: '30d' }).match(/<tr>/g) || []).length, 31);
+    assert.match(render(day, { range: '7d' }), /1,680 finished/);
+    assert.ok(!/preview|and a few|chat.global/.test(html));
+    assert.ok(!render(day).includes('class="aiw-results"'), 'no empty result panels');
+    assert.ok(!render(dayOf({ ...answer(), ...period(0) })).includes('counts can’t'), 'a recorded zero is available');
+    for (const bad of [null, {}, { ...answer(), by_hour: [] }, { ...answer(), from: 'yesterday' }, { ...answer(), work: 'many' },
+        { ...answer(), by_hour: answer().by_hour.map(({ hour, n }) => ({ hour, n })) },
+        { ...answer(), by_hour: [...answer().by_hour].reverse() }]) assert.equal(dayOf(bad), null);
+    let now = 0, reads = 0, next = () => ok(answer());
+    const read = createDay({ aiUrl: 'http://ai.test/', now: () => now, log: quiet, fetchImpl: async (url) => { reads++; assert.equal(url, 'http://ai.test/api/v1/work-day'); return next(); } });
+    assert.deepEqual((await Promise.all([read(), read(), read()])).map((d) => d.total), [240, 240, 240]);
+    assert.equal(reads, 1);
+    now = 360000; next = () => { throw new Error('away'); };
+    assert.equal((await read()).total, 240);
+    now = 25 * HOUR; assert.equal(await read(), null);
+    let current = null, results = examples;
+    const app = express();
+    const cors = require('../server/public-cors');
+    const guard = cors.originGuard((origin) => origin === 'https://openvibe.live', { log: quiet });
+    app.use(cors.gate(cors.restrictedCors(guard.origin)));
+    app.use(guard.denied);
+    // Production mounts the agent layer before this page. HTML and Markdown must reach the same range-aware renderer.
+    require('openvibe-shared/agent-layer').mount(app, {
+        descriptor: { id: 'network', name: 'OpenVibe.Network', home: 'https://openvibe.network', forAgents: false },
+        render: require('../server/agent-pages').createAgentPages().renderPublicPage,
     });
-    assert.deepEqual(await watchPage(cut, 300), { states: ['ready', 'unavailable'], cards: 0 }, 'a broken stream still shows unavailable');
-
-    // The page caps each stream itself at 5 minutes + 5 s, in case the server's own close never
-    // arrives. That cap is planned too: when it fires after a valid frame, the counts stay. Only
-    // the page's cap is shortened (305 s to 150 ms); the stream below sends a frame, then
-    // keepalives, and never closes by itself.
-    const capped = express();
-    let streams = 0, closedByPage = 0;
-    capped.get('/api/v1/ai/activity', (req, res) => res.json(body([bucket])));
-    capped.get('/api/v1/ai/activity/stream', (req, res) => {
-        streams++;
-        res.type('text/event-stream').write('event: activity\ndata: ' + JSON.stringify(body([bucket])) + '\n\n');
-        const keepalive = setInterval(() => res.write(': keep-alive\n\n'), 25);
-        res.once('close', () => { clearInterval(keepalive); closedByPage++; });
-    });
-    const realSetTimeout = globalThis.setTimeout;
-    globalThis.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, ms === 5 * 60000 + 5000 ? 150 : ms, ...rest);
-    let pageCap;
-    try { pageCap = await watchPage(capped, 500); } finally { globalThis.setTimeout = realSetTimeout; }
-    assert.deepEqual({ streams, closedByPage }, { streams: 1, closedByPage: 1 }, 'the page closed its stream at its own cap');
-    assert.deepEqual(pageCap, { states: ['ready'], cards: 1 }, "the page's own stream cap keeps the counts on screen");
-
-    console.log('AI activity page: a planned stream close and the page cap keep the board, shell-only route, strict anonymous projection, bounds, credentials omitted, split SSE and keepalive');
+    mount(app, { day: async () => current, examples: async () => results, applyLook: (s) => s });
+    const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+    try {
+        const base = `http://127.0.0.1:${server.address().port}`;
+        const unavailable = await fetch(base + '/api/v1/ai/work'); assert.equal(unavailable.status, 503);
+        current = day;
+        const response = await fetch(base + '/api/v1/ai/work', { headers: { Origin: 'https://openvibe.live' } });
+        assert.equal(response.headers.get('access-control-allow-origin'), 'https://openvibe.live');
+        assert.deepEqual(await response.json(), { as_of: new Date(day.to).toISOString(), total: 240, kinds: [{ key: 'stream', label: 'Stream work', count: 240 }, { key: 'search', label: 'Pages read', count: 0 }, { key: 'writing', label: 'Writing and ideas', count: 0 }], previous_total: 200, last_week_total: 120, latest: { site: 'live', ...examples.live[0] } });
+        // Compact card's three kinds come from this same released 24h period. No sample, estimate or second source.
+        const work = [
+            ['live.moments.pick', 1000], ['live.rundown.segment', 100], ['ai.embed', 600], ['ai.summarize', 50],
+            ['trade.summarize_market_context', 50], ['blog.draft_post', 100], ['news.summarize_story', 70], ['food.suggest_recipes', 26],
+        ].map(([workflow, n]) => ({ workflow, n }));
+        current = dayOf({ ...answer(), total: 1996, work, by_hour: answer().by_hour.map((h, i) => ({ ...h, n: i === 23 ? 1996 : 0, work: i === 23 ? work : [] })) });
+        const readWork = async () => (await fetch(base + '/api/v1/ai/work')).json();
+        const grouped = await readWork();
+        assert.equal(grouped.total, 1996);
+        assert.deepEqual(grouped.kinds, [
+            { key: 'stream', label: 'Stream work', count: 1100 }, { key: 'search', label: 'Pages read', count: 600 },
+            { key: 'writing', label: 'Writing and ideas', count: 296 },
+        ]);
+        assert.equal(grouped.kinds.reduce((sum, k) => sum + k.count, 0), grouped.total);
+        assert.equal(grouped.as_of, new Date(FROM + 24 * HOUR).toISOString(), 'the completed 24h boundary is unchanged');
+        const complete = current;
+        for (const [previous, expected] of [[null, null], [{ total: 0 }, 0], [{ total: 2500 }, 2500], [{ total: 1500 }, 1500], [{ total: -1 }, null], [{ total: '300' }, null]]) {
+            current = { ...complete, previous };
+            assert.equal((await readWork()).previous_total, expected, 'comparison remains a real total, never a made-up delta');
+        }
+        current = dayOf({ ...answer(), ...period(0), by_hour: answer().by_hour.map(h => ({ ...h, n: 0, work: [] })) });
+        assert.equal((await readWork()).total, 0);
+        assert.deepEqual((await readWork()).kinds.map(k => k.count), [0, 0, 0], 'actual zero is three known zeroes');
+        for (const values of [undefined, { ...complete.values, search: null }, { ...complete.values, search: -1 }, { ...complete.values, search: 601 }]) {
+            current = { ...complete, values };
+            assert.equal((await readWork()).kinds, null, 'unconfirmed or inconsistent breakdown is not zero');
+        }
+        current = { ...complete, total: -1 };
+        const badTotal = await fetch(base + '/api/v1/ai/work');
+        assert.equal(badTotal.status, 503); assert.equal(badTotal.headers.get('cache-control'), 'no-store');
+        current = complete;
+        // The latest link still comes from the anonymous public list parser. Unpublished/non-AI, invalid addresses,
+        // unknown dates and private fields do not become the newest result or a link.
+        const moment = { kind: 'clip', ai: true, title: 'A current public clip', href: 'https://openvibe.video/c/7', created_at: '2026-12-26T20:55:00Z', prompt: 'private-fixture' };
+        results = { live: parseExamples('live', { items: [moment, { ...moment, title: 'Not an AI result', ai: false }, { ...moment, title: 'Foreign private result', href: 'https://fixture.invalid/private' }] }) };
+        const shown = await readWork();
+        assert.deepEqual(shown.latest, { site: 'live', title: 'A current public clip', url: 'https://openvibe.video/c/7', published_at: '2026-12-26T20:55:00.000Z' });
+        assert.doesNotMatch(JSON.stringify(shown), /private-fixture|Foreign private result|Not an AI result/);
+        results = { live: parseExamples('live', { items: [{ ...moment, href: 'https://fixture.invalid/private' }, { ...moment, created_at: 'unknown' }] }) };
+        assert.equal((await readWork()).latest, null);
+        current = day;
+        // latest-needs-date: an undated Food dish stays in its card but is never the feed's latest result.
+        const dish = { title: 'An undated dish', url: 'https://openvibe.food/recipes/library/dish', published_at: null };
+        results = { food: [dish] };
+        assert.equal((await (await fetch(base + '/api/v1/ai/work')).json()).latest, null);
+        assert.match(await (await fetch(base + '/ai')).text(), /An undated dish/);
+        results = { food: [dish], live: examples.live };
+        assert.deepEqual((await (await fetch(base + '/api/v1/ai/work')).json()).latest, { site: 'live', ...examples.live[0] });
+        results = {};
+        assert.equal((await (await fetch(base + '/api/v1/ai/work')).json()).latest, null);
+        results = examples;
+        const page = await fetch(base + '/ai?range=30d');
+        const pageHtml = await page.text(); assert.match(pageHtml, /7,200 finished/); assert.match(pageHtml, /A public moment/);
+        const twin = await fetch(base + '/ai.md?range=7d');
+        assert.equal(twin.status, 200);
+        assert.match(twin.headers.get('content-type'), /text\/markdown/);
+        const markdown = await twin.text(); assert.match(markdown, /1,680 finished/); assert.match(markdown, /A public moment/);
+    } finally { server.closeAllConnections(); server.close(); }
+    console.log('ai-activity-page: exact shared daily snapshot, comparisons, three ranges, public results and unavailable states');
 }
-
-main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
+main().catch((e) => { console.error(e); process.exitCode = 1; });

@@ -42,7 +42,7 @@ function page() {
     const ids = {};
     for (const [, id] of HTML.matchAll(/id="((?:td-|me-|page-header|user-greeting|needs-you|today|coins|settings)[a-z-]*)"/g)) ids[id] = new Node('div');
     const shown = [];
-    const sandbox = {
+    const sandbox = { setInterval: () => 1,
         document: { addEventListener: () => {}, getElementById: (id) => ids[id] || null, createElement: (t) => new Node(t), createTextNode: (t) => Object.assign(new Node('#text'), { _text: String(t) }), querySelector: () => null },
         console, Date, Number, String, Map, Set, Math, JSON, Promise,
         currentUser: { role: 'user' },
@@ -220,6 +220,85 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     p.sandbox.renderMachineSummary({ machines: [{ name: 'Studio PC', online: true }, { name: 'Laptop', online: false }, { id: 'revoked', revoked_at: 'x', online: true }] });
     assert.strictEqual(p.ids['td-machines-count'].textContent, '2 paired');
     assert.strictEqual(p.ids['td-machines-state'].textContent, '1 online now · Studio PC');
+    assert.strictEqual(p.ids['td-machines-summary'].hidden, false);
+    // The list could not be read (OpenVibe.Bot slow or down: the read failed, or a 200 that was not JSON gave {}):
+    // the card goes away, never "0 paired" and an offer to pair.
+    for (const unread of [null, {}, { machines: 'x' }]) {
+        p.sandbox.renderMachineSummary({ machines: [{ name: 'Studio PC', online: true }] });
+        p.sandbox.renderMachineSummary(unread);
+        assert.strictEqual(p.ids['td-machines-summary'].hidden, true, `no card for ${JSON.stringify(unread)}`);
+        assert.doesNotMatch(p.ids['td-machines-count'].textContent, /0 paired/);
+        assert.doesNotMatch(p.ids['td-machines-state'].textContent, /Pair a computer/);
+    }
+    // Truly none: the card says so and offers pairing.
+    p.sandbox.renderMachineSummary({ machines: [] });
+    assert.deepStrictEqual([p.ids['td-machines-summary'].hidden, p.ids['td-machines-count'].textContent], [false, '0 paired']);
+    assert.match(p.ids['td-machines-state'].textContent, /Pair a computer/);
+
+    // upstream-missing-list-is-unavailable (review of #1865): the card as the page draws it from the real route. The
+    // hub's GET /api/v1/machines and its Bot client run as they do in Network; only Bot's HTTP answer is made up. A 200
+    // from Bot without a list was turned into {"machines":[]} by the route, so the card said "0 paired" and offered
+    // to pair: now the route answers 503 and the card stays hidden. Bot's own [] is still none, and a list still counts.
+    {
+        const crypto = require('crypto');
+        const http = require('http');
+        const express = require('express');
+        const { ids, serviceAuth } = require('openvibe-contracts');
+        const machines = require('../server/registry/machines');
+        const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+        const issuer = 'https://openvibe.network';
+        let botSays = null;   // { status, body } Bot answers to GET /api/v1/machines
+        const fetchImpl = async () => new Response(typeof botSays.body === 'string' ? botSays.body : JSON.stringify(botSays.body),
+            { status: botSays.status, headers: { 'content-type': 'application/json' } });
+        const bot = machines.createBotClient({ baseUrl: 'http://bot.test', privateKey: keys.privateKey, issuer, fetchImpl });
+        const app = express();
+        app.use('/api/v1/machines', machines.routers({ bot, requireAuth: (req, res) => res.status(401).end(), publicKey: keys.publicKey, issuer }).hub);
+        const server = http.createServer(app);
+        await new Promise((r) => server.listen(0, '127.0.0.1', r));
+        const person = `usr_${ids.ulid()}`;
+        const token = serviceAuth.signServiceToken({ iss: issuer, sub: 'svc:codes', actor_type: 'service', aud: ['openvibe.network'],
+            cap: [machines.READ], on_behalf_of: person, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 300, jti: `tok_${ids.ulid()}` }, keys.privateKey);
+        // core.js's apiFetch, as it treats an answer: the JSON, {} for a body that is not JSON, and a throw when not ok.
+        const asked = [];
+        const apiFetch = async (p) => {
+            if (p !== '/api/v1/machines') throw Object.assign(new Error('down'), { status: 503 });
+            const res = await fetch(`http://127.0.0.1:${server.address().port}${p}`, { headers: { authorization: `Bearer ${token}` } });
+            let data = {};
+            try { data = await res.json(); } catch { /* */ }
+            asked.push(res.status);
+            if (!res.ok) throw Object.assign(new Error(data.detail || 'Request failed'), { status: res.status });
+            return data;
+        };
+        const drawn = async (status, body) => {
+            botSays = { status, body };
+            const q = page();
+            q.sandbox.apiFetch = apiFetch;
+            await q.sandbox.loadToday();
+            return q.ids;
+        };
+        const dev = () => `dev_${ids.ulid()}`;
+        try {
+            for (const body of [{}, { machines: null }, { machines: 'x' }, { machines: { a: 1 } }, { devices: [{ id: dev(), online: true }] }]) {
+                const t = await drawn(200, body);
+                assert.strictEqual(asked.at(-1), 503, `the route does not invent a list from ${JSON.stringify(body)}`);
+                assert.strictEqual(t['td-machines-summary'].hidden, true, `no card for Bot's ${JSON.stringify(body)}`);
+                assert.doesNotMatch(t['td-machines-count'].textContent, /paired/);
+                assert.doesNotMatch(t['td-machines-state'].textContent, /Pair a computer/);
+            }
+            let t = await drawn(200, 'not json');
+            assert.deepStrictEqual([asked.at(-1), t['td-machines-summary'].hidden], [503, true], 'a 200 that is not JSON is not read either');
+            t = await drawn(503, { code: 'registry.bot_unavailable' });
+            assert.deepStrictEqual([asked.at(-1), t['td-machines-summary'].hidden], [503, true], 'Bot down: no card');
+            t = await drawn(200, { machines: [{ id: dev(), name: 'Studio PC', online: true }, { id: dev(), name: 'Laptop', online: false }] });
+            assert.deepStrictEqual([asked.at(-1), t['td-machines-summary'].hidden, t['td-machines-count'].textContent, t['td-machines-state'].textContent],
+                [200, false, '2 paired', '1 online now · Studio PC'], 'a list read still counts');
+            t = await drawn(200, { machines: [] });
+            assert.deepStrictEqual([asked.at(-1), t['td-machines-summary'].hidden, t['td-machines-count'].textContent], [200, false, '0 paired'], "Bot's own [] is none");
+            assert.match(t['td-machines-state'].textContent, /Pair a computer/);
+        } finally {
+            await new Promise((r) => server.close(r));
+        }
+    }
 
     // ── Needs you (plan §4): the Action Center's waiting items, one button each, above the hero ──
     p = page();
@@ -260,6 +339,92 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     p.sandbox.renderNeedsYou({ buckets: { waiting: [] } });
     assert.strictEqual(p.ids['needs-you'].hidden, true, 'an empty queue leaves the section out');
 
+    // ── Agents (plan 61): the phone's way into the Action Center, counted from the lists it opens ──
+    p = page();
+    assert.ok(HTML.indexOf('id="me-acts"') < HTML.indexOf('id="me-agents"') && HTML.indexOf('id="me-agents"') < HTML.indexOf('id="today"'), 'Agents sits under the quick actions');
+    assert.match(HTML, /<a class="me-agents" id="me-agents" href="#notifications" hidden>/, 'hidden until today.js has drawn it, a real link first');
+    assert.match(CSS, /\.me-agents \{[^}]*min-height: 56px/, 'a tap target taller than 44 px');
+    assert.doesNotMatch(CSS, /@media[^{]*\{[^}]*\.me-agents\b[^}]*display: none/, 'no screen size hides it');
+    assert.match(CSS, /\.link-hub :is\([^)]*#me-agents/, 'the Machines hub alone leaves it out');
+    const agents = p.ids['me-agents'];
+    agents.hidden = true;
+    const task = (id) => ({ service: 'actor', id, kind: 'agent_task', title: id });
+    const queue = { buckets: { running: [task('r1'), task('r2')], waiting: [task('w1')], scheduled: [], done: [task('d1'), task('d2'), task('d3')], failed: [task('f1')] },
+        counts: { running: 9, waiting: 9, scheduled: 9, done: 9, failed: 9 } };
+    p.sandbox.renderAgents(queue);
+    assert.strictEqual(agents.hidden, false);
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running1 waiting for you3 done today1 needs a hand', 'each count is the length of its list, never the answer\'s counts; a zero is left out');
+    assert.deepStrictEqual(p.ids['me-agents-counts'].children.map((c) => c.getAttribute('data-b')), ['running', 'waiting', 'done', 'failed'], 'each state its own chip');
+    assert.strictEqual(agents.getAttribute('aria-label'), 'Agents: 2 running, 1 waiting for you, 3 done today, 1 needs a hand');
+    // A tap opens the Action Center with this page's own session, read at the tap. The shared bell's openActions sends
+    // the token the bell got in loadUser, and before that (a slow or failed /api/auth/me) it had none: the Action
+    // Center opened signed out while this row counted the person's work.
+    const turn = () => new Promise((r) => setImmediate(r));
+    const opened = [];
+    const bell = [];
+    p.sandbox.API = 'https://openvibe.network';
+    let token = 'tok-A';
+    p.sandbox.getAuthToken = () => token;
+    p.sandbox.OpenVibeNotifications = { openActions: (anchor) => bell.push(anchor) };   // init() not called yet
+    const scripts = [];
+    p.sandbox.document.head = { appendChild: (s) => scripts.push(s) };
+    agents.click();
+    await turn();
+    assert.deepStrictEqual([scripts.length, scripts[0] && scripts[0].src, bell.length], [1, '/shared/action-center.js', 0], 'the Action Center is loaded from this host, not through a bell with no token');
+    p.sandbox.OpenVibeActionCenter = { toggle: (o) => opened.push(o) };
+    scripts[0].onload();
+    await turn();
+    assert.deepStrictEqual([opened.length, opened[0].anchor === agents, opened[0].apiBase, p.shown.length], [1, true, 'https://openvibe.network', 0], 'a tap opens the Action Center, anchored on the row');
+    assert.strictEqual(await opened[0].token(), 'tok-A', 'as the person who is signed in, before the bell has a token');
+    token = 'tok-A2';
+    assert.strictEqual(await opened[0].token(), 'tok-A2', 'the token is read when the Action Center asks, so a renewed one is used');
+    p.sandbox.renderAgents(queue);
+    agents.click();
+    await turn();
+    assert.deepStrictEqual([opened.length, scripts.length], [2, 1], 'drawn again, one tap still opens it once, loaded once');
+    {
+        const q = page();
+        const failed = [];
+        q.sandbox.document.head = { appendChild: (s) => failed.push(s) };
+        q.sandbox.renderAgents(queue);
+        q.ids['me-agents'].click();
+        await turn();
+        failed[0].onerror();
+        await turn();
+        assert.deepStrictEqual(q.shown, ['notifications'], 'when the Action Center does not load, the Notifications section below');
+    }
+    p.sandbox.renderAgents({ buckets: { running: [], waiting: [], scheduled: [], done: [], failed: [] } });
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, 'Nothing running or waiting');
+    // An answer without the lists is not "nothing": apiFetch hands back {} for a 200 that was not JSON (a proxy's page).
+    p.sandbox.renderAgents({});
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, 'See what your agents are doing', 'no lists: never "nothing running"');
+    p.sandbox.renderAgents({ buckets: null, counts: { running: 0 } });
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, 'See what your agents are doing');
+    // A slow or failing agent service is left out of the answer (partial, named in sources): its empty lists are not
+    // "nothing", so the row does not say so; what did answer still counts.
+    const none = { running: [], waiting: [], scheduled: [], done: [], failed: [] };
+    p.sandbox.renderAgents({ buckets: none, partial: true, sources: { network: 'ok', actor: 'timeout', codes: 'unavailable', ai: 'timeout', domains: 'ok' } });
+    assert.deepStrictEqual([p.ids['me-agents-counts'].textContent, agents.getAttribute('aria-label')], ['See what your agents are doing', 'Agents: See what your agents are doing'], 'a partial empty answer never reads as nothing running');
+    p.sandbox.renderAgents({ buckets: { ...none, waiting: [task('w1')] }, partial: true, sources: { network: 'ok', actor: 'timeout' } });
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '1 waiting for you', 'a partial answer still counts what came');
+    agents.hidden = true;
+    p.sandbox.renderAgents(null);
+    assert.deepStrictEqual([agents.hidden, p.ids['me-agents-counts'].textContent], [false, 'See what your agents are doing'], 'no answer: still shown, still opens');
+    // Approving in Needs you takes the item out of the Agents count as well.
+    p.sandbox.apiFetch = () => Promise.resolve({ item: {} });
+    p.sandbox.toast = () => {};
+    p.sandbox.document.querySelectorAll = () => [];
+    p.sandbox.renderAgents(queue);
+    const retry = { service: 'actor', id: 'w1', kind: 'agent_task', title: 'w1', actions: ['retry', 'open'] };
+    await p.sandbox.nyDo(retry, 'retry', Object.assign(new Node('button'), { textContent: 'Try again', closest: () => null }));
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running3 done today1 needs a hand');
+    // loadToday draws it from the same answer the Needs you list reads.
+    p = page();
+    p.ids['me-agents'].hidden = true;
+    p.sandbox.apiFetch = (url) => url === '/api/v1/me/actions' ? Promise.resolve(queue) : Promise.reject(new Error('down'));
+    await p.sandbox.loadToday();
+    assert.deepStrictEqual([p.ids['me-agents'].hidden, p.ids['me-agents-counts'].textContent], [false, '2 running1 waiting for you3 done today1 needs a hand']);
+
     // ── Nothing to show: each block stays out; a new account gets "Start here" ──
     p = page();
     p.sandbox.renderNow({ live: [], following: 0, anyone_live: 4 }, { count: 0 });
@@ -282,6 +447,7 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     await p.sandbox.loadToday();
     assert.ok(/td-ready/.test(p.ids.today.className), 'drawn');
     assert.ok(p.ids['td-greeting'] === undefined && /Good|Up late/.test(p.ids['user-greeting'].textContent), 'with a greeting');
+    assert.strictEqual(p.ids['me-agents'].hidden, false, 'and the Agents row, so the queue is still one tap away');
 
     console.log('my today: live follows, continue, your sites by your own use, money and numbers; empty blocks stay out; APIs down still draws');
 })().catch((e) => { console.error(e); process.exit(1); });

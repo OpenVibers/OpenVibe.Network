@@ -104,8 +104,13 @@ Authorization: Bearer <the service's token for openvibe.network>   (network.proj
   (`sub app:app_<ULID>`, `actor_type app`, `aud [openvibe.ai]`, `cap [ai.app.run]`,
   `ns [project_id, app.<project_id>.*]`, `project_id`, `env`).
 - **The scope is enforced by Network.** A key may only be exchanged for an audience its scopes
-  cover: `403 api_key.scope_denied` otherwise. The key's scopes, narrowed by the app's approved
-  grants, decide the `cap` claim.
+  cover: `403 api_key.scope_denied` otherwise. The key's scopes, narrowed by what an app token
+  minted now by `/oauth/token` would carry, decide the `cap` claim: an approved grant that is no
+  longer grantable, or outside the app's allowance (for example a sandbox allowance shrunk by
+  `DEV_SANDBOX_ALLOWANCE`), is dropped. A sandbox key at an audience that does not take sandbox
+  tokens, and a key whose app's environment the project no longer allows, get
+  `403 api_key.scope_denied` too (`policy.appHeldBack`, `policy.sandboxAudienceOff`,
+  `policy.capabilityHeldBack`, the rules the mint and the grant labels use).
 - A revoked key, an unknown key and a malformed key are the same `401 api_key.invalid`: a guess
   learns nothing, and a revoked key stops working at once.
 - The key, its hash and the issued token never reach a log or an error message.

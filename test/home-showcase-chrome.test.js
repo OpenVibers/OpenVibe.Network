@@ -57,7 +57,9 @@ const READ = () => {
         // tile is whole inside the strip (its top and bottom, with room for the badge and glow under it)
         cardClips: getComputedStyle(shw).overflow !== 'visible', tileWhole: o.top >= t.top + 4 && o.bottom <= t.bottom - 12,
         slide: slide.id, lit: (document.querySelector('.hw.is-lit') || {}).textContent || '',
-        visibleSlides: [...shw.querySelectorAll('.shw-slide')].filter((x) => getComputedStyle(x).opacity !== '0').length,
+        visibleSlides: [...shw.querySelectorAll('.shw-slide')].filter((x) => {
+            const css = getComputedStyle(x); return css.visibility === 'visible' && Number(css.opacity) > 0;
+        }).length,
         pause: pause.getAttribute('aria-pressed'), label: pause.getAttribute('aria-label'),
         step: shw.style.getPropertyValue('--shw-step'), speed: getComputedStyle(shw).getPropertyValue('--shw-k').trim(),
         names: animated.map((cs) => cs.animationName), states: animated.map((cs) => cs.animationPlayState),
@@ -96,6 +98,66 @@ async function press(p, selector, width) {
     // Carousel hover/focus also holds the timer. Do not let those mask a broken explicit Pause.
     await p.evaluate('document.activeElement.blur()');
 }
+// Expose the real scheduled callback without waiting 5–8 seconds per width, theme and motion cell.
+function controlShowcaseClock() {
+    const set = window.setTimeout, clear = window.clearTimeout, pending = new Map();
+    let serial = 0;
+    window.setTimeout = (fn, ms, ...args) => {
+        if (ms !== 5200 && ms !== 8000) return set(fn, ms, ...args);
+        const id = --serial;
+        pending.set(id, () => fn(...args));
+        return id;
+    };
+    window.clearTimeout = (id) => (id < 0 ? pending.delete(id) : clear(id));
+    window.takeShowcaseTick = () => {
+        const first = pending.keys().next();
+        if (first.done) return false;
+        const fn = pending.get(first.value);
+        pending.delete(first.value);
+        fn();
+        return true;
+    };
+}
+async function oneStage(p, expected, where) {
+    const result = await evalFn(p, () => {
+        const slides = [...document.querySelectorAll('.shw-slide')];
+        const painted = (s) => {
+            const c = getComputedStyle(s);
+            return c.visibility === 'visible' && Number(c.opacity) > 0.01;
+        };
+        const exposed = (s) => !s.inert && s.getAttribute('aria-hidden') === 'false' && getComputedStyle(s.querySelector('.shw-go')).pointerEvents !== 'none';
+        return {
+            painted: slides.filter(painted).map((s) => s.id),
+            exposed: slides.filter(exposed).map((s) => s.id),
+            focus: document.activeElement?.closest('.shw-slide')?.id || null,
+            lit: document.querySelector('.hw.is-lit')?.textContent || '',
+        };
+    });
+    assert.deepEqual(result.painted, [ORDER[expected]], where + ': one painted slide immediately');
+    assert.deepEqual(result.exposed, result.painted, where + ': only the painted slide can be acted on');
+    assert.equal(result.lit, WORD[expected], where + ': the headline moves with the stage');
+    return result;
+}
+async function touchTargets(p, where) {
+    await p.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    const r = await evalFn(p, () => ({
+        touch: matchMedia('(any-pointer: coarse), (hover: none)').matches,
+        links: [...document.querySelectorAll('.hero-words a')].map((a) => {
+            const b = a.getBoundingClientRect(); return { text: a.textContent, w: b.width, h: b.height, display: getComputedStyle(a).display };
+        }),
+        noOverflow: document.documentElement.scrollWidth === document.documentElement.clientWidth,
+    }));
+    assert.ok(r.touch && r.links.length > 1 && r.noOverflow, where + ': touch links fit the viewport');
+    for (const l of r.links) assert.ok(l.w >= 44 && l.h >= 44 && l.display === 'inline-flex', where + ': ' + l.text + ' has a 44×44px link box (' + l.w + '×' + l.h + ')');
+}
+async function flick(p, direction) {
+    const { x, y } = await focusView(p, '.shw-stage');
+    await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    try {
+        for (let i = 1; i <= 6; i++) await p.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + direction * i * 16, y }] });
+    } finally { await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); }
+}
+
 async function swipe(p, selector, where) {
     const r = await focusView(p, selector);
     assert.ok(r.max > 100, where + ' overflows its own region');
@@ -119,10 +181,10 @@ async function swipe(p, selector, where) {
 async function runBounded(items, limit, fn) {
     const results = new Array(items.length);
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async (_, lane) => {
         while (next < items.length) {
             const i = next++;
-            try { await fn(items[i], i); results[i] = { ok: true }; }
+            try { await fn(items[i], i, lane); results[i] = { ok: true }; }
             catch (e) { results[i] = { ok: false, error: e }; }
         }
     }));
@@ -133,13 +195,15 @@ async function runBounded(items, limit, fn) {
 (async () => {
     activity.setEnabled(false);
     const app = express();
-    app.get('/', (_req, res) => res.type('html').send(home.render().html));
+    // All cases use the same real, read-only SSR fixture; don't rebuild identical HTML per request.
+    const html = home.render().html;
+    app.get('/', (_req, res) => res.type('html').send(html));
     app.get('/without-js/:setting', (req, res) => {
         const mode = modes.find((m) => m.setting === req.params.setting);
         if (!mode) return res.sendStatus(404);
         // With scripts disabled the app's preference loader cannot run; set only the initial CSS attribute.
         const attr = mode.setting === 'auto' ? '' : ' data-ov-motion="' + mode.attr + '"';
-        return res.type('html').send(home.render().html.replace('<html lang="en">', '<html lang="en"' + attr + '>'));
+        return res.type('html').send(html.replace('<html lang="en">', '<html lang="en"' + attr + '>'));
     });
     app.use('/shared', shared.handler());
     app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -149,23 +213,40 @@ async function runBounded(items, limit, fn) {
     try {
         b = await browser.launch({ tmpDir: process.env.TMPDIR });
         const base = 'http://127.0.0.1:' + server.address().port;
-        // Each width x mode check is an independent page (own context, media emulation and
-        // localStorage seed) against the read-only static server: run them through a bounded
-        // pool (at most four pages in flight), settled before the browser closes below.
+        // Each lane has its own isolated browser context. Reuse its asset cache with a fresh page
+        // and cleared origin storage for every width x mode x theme case; a lane is never shared
+        // by concurrent cases. Four pages at most, all settled before browser teardown.
+        const lanes = await Promise.all(Array.from({ length: 4 }, () => b.newContext()));
         const tasks = [];
-        for (const width of [390, 1280]) for (const mode of modes) tasks.push([width, mode]);
+        for (const width of [390, 1280]) for (const mode of modes) for (const theme of ['paper', 'vibe']) tasks.push([width, mode, theme]);
         try {
-        await runBounded(tasks, 4, async ([width, mode]) => {
-            const where = width + 'px ' + mode.setting, off = mode.setting === 'off';
-            const ctx = await b.newContext();
+        await runBounded(tasks, lanes.length, async ([width, mode, theme], _i, lane) => {
+            const where = width + 'px ' + theme + ' ' + mode.setting, off = mode.setting === 'off';
+            const ctx = lanes[lane];
             const page = await browser.openPage(b, ctx, { width, height: 900, block: ['https://*'] });
             try {
+                await page.send('Storage.clearDataForOrigin', { origin: base, storageTypes: 'cookies,local_storage,indexeddb,cache_storage,service_workers' });
                 await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: mode.device }] });
                 await page.send('Page.addScriptToEvaluateOnNewDocument', {
-                    source: 'localStorage.setItem("ov_display",' + JSON.stringify(JSON.stringify({ motion: mode.setting })) + ');',
+                    source: 'localStorage.setItem("ov_display",' + JSON.stringify(JSON.stringify({ motion: mode.setting, scheme: 'manual', seasonal: 'off' })) + ');'
+                        + 'localStorage.setItem("ov_theme",' + JSON.stringify(JSON.stringify({ id: theme })) + ');('
+                        + controlShowcaseClock.toString() + ')();',
                 });
-                await page.goto(base + '/', { quietMs: 120, minMs: 80, maxMs: 7000 });
+                // Navigation readiness is the real document and applied root theme, not network quiet.
+                const nav = await page.send('Page.navigate', { url: base + '/' });
+                assert.ok(!nav.errorText, where + ': navigation succeeded');
+                await browser.eventually(async () => {
+                    const result = await page.evaluate('({ url: location.href, ready: document.readyState, theme: document.documentElement.dataset.theme })');
+                    assert.equal(result.url, base + '/', where + ': loaded the fixture');
+                    assert.equal(result.ready, 'complete', where + ': document and styles loaded');
+                    assert.equal(result.theme, theme, where + ': applied the saved theme');
+                }, { timeout: 30000 });
+                await touchTargets(page, where);
+                if (width > 700) await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
                 await focusView(page, '.shw-pause');
+                // The home rests once nobody has been there for a few seconds (server/home/rest-client.js), and a loaded
+                // machine can take that long to get here: someone moves the pointer, off the card, first.
+                await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
                 const before = await browser.eventually(async () => {
                     const r = await read(page);
                     assert.equal(r.attr, mode.attr, where + ': applied the actual Shared preference');
@@ -179,6 +260,8 @@ async function runBounded(items, limit, fn) {
                 });
                 const initial = ORDER.indexOf(before.slide);
                 assert.ok(initial >= 0 && before.lit === WORD[initial], where + ': active slide matches headline');
+                assert.equal(await page.evaluate('window.takeShowcaseTick()'), !off, where + ': only the motion-enabled modes schedule an automatic step');
+                await oneStage(page, off ? initial : (initial + 1) % ORDER.length, where + ' automatic');
                 await press(page, '.shw-pause', width);
                 const paused = await browser.eventually(async () => {
                     const r = await read(page);
@@ -192,6 +275,7 @@ async function runBounded(items, limit, fn) {
                 const at = ORDER.indexOf(paused.slide);
                 assert.ok(at >= 0, where + ': captured the slide that was actually paused');
                 await press(page, '.shw-next', width);
+                await oneStage(page, (at + 1) % ORDER.length, where + ' Next');
                 await browser.eventually(async () => {
                     const r = await read(page);
                     assert.equal(r.slide, ORDER[(at + 1) % ORDER.length], where + ': manual Next works while paused');
@@ -199,6 +283,20 @@ async function runBounded(items, limit, fn) {
                     assert.ok(r.offCentre <= 3 && r.visibleSlides === 1, where + ': new slide is the only centered slide');
                     assert.ok(off ? r.names.length === 0 : r.states.length >= 2 && r.states.every((s) => s === 'paused'), where + ': new scene stays frozen');
                 });
+                await press(page, '.shw-prev', width);
+                await oneStage(page, at, where + ' Previous');
+                await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+                await flick(page, -1);
+                await oneStage(page, (at + 1) % ORDER.length, where + ' swipe left');
+                await flick(page, 1);
+                await oneStage(page, at, where + ' swipe right');
+                if (width > 700) await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+                await page.evaluate('document.querySelector(".shw-slide.is-on .shw-go").focus({preventScroll:true})');
+                await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
+                await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
+                const focused = await oneStage(page, (at + 1) % ORDER.length, where + ' keyboard');
+                assert.equal(focused.focus, focused.painted[0], where + ': focus travels to the new visible action');
+                await page.evaluate('document.activeElement.blur()');
                 await press(page, '.shw-pause', width);
                 await browser.eventually(async () => {
                     const r = await read(page);
@@ -224,24 +322,26 @@ async function runBounded(items, limit, fn) {
                 await liveBadge('paused');
                 await press(page, '.shw-pause', width);
                 await liveBadge('running');
-            } finally { await page.close(); await ctx.dispose(); }
+            } finally { await page.close(); }
 
-            const staticCtx = await b.newContext();
-            const staticPage = await browser.openPage(b, staticCtx, { width, height: 900, js: false, block: ['https://*'] });
+            console.log('home-showcase-chrome: ' + where + ' touch targets, automatic/manual steps, swipes and keyboard');
+            if (theme !== 'vibe') return;
+            const staticPage = await browser.openPage(b, ctx, { width, height: 900, js: false, block: ['https://*'] });
             try {
                 await staticPage.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: mode.device }] });
                 await staticPage.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
-                await staticPage.goto(base + '/without-js/' + mode.setting, { quietMs: 120, minMs: 80, maxMs: 7000 });
+                await staticPage.goto(base + '/without-js/' + mode.setting, { quietMs: 0, minMs: 0, maxMs: 30000 });
                 // CDP inspection after the document parsed does not retroactively run its scripts.
                 await staticPage.send('Emulation.setScriptExecutionDisabled', { value: false });
                 const fallback = await staticPage.evaluate('({ js: document.querySelector(".shw").classList.contains("is-js"), sl: document.querySelectorAll(".shw-slide .shw-go[href]").length, hidden: document.querySelector(".shw-ctl").hidden })');
                 assert.deepEqual(fallback, { js: false, sl: ORDER.length, hidden: true }, where + ': SSR links remain and there are no dead controls');
                 await swipe(staticPage, '.shw-track', where + ' no-JS tile strip');
                 await swipe(staticPage, '.shw-stage', where + ' no-JS stage');
-            } finally { await staticPage.close(); await staticCtx.dispose(); }
+            } finally { await staticPage.close(); }
             console.log('home-showcase-chrome: ' + where + ' Pause/Play, centering, Next, real no-JS swipes');
         });
         } catch (e) { primary = e; }
+        finally { await Promise.all(lanes.map(ctx => ctx.dispose())); }
     } catch (e) { if (!primary) primary = e; }
     const cleanupErrors = [];
         if (b) { try { await b.close(); } catch (e) { cleanupErrors.push(e); } }

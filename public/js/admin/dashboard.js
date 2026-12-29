@@ -28,6 +28,7 @@ async function loadDashboard() {
         { label: 'Active Bans', value: ss?.users?.banned || ss?.activeBans || 0, icon: 'fa-ban' },
         { label: 'Notifications', value: th?.total_notifications || 0, icon: 'fa-bell' },
         { label: 'Unread notifications', value: th?.unread_notifications || 0, icon: 'fa-bell' },
+        { label: 'Help tickets waiting', value: th?.help_queue?.needs_reply ?? '—', icon: 'fa-inbox' },
         { label: 'Anonymous accounts', value: th?.anon_users || 0, icon: 'fa-ghost' },
     ];
 
@@ -37,6 +38,14 @@ async function loadDashboard() {
             <div class="label"><i class="fa-solid ${s.icon}"></i> ${s.label}</div>
         </div>
     `).join('');
+    document.getElementById('help-queue-overview')?.remove();
+    if (th?.help_queue) {
+        const q = th.help_queue;
+        const age = q.oldest_waiting_at ? Math.max(0, Math.floor((Date.now() - Date.parse(q.oldest_waiting_at)) / 3600000)) : null;
+        statsEl.insertAdjacentHTML('afterend', `<section class="card" id="help-queue-overview"><h3>Help waiting for an answer</h3>
+            <p>${q.needs_reply} waiting${age == null ? '' : `; oldest ${age} hours`}. <a href="https://openvibe.help/staff">Open the support queue</a></p>
+            <ol>${(q.tickets || []).map(t => `<li><a href="https://openvibe.help/tickets/${encodeURIComponent(t.id)}">${esc(t.subject)}</a></li>`).join('')}</ol></section>`);
+    }
 
     // Health details
     if (th) {

@@ -85,43 +85,43 @@ function named(summary) {
     return ovrn ? { ...summary, ovrn } : summary;
 }
 
-/** A stable (kind, id) ordering, so a cursor can be a position in it. */
-const order = (x, y) => (x.kind < y.kind ? -1 : x.kind > y.kind ? 1 : x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+/** The kinds in the order a page lists them (network.app < network.link < network.project), each with its table,
+ *  the filters it honours and its summary. An app has no summary owner, so an owner filter leaves no apps. */
+const TABLES = {
+    [APP_KIND]: { table: 'dev_apps', projectColumn: 'project_id', ownerColumn: null, summary: appSummary },
+    [NODE_KIND]: { table: 'platform_node_principals', projectColumn: 'project_id', ownerColumn: 'owner_subject', summary: nodeSummary },
+    [PROJECT_KIND]: { table: 'dev_projects', projectColumn: 'id', ownerColumn: 'owner_subject', summary: projectSummary },
+};
+const KIND_ORDER = Object.keys(TABLES).sort();
 
-/** The summaries matching the project, owner and kind filters, sorted by (kind, id). */
+/**
+ * At most `limit` summaries matching the project, owner and kind filters, after the cursor, in (kind, id) order. The
+ * cursor and the limit are SQL's: a kind before the cursor's is not read, the cursor's own kind is read from `id > ?`,
+ * and each table is asked only for the rows the page still needs, so a page costs about `limit` rows however many
+ * there are. The id order and the `id > ?` cut are the same SQL comparison, so pages neither repeat nor skip a row.
+ */
 // Scope: network.resource.read is first-party (resourceConstraints none), so its holder sees every project and
 // ?project= only narrows. If it is ever granted to a non-first-party principal, derive the scope from that
 // principal's grants here instead of trusting the query.
-async function collect(db, { project = null, owner = null, kind = null } = {}) {
+async function collect(db, { project = null, owner = null, kind = null, cursor = null, limit = MAX_LIMIT } = {}) {
     const out = [];
     if (owner && !USER_SUBJECT_RE.test(owner)) return out;
-    if (!kind || kind === PROJECT_KIND) {
-        const rows = project && owner
-            ? await db.prepare('SELECT * FROM dev_projects WHERE id = ? AND owner_subject = ? ORDER BY id').all(project, owner)
-            : project
-                ? await db.prepare('SELECT * FROM dev_projects WHERE id = ? ORDER BY id').all(project)
-                : owner
-                    ? await db.prepare('SELECT * FROM dev_projects WHERE owner_subject = ? ORDER BY id').all(owner)
-                    : await db.prepare('SELECT * FROM dev_projects ORDER BY id').all();
-        for (const p of rows) out.push(named(projectSummary(p)));
+    for (const k of KIND_ORDER) {
+        if (out.length >= limit) break;
+        if (kind && kind !== k) continue;
+        if (cursor && k < cursor[0]) continue;
+        const t = TABLES[k];
+        if (owner && !t.ownerColumn) continue;
+        const where = [];
+        const args = [];
+        if (project) { where.push(`${t.projectColumn} = ?`); args.push(project); }
+        if (owner) { where.push(`${t.ownerColumn} = ?`); args.push(owner); }
+        if (cursor && cursor[0] === k) { where.push('id > ?'); args.push(cursor[1]); }
+        const rows = await db.prepare(`SELECT * FROM ${t.table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY id LIMIT ?`)
+            .all(...args, limit - out.length);
+        for (const row of rows) out.push(named(t.summary(row)));
     }
-    if (!owner && (!kind || kind === APP_KIND)) {
-        const rows = project
-            ? await db.prepare('SELECT * FROM dev_apps WHERE project_id = ? ORDER BY id').all(project)
-            : await db.prepare('SELECT * FROM dev_apps ORDER BY id').all();
-        for (const a of rows) out.push(named(appSummary(a)));
-    }
-    if (!kind || kind === NODE_KIND) {
-        const rows = project && owner
-            ? await db.prepare('SELECT * FROM platform_node_principals WHERE project_id = ? AND owner_subject = ? ORDER BY id').all(project, owner)
-            : project
-                ? await db.prepare('SELECT * FROM platform_node_principals WHERE project_id = ? ORDER BY id').all(project)
-                : owner
-                    ? await db.prepare('SELECT * FROM platform_node_principals WHERE owner_subject = ? ORDER BY id').all(owner)
-                    : await db.prepare('SELECT * FROM platform_node_principals ORDER BY id').all();
-        for (const n of rows) out.push(named(nodeSummary(n)));
-    }
-    return out.sort(order);
+    return out;
 }
 
 /** A cursor is an opaque base64url [kind, id] position; only one this index issued decodes to that. */
@@ -131,7 +131,6 @@ function decodeCursor(raw) {
     try { v = JSON.parse(Buffer.from(String(raw), 'base64url').toString('utf8')); } catch { return null; }
     return Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'string' ? v : null;
 }
-const afterCursor = (s, [kind, id]) => s.kind > kind || (s.kind === kind && s.id > id);
 
 /** The query as filters, or { error } for a value that cannot be honoured. An unknown kind is kept (it matches nothing). */
 function filtersOf(query) {
@@ -158,12 +157,11 @@ function router({ guard }) {
     const bad = (res, detail) => contracts.http.sendProblem(res, 400, 'resources.bad_query', { detail });
     const unknown = (res, name) => contracts.http.sendProblem(res, 404, 'resources.unknown_resource', { detail: `no resource named ${name}` });
 
-    /** One common.resource-list-result@1 page: the filtered, sorted summaries from the cursor, then `limit` of them. */
+    /** One common.resource-list-result@1 page: `limit` summaries from the cursor, read with one more to know if a next page exists. */
     async function page(req, res) {
         const f = filtersOf(req.query);
         if (f.error) return bad(res, f.error);
-        const all = await collect(req.app.locals.db, f);
-        const rest = f.cursor ? all.filter((s) => afterCursor(s, f.cursor)) : all;
+        const rest = await collect(req.app.locals.db, { ...f, limit: f.limit + 1 });
         const resources = rest.slice(0, f.limit);
         const next_cursor = rest.length > f.limit ? encodeCursor(resources[resources.length - 1]) : null;
         open(res).json({ resources, next_cursor });
@@ -197,4 +195,4 @@ function router({ guard }) {
     return r;
 }
 
-module.exports = { router, SERVICE, KINDS, PROJECT_KIND, APP_KIND, NODE_KIND, DEFAULT_LIMIT, MAX_LIMIT, projectSummary, appSummary, nodeSummary, ovrnOf, collect, encodeCursor };
+module.exports = { router, SERVICE, KINDS, KIND_ORDER, PROJECT_KIND, APP_KIND, NODE_KIND, DEFAULT_LIMIT, MAX_LIMIT, projectSummary, appSummary, nodeSummary, ovrnOf, collect, encodeCursor };

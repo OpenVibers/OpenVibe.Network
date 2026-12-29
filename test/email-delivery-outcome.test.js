@@ -34,6 +34,8 @@ https.request = (opts, onRes) => {
     calls++;
     const req = new EventEmitter();
     req.write = () => {};
+    req.setTimeout = () => req;   // the sender bounds each provider call (email-service.js); the stand-in answers at once
+    req.destroy = () => {};
     req.end = () => setImmediate(() => {
         const [status, body] = replies.shift();
         const res = new EventEmitter();

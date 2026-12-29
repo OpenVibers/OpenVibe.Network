@@ -30,6 +30,7 @@ let inflight = null;
 // Tests switch the reads off; the page then shows the "nothing live" state.
 let enabled = process.env.HOME_ACTIVITY !== 'off' && process.env.NODE_ENV !== 'test';
 // Network's own numbers (server/index.js): accounts() → a count, services() → { up, live }.
+const { ours } = require('../feed/pictures');
 let readers = {};
 
 const clip = (s, n) => { const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t; };
@@ -60,6 +61,14 @@ async function getJson(url, fetchImpl) {
     } catch { return null; }
 }
 
+/** A streamer's picture may live elsewhere (a Twitch avatar, the thumbnail of a stream imported from there): this page's img-src allows
+ *  OpenVibe's own hosts, so another one goes through Network's signed picture address, as in the feed (readers.picture,
+ *  server/feed/pictures.js). Before 12-29 it was an empty circle. */
+function withPictures(s) {
+    const shown = (u) => (!u || ours(u) ? u : readers.picture ? readers.picture(u) : null);
+    return { ...s, avatar: shown(s.avatar), thumb: shown(s.thumb) };
+}
+
 function liveRows(body) {
     const rows = body && Array.isArray(body.streams) ? body.streams : [];
     return rows.filter((s) => s && s.is_live && !s.is_nsfw && s.username);
@@ -68,7 +77,7 @@ function liveRows(body) {
 function liveStreams(body) {
     return liveRows(body)
         .map((s) => ({
-            name: '@' + clip(s.username, 39),
+            name: '@' + clip(s.display_name || s.username, 39),
             username: clip(s.username, 40),
             title: clip(s.ai_title || s.title || `${s.display_name || '@' + s.username} is live`, 90),
             url: `${PUBLIC.live}/@${encodeURIComponent(s.username)}`,
@@ -255,8 +264,11 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
     if (inflight) return inflight;
     inflight = (async () => {
         const q = (owner, type) => `${SOURCES.search}/api/v1/search?owner=${owner}&type=${type}&limit=12`;
+        // The moment Live's answer arrived, not when this whole round ends: the other reads (two seconds each) and the
+        // view counts after them (three) would otherwise date the count up to five seconds later than Live said it.
+        let liveAnsweredAt = 0;
         const [live, vods, pastes, posts, work, codes, accounts, services, popularity, offers, entities] = await Promise.all([
-            getJson(`${SOURCES.live}/api/streams`, fetchImpl),
+            getJson(`${SOURCES.live}/api/streams`, fetchImpl).then((body) => { if (body) liveAnsweredAt = Date.now(); return body; }),
             getJson(`${SOURCES.live}/api/vods?limit=40`, fetchImpl),
             getJson(`${SOURCES.community}/api/pastes?limit=12`, fetchImpl),
             getJson(`${SOURCES.blog}/feed.json`, fetchImpl),
@@ -271,7 +283,7 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
         const counts = { ...state.counts };
         if (Number.isFinite(Number(accounts)) && Number(accounts) > 0) counts.accounts = Number(accounts);
         if (services && Number(services.live) > 0) counts.services = { up: Math.max(0, Number(services.up) || 0), live: Number(services.live) };
-        const liveNow = live ? liveStreams(live) : state.live;
+        const liveNow = live ? liveStreams(live).map(withPictures) : state.live;
         const recordingsNow = vods ? recordings(vods) : state.recordings;
         const pastesNow = pastes ? publicPastes(pastes) : state.pastes;
         // The one public view store gives the cards their counts; a Media outage keeps each source's own number.
@@ -281,6 +293,8 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
             version: state.version + 1,
             live: liveNow,
             liveCount: live ? liveRows(live).length : state.liveCount,
+            // When Live last answered: a count older than two minutes is not "live now" (liveNow() below).
+            liveAt: live ? liveAnsweredAt : state.liveAt,
             recordings: recordingsNow,
             pastes: pastesNow,
             posts: posts ? blogPosts(posts) : state.posts,
@@ -298,6 +312,17 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
     return inflight;
 }
 
+/**
+ * How many public streams are live now, or null when that is not known: Live never answered, or its last answer is
+ * older than two minutes (a failed read keeps the last list for the cards, but a stale count is not "live now").
+ */
+function liveNow(s = state, at = Date.now()) {
+    const when = Number(s && s.liveAt);
+    if (!Number.isFinite(when) || when <= 0 || at - when > DISCOVERY_MAX_AGE_MS) return null;
+    const n = Number(s.liveCount);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
 /** What is known now; starts a background refresh when it is older than a minute. */
 function peek() {
     const age = Date.now() - state.at;
@@ -311,12 +336,12 @@ function peek() {
 }
 
 module.exports = {
-    peek, refresh, liveStreams, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
+    peek, refresh, liveNow, liveStreams, withPictures, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
     /** server/index.js: Network's own numbers, read on each refresh ({ accounts: async () => n, services: () => ({ up, live }),
-     *  popularity: async () => ({ siteId: visits this week }) }). */
+     *  popularity: async () => ({ siteId: visits this week }), picture: (url) => an address this page may show }). */
     configure(r) { readers = { ...readers, ...(r || {}) }; },
     /** Tests: switch the background reads on or off. */
     setEnabled(on) { enabled = Boolean(on); },
     /** Tests: replace the snapshot. */
-    _set(s) { state = { at: Date.now(), version: state.version + 1, ...EMPTY, ...s }; },
+    _set(s) { state = { at: Date.now(), liveAt: Date.now(), version: state.version + 1, ...EMPTY, ...s }; },
 };
