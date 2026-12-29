@@ -7,6 +7,7 @@
  * These jobs fill that table:
  *   - OpenVibe.Community: GET /api/v1/activity (public, direct query, no Pulse store) → posts, pastes,
  *     accepted submissions and their counts. Community's own writes are not Events topics with words.
+ *     A paste's `alike` mark (#819) is kept on its row (alike_key, alike_count).
  *   - OpenVibe.Today: GET /api/v1/events → one event card per scheduled stream or event.
  *   - OpenVibe.Network: its own users (never HTTP) → one grouped member card per day.
  *   - OpenVibe.Quest: /api/v1/profiles/:subject/badges for people recently active in the feed.
@@ -29,6 +30,7 @@ const store = require('./store');
 const peopleCounts = require('../frame/people-counts');
 const { validate } = require('openvibe-contracts');
 const { cardsKnown } = require('./achievement-contract');
+const { markOf } = require('./alike-contract');
 const { laterFrame } = require('./stream-pictures');
 
 const MINUTE = 60_000;
@@ -190,6 +192,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 counts: a.counts && typeof a.counts === 'object' ? a.counts : {}, occurred_at: sqlFrom(a.at) || new Date().toISOString(),
             });
             if (r.created) created++;
+            // Pastes alike (Community #819): the row keeps Community's mark, and a new count or key replaces it; an entry
+            // without one clears it. Only a change is written.
+            if (r.item && r.item.id) {
+                const mark = markOf(a.alike);
+                await db.prepare(`UPDATE feed_items SET alike_key = ?, alike_count = ?, updated_at = now()
+                    WHERE id = ? AND (alike_key IS DISTINCT FROM ? OR alike_count IS DISTINCT FROM ?::integer)`)
+                    .run(mark ? mark.key : null, mark ? mark.count : null, r.item.id, mark ? mark.key : null, mark ? mark.count : null);
+            }
             if (!seen.has(type)) seen.set(type, new Set());
             seen.get(type).add(id);
             const at = sqlFrom(a.at);
@@ -676,7 +686,25 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // recordings and clips come in at the top, so a run reads the first 2 pages; every 30 minutes it reads 20 (counts
     // and removals further down), and hourly the whole list.
     let contentFullAt = 0, contentDeepAt = 0;
+    // The owner, 2026-12-28: "when … they're publicized, it'll also … publicize those again though in the feed … like if they
+    // do it after the fact". A recording made public (again) days after its stream is far down Live's list, which a run reads
+    // two pages of: it came back within an hour, and its stream's "N people watched" not at all after two days. Live's
+    // document for Search is the news (events.js documentNews): a run follows within a minute, reads down to it, and the
+    // Rundown's episode and "N people watched" are read again too. Everything comes back at its own time, in order.
+    const wanted = new Set();   // `${type}:${id}` a run is to read down to
+    const soon = new Set();     // the sources due at the next tick, whatever their clock says
+    let watchedWholeAt = 0;
+    const WANT_PAGES = 60;
+    /** What events.js heard about one recording or clip: { type, id, listed }. */
+    async function heard({ type, id, listed }) {
+        if (!listed) { if (type === 'recording') soon.add('ended-streams'); return; }
+        if (await db.prepare("SELECT 1 AS here FROM feed_items WHERE source_service = 'live' AND source_type = ? AND source_id = ?").get(type, id)) return;   // a new title, say
+        if (wanted.size < 500) wanted.add(`${type}:${id}`);
+        soon.add('public-content');
+        if (type === 'recording') { soon.add('rundown-episodes'); soon.add('watched-together'); watchedWholeAt = 0; }
+    }
     async function publicContent() {
+        const want = new Set(wanted);
         const seen = new Set();
         const oldest = { recording: null, clip: null };   // the oldest created_at read, per type: the stretch this run covered
         const full = now() - contentFullAt >= 60 * MINUTE;
@@ -737,7 +765,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         await db.prepare(`UPDATE feed_items f SET counts = f.counts || jsonb_build_object('chats', c.messages, 'chatters', COALESCE(c.unique_chatters, 0)), updated_at = now()
             FROM creator_streams c WHERE f.source_service = 'live' AND f.source_type = 'stream' AND f.live_now = false AND f.source_id = c.stream_id::text
             AND c.messages IS NOT NULL AND (f.counts->>'chats') IS DISTINCT FROM c.messages::text`).run();
-        for (let page = 0; page < (full ? 200 : deep ? 20 : 2); page++) {
+        for (let page = 0; page < (full ? 200 : deep ? 20 : 2) || (want.size && page < WANT_PAGES); page++) {
             const url = new URL('/api/content/feed', urls.live);
             url.searchParams.set('sort', 'new');
             url.searchParams.set('window', 'all');
@@ -751,8 +779,9 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 // Only an entry that names a recording or a clip is news about the list: others are no more than an empty one.
                 if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) continue;
                 listed++;
-                if (!https(v.href)) continue;
                 const type = v.kind === 'vod' ? 'recording' : 'clip';
+                want.delete(`${type}:${id}`); wanted.delete(`${type}:${id}`);
+                if (!https(v.href)) continue;
                 const at = sqlFrom(v.created_at);
                 if (!at) continue;
                 const channel = clean(v.channel && v.channel.username, 64);
@@ -795,9 +824,47 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 }
             });
         }
+        for (const x of want) wanted.delete(x);   // Live's list does not have it: not asked for again
         if (!cursor && full) contentFullAt = now();
         if (deep) contentDeepAt = now();
         return created;
+    }
+
+    /**
+     * Which of these ended streams Live still shows to everybody (its GET /api/streams/shown: a stream whose recording was
+     * deleted, or is not public any more, is hidden). One Live did not answer for is `unknown`. → { hidden, unknown }
+     */
+    async function endedOnLive(ids) {
+        const hidden = new Set(), unknown = new Set();
+        for (let i = 0; i < ids.length; i += 100) {
+            const asked = ids.slice(i, i + 100);
+            const out = await getJson(`${urls.live}/api/streams/shown?ids=${asked.join(',')}`, { timeoutMs: 20000 });
+            if (!out || !Array.isArray(out.shown) || !Array.isArray(out.hidden)) throw new Error('Live did not say which streams are shown');
+            const gone = new Set(out.hidden.map(String)), shown = new Set(out.shown.map(String));
+            for (const id of asked) { if (gone.has(id)) hidden.add(id); else if (!shown.has(id)) unknown.add(id); }
+        }
+        return { hidden, unknown };
+    }
+
+    // The owner, 2026-12-28, on "Alex went live" with the picture of a stream whose recording they had deleted: "These
+    // should prolly clear from feed when vod is deleted"; and on 12-15: "when a user unlists something … it should unlist
+    // from the feed". The recording's own card left (publicContent, live.index_document.deleted); the two cards about the
+    // stream ("X went live", "N people watched X live") stayed. They go with it now: the last three days every two minutes,
+    // every one once an hour. A stream that was never recorded, or is on air, keeps its cards; so does one Live cannot say
+    // anything about right now. A recording made public again comes back as its own card, where it was.
+    let endedWholeAt = 0;
+    async function endedStreams() {
+        const whole = now() - endedWholeAt >= 60 * MINUTE;
+        const rows = await db.prepare(`SELECT source_id, max(occurred_at) AS at FROM feed_items WHERE source_service = 'live' AND source_type IN ('stream', 'watched')
+            AND live_now IS NOT TRUE AND source_id ~ '^[0-9]{1,12}$' AND occurred_at >= ? GROUP BY source_id ORDER BY max(occurred_at) DESC LIMIT 5000`)
+            .all(new Date(whole ? 0 : now() - 3 * DAY).toISOString());
+        let removed = 0;
+        if (rows.length) {
+            const { hidden } = await endedOnLive(rows.map((r) => String(r.source_id)));
+            for (const id of hidden) for (const type of ['stream', 'watched']) removed += await withdrawNow('live', type, id);
+        }
+        if (whole) endedWholeAt = now();
+        return removed;
     }
 
     /** "312 people watched Maticus tonight": Network's own creator analytics for the streams that ended. */
@@ -806,7 +873,25 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const rows = await db.prepare(`SELECT stream_id, creator_subject, title, ended_at, peak_viewers FROM creator_streams
             WHERE ended_at IS NOT NULL AND peak_viewers > 0 AND ended_at >= ? ORDER BY ended_at DESC LIMIT 40`)
             .all(new Date(now() - 7 * DAY).toISOString());
+        // Once an hour, and when a recording was made public: the streams of the last month that have no card, so one whose
+        // recording was hidden and is public again gets its card back.
+        const whole = now() - watchedWholeAt >= 60 * MINUTE;
+        if (whole) {
+            const have = new Set(rows.map((s) => String(s.stream_id)));
+            const without = await db.prepare(`SELECT c.stream_id, c.creator_subject, c.title, c.ended_at, c.peak_viewers FROM creator_streams c
+                WHERE c.ended_at IS NOT NULL AND c.peak_viewers > 0 AND c.ended_at >= ? AND NOT EXISTS (SELECT 1 FROM feed_items f
+                    WHERE f.source_service = 'live' AND f.source_type = 'watched' AND f.source_id = c.stream_id::text) ORDER BY c.ended_at DESC LIMIT 400`)
+                .all(new Date(now() - 30 * DAY).toISOString());
+            rows.push(...without.filter((s) => !have.has(String(s.stream_id))));
+        }
+        let onLive = null;
+        if (rows.length) { try { onLive = await endedOnLive(rows.map((s) => String(s.stream_id))); } catch (err) { log.warn && log.warn('[Feed sources] watched-together: Live did not say which streams are shown:', err.message); } }
         for (const s of rows) {
+            const sid = String(s.stream_id);
+            if (onLive && onLive.hidden.has(sid)) { await withdrawNow('live', 'watched', sid); continue; }
+            // Not known now: a card that stands is kept, none is made (it could be of a stream whose recording is gone).
+            if ((!onLive || onLive.unknown.has(sid))
+                && !(await db.prepare("SELECT 1 AS here FROM feed_items WHERE source_service = 'live' AND source_type = 'watched' AND source_id = ?").get(sid))) continue;
             const who = subject(s.creator_subject);
             const name = who ? await db.prepare('SELECT display_name, username FROM users WHERE subject_id = ?').get(who) : null;
             const label = clean(name && (name.display_name || name.username), 60) || 'a creator';
@@ -829,6 +914,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                   AND s.visibility = 'public' AND s.later_picture_url IS NOT NULL`).run(String(s.stream_id), who);
             if (r.created) created++;
         }
+        if (whole && onLive) watchedWholeAt = now();
         return created;
     }
 
@@ -1218,6 +1304,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         { name: 'rundown-episodes', every: 10 * MINUTE, run: rundownEpisodes },
         { name: 'public-content', every: 3 * MINUTE, run: publicContent },
         { name: 'watched-together', every: 10 * MINUTE, run: watchedTogether },
+        { name: 'ended-streams', every: 2 * MINUTE, run: endedStreams },
         { name: 'public-spaces', every: 10 * MINUTE, run: publicSpaces },
         // work-jobs (Work's /api/v1/jobs?limit=60, a different clock and without salary, restoring rows the site
         // feed dropped) is gone: Work publishes its own list at /api/v1/feed/public, read by site-feeds (Work #490).
@@ -1245,7 +1332,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             const out = [];
             for (const source of SOURCES) {
                 const state = states.get(source.name);
-                if (!force && state && state.next_run_at && Date.parse(state.next_run_at) > at) continue;
+                const asked = soon.delete(source.name);
+                if (!force && !asked && state && state.next_run_at && Date.parse(state.next_run_at) > at) continue;
                 try {
                     const items = await source.run();
                     await remember(source.name, { nextRun: new Date(at + source.every).toISOString(), lastRun: new Date(at).toISOString() });
@@ -1279,7 +1367,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return { sources: SOURCES.map((s) => s.name), runs: await db.prepare('SELECT * FROM feed_source_runs ORDER BY name').all() };
     }
 
-    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, reconcileWikiPages, samplePeak, reportCard };
+    return { heard, runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, endedStreams, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, reconcileWikiPages, samplePeak, reportCard };
 }
 
 module.exports = { createFeedSources };

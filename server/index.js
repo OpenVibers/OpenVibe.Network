@@ -1474,6 +1474,8 @@ require('./auth/app-links').mount(app);
 
 // Silent cross-site session check (hidden iframe from any OpenVibe site) — see server/auth/sso-check.js
 app.get('/sso/check', require('./auth/sso-check').createSsoCheckRoute(() => ({ db, publicKey, config })));
+// The httpOnly ov_sso cookie follows the page cookie (the account chooser's switch) — see server/auth/sso-check.js
+app.post('/sso/sync', require('./auth/sso-check').createSsoSyncRoute(() => ({ db, publicKey, config })));
 
 // Sign-in / sign-out everywhere: the redirect chain through every first-party site.
 app.get(['/sso/fanout', '/sso/fanout.html'], (req, res) => {

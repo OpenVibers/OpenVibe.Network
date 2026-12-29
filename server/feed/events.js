@@ -100,6 +100,18 @@ function withdrawalOf(event) {
 
 const SITE = { live: 'Live', 'media-hub': 'Video', media: 'Media', games: 'Games', blog: 'Blog', wiki: 'Wiki', news: 'News', chat: 'Chat', deals: 'Deals', space: 'Space', rundown: 'Live', today: 'Today' };
 
+/**
+ * A recording or clip became everyone's to see (Live sends Search its document), or stopped being it (its tombstone).
+ * → { type: 'recording' | 'clip', id, listed } or null. The feed's sources are told, so what goes with it leaves or comes
+ * back within a minute or so instead of at the next read that happens to reach it (sources.js heard).
+ */
+function documentNews(event) {
+    const m = event && typeof event === 'object' && /^live\.index_document\.(upserted|deleted)$/.exec(String(event.event_type || ''));
+    const s = m && event.subject;
+    if (!s || (s.type !== 'vod' && s.type !== 'clip') || !/^[A-Za-z0-9_-]{1,80}$/.test(String(s.id || ''))) return null;
+    return { type: s.type === 'vod' ? 'recording' : 'clip', id: String(s.id), listed: m[1] === 'upserted' };
+}
+
 /** One public envelope → { items, remove } (never anything for an internal or subject event). */
 function eventToItems(event) {
     // 12-15 (the owner: "when a user unlists something … it should unlist from the feed. and if the public it, it should go
@@ -311,7 +323,7 @@ function tokenSource({ privateKey, issuer }) {
     };
 }
 
-function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globalThis.fetch, log = console, now = () => Date.now() }) {
+function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globalThis.fetch, log = console, now = () => Date.now(), onDocument = null }) {
     const base = String(eventsUrl || '').replace(/\/+$/, '');
     const token = privateKey && issuer ? tokenSource({ privateKey, issuer }) : null;
     let timer = null;
@@ -350,6 +362,8 @@ function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globa
                 seen++;
                 const mapped = eventToItems(row && row.event);
                 created += await apply(db, mapped);
+                const news = onDocument && documentNews(row && row.event);
+                if (news) await onDocument(news);
             }
             if (typeof out.next_cursor === 'string') { cursor = out.next_cursor; await save(cursor); }
             if (!events.length || !out.next_cursor) break;
@@ -374,4 +388,4 @@ function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globa
     return { pullOnce, start, stop, eventToItems, apply };
 }
 
-module.exports = { eventToItems, apply, createEventsPull, SITE };
+module.exports = { eventToItems, documentNews, apply, createEventsPull, SITE };
