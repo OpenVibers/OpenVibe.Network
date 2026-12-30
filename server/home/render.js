@@ -516,7 +516,8 @@ html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 .net-num b{font-size:24px;font-weight:800;letter-spacing:-.5px;line-height:1.15;color:var(--text-primary,#e6edf7)}
 .net-num span{font-size:12.5px;color:var(--text-secondary,#a8b3c4);line-height:1.35}.net-num small{display:block;color:var(--text-muted,#7d8aa0);font-size:12px}
 /* A wide window reads all the questions and answers at once; a narrow window has the same words in native
-   disclosures. Only one representation is in the rendered/accessibility tree, including without scripts. */
+   disclosures. Only one representation is in the rendered/accessibility tree, including without scripts. The
+   phone's copy has the hidden attribute in the markup, so the text version of the page (/index.md) has every question once. */
 .faq-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));margin:4px 0 0}
 .faq-grid--phone{display:none}
 .faq-item{padding:16px 18px;border-radius:16px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg-secondary,#101828)}
@@ -525,7 +526,7 @@ html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 /* Columns, not rows: an answer of three lines beside one of eleven leaves no hole, each card ends where its text ends. */
 .faq-grid--wide{display:block;columns:3 300px;column-gap:12px}.faq-grid--wide>.faq-item{break-inside:avoid;margin:0 0 12px}.faq-grid--wide dt{margin:0 0 6px}
 .faq-item dd{margin:0}
-@media (max-width:600px){.faq-grid--wide{display:none}.faq-grid--phone{display:grid;grid-template-columns:minmax(0,1fr);align-items:start}}
+@media (max-width:600px){.faq-grid--wide{display:none}.faq-grid--phone,.faq-grid--phone[hidden]{display:grid!important;grid-template-columns:minmax(0,1fr);align-items:start}}
 ${icons.CSS}
 /* Touch targets on phones (fleet audit, 2026-10-29): touch pointers only. */
 @media (pointer: coarse) {
@@ -624,7 +625,7 @@ ${chips(SOON.map((site) => [`https://${site.host}/`, site.tagline, site.icon, si
     const dev = `<section class="sc-sec home-dev" id="developers" aria-label="For developers"><details class="home-fold"><summary>For developers and crawlers<span>API, SDK, llms.txt, source</span></summary>${devCards.replace(/^<section[^>]*>/, '<div>').replace(/<\/section>$/, '</div>')}</details></section>`;
     const questions = faqPairs();
     const faq = `<section class="sc-sec" id="faq" aria-labelledby="h-faq"><h2 id="h-faq" class="ovk-titled">${sectionIcon('help')}Questions people ask</h2><p class="sc-lede">The short answers. Every OpenVibe site has its own page of answers on OpenVibe.Help.</p>
-<div class="faq-grid faq-grid--phone">${questions.map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3></summary><p>${esc(p.a)}</p></details>`).join('')}</div>
+<div class="faq-grid faq-grid--phone" hidden>${questions.map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3></summary><p>${esc(p.a)}</p></details>`).join('')}</div>
 <dl class="faq-grid faq-grid--wide">${questions.map((p) => `<div class="faq-item"><dt>${esc(p.q)}</dt><dd><p>${esc(p.a)}</p></dd></div>`).join('')}</dl><p class="home-more"><a href="https://openvibe.help/sites/openvibe.network">More answers about your account on OpenVibe.Help ${arrowRight}</a></p></section>`;
     return `<style>${CSS}</style>
 ${rightNow(act)}

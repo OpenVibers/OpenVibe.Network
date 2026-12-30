@@ -57,6 +57,10 @@ const STATE = `(() => {
         mobile:innerWidth<=600,moreHeight:more.getBoundingClientRect().height,guess:parseFloat(getComputedStyle(more).getPropertyValue('--ov-fold-guess'))};
 })()`;
 
+// The page's text version (/index.md, what agents and search engines read) has every question once too.
+const twin = require('openvibe-shared/agent-layer').markdownTwin({ html: printed, canonical: 'https://openvibe.network/', title: 'OpenVibe.Network' });
+for (const item of schema.mainEntity) assert.equal(String(twin).split(item.name).length - 1, 1, `the text version has "${item.name}" once`);
+
 (async () => {
     if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) throw new Error('home-more-wide-chrome needs real Chrome');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-home-more-'));
