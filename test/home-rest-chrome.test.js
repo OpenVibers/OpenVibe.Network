@@ -27,6 +27,8 @@ const LOOPS = `document.getAnimations().filter((a) => a.playState === 'running' 
     && a.effect && a.effect.getComputedTiming().iterations === Infinity).map((a) => a.animationName).sort()`;
 // Anything still moving on the page's own clock (scroll-driven reveals have their own timeline and cost nothing at rest).
 const BUSY = `document.getAnimations().filter((a) => a.playState === 'running' && a.timeline === document.timeline).length`;
+// The blocks Shared's fold still holds closed (none on a visit it does not fold).
+const FOLDED = `window.OVFold ? OVFold.blocks().filter((b) => !OVFold.isOpen(b)).length : 0`;
 const STATE = `(() => {
     const shw = document.querySelector('.shw'), orb = document.querySelector('.bg-orbs .orb');
     const scene = [...document.querySelectorAll('.shw-slide.is-on .shw-vis *')].map((e) => getComputedStyle(e));
@@ -99,6 +101,10 @@ const STATE = `(() => {
                 assert.equal(rest.stepping, false, where + ': the showcase stops stepping');
                 assert.equal(rest.orb, 'orb-drift paused', where + ': the lights hold where they are, nothing taken away');
                 assert.deepEqual(rest.scene, [], where + ': the scene rests on its finished frame');
+                // What is far below the first screen opens once, block by block, when the page has been still for 10 s
+                // (Shared's ov-fold.js): on a loaded machine that comes late, inside the 5 s counted below (14 layouts in CI,
+                // 12-30). It happens once, then never again: counted after it, not in it.
+                await h.eventually(async () => assert.equal(await p.evaluate(FOLDED), 0, where + ': the lower blocks open once the page is still'), { timeout: 20000, every: 250 });
                 // Counted once the page has stopped loading and the opening flourishes (the bar's icon plays three times)
                 // and the 0.4 s settle glides have ended: before this change the same 5 s held 10 to 13 endless loops,
                 // about 100 style passes and 18 to 29 layouts.
