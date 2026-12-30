@@ -51,6 +51,12 @@ const STATE = `(() => {
 })()`;
 const WATCH = `(() => { window.__cls = 0;
     new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) window.__cls += e.value; }).observe({ type: 'layout-shift', buffered: true }); })()`;
+// Each glimpse now-glimpse.js puts in Right now, and whether its block was folded or open at that moment.
+const GLIMPSES = `(() => { window.__glimpses = [];
+    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1 && n.classList.contains('nw-now-glimpse')) {
+        const b = n.closest('[data-ov-fold]');
+        window.__glimpses.push(document.documentElement.hasAttribute('data-ov-folding') && b && !b.hasAttribute('data-ov-open') ? 'folded' : 'open'); } })
+        .observe(document, { childList: true, subtree: true }); })()`;
 // Every frame of a swipe: a folded block that is on the screen.
 const SAMPLE = `(() => { window.__seen = []; window.__frames = 0; window.__sampling = true;
     const tick = () => { if (!window.__sampling) return; window.__frames++;
@@ -173,6 +179,32 @@ const SAMPLE = `(() => { window.__seen = []; window.__frames = 0; window.__sampl
             } finally { await p.close(); }
         }
         assert.ok(beltFolded >= 1, 'the folded belt was checked at one width at least');
+
+        // Right now's glimpse waits for its block. now-glimpse.js asks for the feed once the section is within 800 px, and
+        // the fold opens a block within one screen: on a screen shorter than 800 px (a phone turned sideways) the feed comes
+        // while the block is still folded. Brought 600 px under the screen at a reading pace (under the fast-scroll speed),
+        // the feed's script loads, nothing is drawn into the folded block, and the glimpse is drawn once the block opens.
+        {
+            const p = await h.openPage(b, await b.newContext(), { width: 844, height: 390, block: ['https://*', '*/shared/ov-trending.js*'] });
+            await p.send('Page.addScriptToEvaluateOnNewDocument', { source: GLIMPSES });
+            try {
+                await p.goto(url(folded), { maxMs: 20000 });
+                const gap = "Math.round(document.querySelector('[data-ov-fold=\"now\"]').getBoundingClientRect().top - innerHeight)";
+                for (let i = 0, d; i < 4 && Math.abs(d = (await p.evaluate(gap)) - 600) > 60; i++) {
+                    await p.send('Input.synthesizeScrollGesture', { x: 422, y: 200, yDistance: -d, speed: 500 }, 30000);
+                }
+                const at = await p.evaluate(gap);
+                assert.ok(at > 390 + 60 && at < 800 - 60, `glimpse: Right now is between the fold's reach and the feed's (${at} px under the screen)`);
+                await h.eventually(async () => assert.equal(await p.evaluate('!!document.querySelector("script[data-ov-home]") && typeof window.OpenVibeHome'), 'object', 'glimpse: the feed\'s script came'), { timeout: 8000 });
+                await p.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+                const folds = await p.evaluate(STATE);
+                assert.equal(folds.blocks.find((x) => x.name === 'now').open, false, 'glimpse: Right now is still folded');
+                assert.deepEqual(await p.evaluate('window.__glimpses'), [], 'glimpse: nothing is drawn into the folded Right now');
+                await p.evaluate("document.querySelector('[data-ov-fold=\"now\"]').scrollIntoView({ block: 'start', behavior: 'instant' })");
+                await h.eventually(async () => assert.deepEqual(await p.evaluate('window.__glimpses'), ['open'], 'glimpse: drawn once Right now opens'), { timeout: 4000 });
+                console.log(`home-fold-chrome glimpse: ok (the feed came at ${at} px under the screen; drawn when Right now opened)`);
+            } finally { await p.close(); }
+        }
     } finally {
         await b.close();
         folded.close(); unfolded.close();
