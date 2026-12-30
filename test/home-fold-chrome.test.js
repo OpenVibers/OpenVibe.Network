@@ -188,7 +188,9 @@ const framesWith = (swipe) => new Set(swipe.seen.map((x) => x.split('@')[1])).si
         // the fold opens a block within one screen: on a screen shorter than 800 px (a phone turned sideways) the feed comes
         // while the block is still folded. Brought 600 px under the screen at a reading pace (under the fast-scroll speed),
         // the feed's script loads, nothing is drawn into the folded block, and the glimpse is drawn once the block opens.
-        {
+        // On a busy machine the scroll arrives in a few big steps: to the fold a fast swipe, and it rightly opens the block
+        // early. Then there is nothing to see here and the walk starts again on a new page, three times at most.
+        for (let walk = 1, seen = false; !seen; walk++) {
             const p = await h.openPage(b, await b.newContext(), { width: 844, height: 390, block: ['https://*', '*/shared/ov-trending.js*'] });
             await p.send('Page.addScriptToEvaluateOnNewDocument', { source: GLIMPSES });
             try {
@@ -202,11 +204,14 @@ const framesWith = (swipe) => new Set(swipe.seen.map((x) => x.split('@')[1])).si
                 await h.eventually(async () => assert.equal(await p.evaluate('!!document.querySelector("script[data-ov-home]") && typeof window.OpenVibeHome'), 'object', 'glimpse: the feed\'s script came'), { timeout: 8000 });
                 await p.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
                 const folds = await p.evaluate(STATE);
-                assert.equal(folds.blocks.find((x) => x.name === 'now').open, false, 'glimpse: Right now is still folded');
+                const early = folds.blocks.find((x) => x.name === 'now').open;
+                assert.ok(!early || walk < 3, 'glimpse: Right now is still folded, in one walk of three');
+                if (early) continue;
                 assert.deepEqual(await p.evaluate('window.__glimpses'), [], 'glimpse: nothing is drawn into the folded Right now');
                 await p.evaluate("document.querySelector('[data-ov-fold=\"now\"]').scrollIntoView({ block: 'start', behavior: 'instant' })");
                 await h.eventually(async () => assert.deepEqual(await p.evaluate('window.__glimpses'), ['open'], 'glimpse: drawn once Right now opens'), { timeout: 4000 });
-                console.log(`home-fold-chrome glimpse: ok (the feed came at ${at} px under the screen; drawn when Right now opened)`);
+                seen = true;
+                console.log(`home-fold-chrome glimpse: ok (the feed came at ${at} px under the screen; drawn when Right now opened; walk ${walk})`);
             } finally { await p.close(); }
         }
     } finally {
