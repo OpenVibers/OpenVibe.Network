@@ -286,6 +286,28 @@ const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
         assert.ok(src.includes('.os-pill.is-up{color:var(--success-text,var(--up))'), 'up: the theme success text');
         assert.ok(src.includes('.os-pill.is-down{color:var(--error-text,var(--down))'), 'down: the theme error text');
     }
+    {
+        // non-page-count-threshold: the 100-view floor is for page counts only. New accounts (50 against 20) keep their
+        // percentage; a page count is compared only against a window of 100 or more.
+        const NOW2 = Date.parse('2027-03-10T12:00:00Z');   // clear of the December 26, 2026 counter gap
+        const dayAt = (back) => new Date(NOW2 - back * 86400000).toISOString().slice(0, 10);
+        const stamp = (back) => new Date(NOW2 - back * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+        const addUser = db.prepare('INSERT INTO users (id, username, password_hash, created_at, is_anon, is_banned) VALUES (?, ?, ?, ?, ?, ?)');
+        for (let i = 0; i < 50; i++) await addUser.run(9100 + i, `thr${i}`, 'x', stamp(1 + (i % 5)), 0, 0);
+        for (let i = 0; i < 20; i++) await addUser.run(9200 + i, `thp${i}`, 'x', stamp(8 + (i % 5)), 0, 0);
+        const addHit = db.prepare('INSERT INTO frame_hits (day, host, hits) VALUES (?, ?, ?)');
+        await addHit.run(dayAt(2), 'openvibe.chat', 100);      // 100 now, 200 before: a real fall
+        await addHit.run(dayAt(9), 'openvibe.chat', 200);
+        await addHit.run(dayAt(2), 'openvibe.games', 100);     // 100 now, 99 before: too few before to compare
+        await addHit.run(dayAt(9), 'openvibe.games', 99);
+        const t = await createOpenStats({ db, now: () => NOW2, fetchImpl: async () => ({ ok: false }) }).collect(7);
+        assert.deepStrictEqual([t.accounts.new, t.accounts.prev], [50, 20]);
+        assert.ok(render(t, 7, { now: NOW2 }).includes('▲ 150%'), 'accounts keep their percentage (50 against 20)');
+        const of = (id) => t.sites.find((x) => x.id === id);
+        assert.deepStrictEqual([of('chat').pageviews, of('chat').pageviews_prev, of('chat').change_pct], [100, 200, -50]);
+        assert.ok(render(t, 7, { now: NOW2 }).includes('▼ 50%'), 'a page count of 100 against 200 is a fall of 50%');
+        assert.deepStrictEqual([of('games').pageviews, of('games').pageviews_prev, of('games').change_pct], [100, 99, null], '99 page views before is too few');
+    }
     console.log('open stats: all checks passed');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -75,7 +75,9 @@ const fmt = (n) => {
 };
 const exact = (n) => (n == null ? '—' : Math.round(Number(n)).toLocaleString('en-US'));
 /** Change against the window before, as a percentage, or null when there is nothing to compare with. */
-const change = (now, before) => (before >= 100 && now != null ? Math.round(((now - before) / before) * 100) : null);
+const change = (now, before) => (before > 0 && now != null ? Math.round(((now - before) / before) * 100) : null);
+/** The same for page-view and open counts only: a window before of fewer than 100 is too few to call a percentage. */
+const pageCountChange = (now, before) => (before >= 100 ? change(now, before) : null);
 const counterGap = (days) => days.includes('2026-12-26');
 // An email's kind in words, as Network's Email tab says it (public/js/admin/content.js emailKindWords), never the
 // machine word ("notification:OPERATOR_ALERT" is "Operator alert").
@@ -472,7 +474,7 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const window = daysOf(days, at);
         const prevWindow = daysBefore(days, at);
         const pageviewsGap = counterGap(window) || counterGap(prevWindow);
-        const pageChange = (nowValue, beforeValue) => pageviewsGap ? null : change(nowValue, beforeValue);
+        const pageChange = (nowValue, beforeValue) => pageviewsGap ? null : pageCountChange(nowValue, beforeValue);
         const today = dayOf(at);
         const sevenFrom = dayOf(at - 6 * DAY);
         const prevFrom = dayOf(at - 13 * DAY);
@@ -549,7 +551,7 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 ...(opens24 != null ? { opens_24h: opens24 } : {}),
                 ...(opens7 != null ? { opens_7d: opens7 } : {}),
                 ...(opensPrev7 != null ? { opens_prev_7d: opensPrev7 } : {}),
-                ...(opens7 != null || opensPrev7 != null ? { growth_7d_pct: counterGap(daysOf(14, at)) ? null : change(opens7, opensPrev7) } : {}),
+                ...(opens7 != null || opensPrev7 != null ? { growth_7d_pct: counterGap(daysOf(14, at)) ? null : pageCountChange(opens7, opensPrev7) } : {}),
                 ...(use ? { uses_24h: use.u24, uses_7d: use.u7, uses_prev_7d: use.uPrev } : {}),
                 daily: e ? window.map((d) => ({ day: d, n: d === '2026-12-26' ? null : publish(dayValue(e.daily, d)), ...(d === '2026-12-26' ? { gap: true } : {}) })) : null,
                 ...(isLive && livePv ? { ...(sameNow ? {} : { unique_visitors: livePv.visitors }), signed_in_people: livePv.people } : {}),
@@ -578,15 +580,18 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             const opens24 = publish(e.daily.get(today) || 0);
             const opens7 = sumDays(e.daily, sevenFrom, today);
             const opensPrev7 = sumDays(e.prevDaily, prevFrom, prevSevenTo);
+            // The same daily counter as the sites: the outage day is a gap and no comparison spans it.
+            const toolGap = counterGap(sevenDays) || counterGap(daysOf(14, at));
+            const toolChange = toolGap ? null : pageCountChange(opens7, opensPrev7);
             const use = (uses && uses.tools.get(id)) || (uses && uses.tools.get(subOf(t))) || null;
             tools.push({
                 id: t.id, name: t.name || t.id, short: t.id, host: (t.hosts && t.hosts.canonical) || null,
                 url: t.url || (t.hosts && t.hosts.canonical ? `https://${t.hosts.canonical}/` : null),
                 icon: t.icon || t.id, tagline: t.tagline || '',
                 opens_24h: opens24, opens_7d: opens7, opens_prev_7d: opensPrev7,
-                change_pct: change(opens7, opensPrev7), growth_7d_pct: change(opens7, opensPrev7),
+                change_pct: toolChange, growth_7d_pct: toolChange,
                 ...(use ? { uses_24h: use.u24, uses_7d: use.u7, uses_prev_7d: use.uPrev } : {}),
-                daily: sevenDays.map((d) => ({ day: d, n: publish(e.daily.get(d) || 0) })),
+                daily: sevenDays.map((d) => (d === '2026-12-26' ? { day: d, n: null, gap: true } : { day: d, n: publish(e.daily.get(d) || 0) })),
             });
         }
         tools.sort((a, b) => (b.opens_7d || 0) - (a.opens_7d || 0) || String(a.name).localeCompare(String(b.name)));
