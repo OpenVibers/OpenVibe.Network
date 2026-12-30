@@ -241,9 +241,12 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
     });
 
     // ─── Topic follows (media brain): the person's own topic subscriptions for feed alerts ───
+    // Every answer names the limits (/my says them): how many topics one may follow, and how many notices a topic
+    // sends one person a day before its one summary line.
+    const limits = { max: topicAlerts.MAX_FOLLOWED, daily: topicAlerts.DAILY_PER_TOPIC };
     router.get('/topic-follows', requireDock('activity'), async (req, res) => {
         try {
-            res.json({ ok: true, topics: await topicAlerts.listTopics(db, req.user.id) });
+            res.json({ ok: true, topics: await topicAlerts.listTopics(db, req.user.id), ...limits });
         } catch (err) {
             res.status(500).json({ ok: false, error: 'Failed to list topic follows' });
         }
@@ -253,8 +256,10 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
         try {
             const topic = topicAlerts.normalizeTopic(req.body?.topic);
             if (!topic) return res.status(400).json({ ok: false, error: 'Invalid topic' });
-            await topicAlerts.followTopic(db, req.user.id, topic);
-            res.json({ ok: true, topics: await topicAlerts.listTopics(db, req.user.id) });
+            if (await topicAlerts.followTopic(db, req.user.id, topic) === 'limit') {
+                return res.status(409).json({ ok: false, code: 'topic_limit', error: `You follow ${limits.max} topics, the most there can be. Stop one to follow this one.`, ...limits });
+            }
+            res.json({ ok: true, topics: await topicAlerts.listTopics(db, req.user.id), ...limits });
         } catch (err) {
             res.status(500).json({ ok: false, error: 'Failed to follow topic' });
         }
@@ -265,7 +270,7 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
             const topic = topicAlerts.normalizeTopic(req.body?.topic);
             if (!topic) return res.status(400).json({ ok: false, error: 'Invalid topic' });
             await topicAlerts.unfollowTopic(db, req.user.id, topic);
-            res.json({ ok: true, topics: await topicAlerts.listTopics(db, req.user.id) });
+            res.json({ ok: true, topics: await topicAlerts.listTopics(db, req.user.id), ...limits });
         } catch (err) {
             res.status(500).json({ ok: false, error: 'Failed to unfollow topic' });
         }

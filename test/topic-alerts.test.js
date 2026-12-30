@@ -66,8 +66,8 @@ const { getDb } = require('../server/db/database');
         const idOf = (f) => f.slice(0, f.indexOf('_'));
         const dupes = files.map(idOf).filter((id, i, all) => all.indexOf(id) !== i);
         assert.deepStrictEqual(dupes, [], 'every migration id is used once');
-        const topicFiles = ['0187_topic_follows.sql', '0188_topic_alert_sent.sql', '0189_topic_alert_items.sql', '0190_topic_alert_retention.sql'];
-        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0187-0190 (after the released 0186)');
+        const topicFiles = ['0187_topic_follows.sql', '0188_topic_alert_sent.sql', '0189_topic_alert_items.sql', '0190_topic_alert_retention.sql', '0191_topic_alert_daily.sql'];
+        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0187-0191 (after the released 0186)');
         const applied = (await db.prepare('SELECT id FROM ov_migrations').all()).map((r) => String(r.id));
         assert.ok(topicFiles.every((f) => applied.includes(idOf(f))), 'getDb applied every topic migration');
     }
@@ -243,13 +243,14 @@ const { getDb } = require('../server/db/database');
     assert.ok(exported, 'the export has the topic alerts');
     assert.deepStrictEqual(exported.follows.map((r) => [r.user_id, r.topic]).sort(), [[gus.id, 'robots'], [gusOld.id, 'robots']].sort(), 'follows of the person and the folded account');
     assert.deepStrictEqual(exported.alerted.map((r) => r.user_id).sort(), [gus.id, gusOld.id].sort(), 'and the once-per-item claims');
+    assert.deepStrictEqual(exported.daily_counts.map((r) => [r.user_id, r.topic, Number(r.sent)]).sort(), [[gus.id, 'robots', 1], [gusOld.id, 'robots', 1]].sort(), 'and the day\'s counts');
     assert.deepStrictEqual(exported.authored.map((r) => r.source_id), ['pst_gus'], 'and the authorship a service recorded');
     const delId = `del_${ids.ulid()}`;
     await db.prepare('INSERT INTO account_deletions (id, user_id, subject, requested_at, delete_after) VALUES (?, ?, ?, ?, ?)')
         .run(delId, gus.id, gus.subject_id, iso(NOW - 31 * 86400000), iso(NOW - 86400000));
     const erased = await accountData.erase(db, { id: delId, user_id: gus.id }, { now: NOW });
     assert.ok(erased, 'erased');
-    for (const t of ['topic_follows', 'topic_alert_sent']) {
+    for (const t of ['topic_follows', 'topic_alert_sent', 'topic_alert_daily']) {
         assert.strictEqual((await db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE user_id IN (?, ?)`).get(gus.id, gusOld.id)).n, 0, `${t} erased for the person and the folded account`);
     }
     assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM feed_item_authors WHERE actor_subject IN (?, ?)').get(gus.subject_id, gusOld.subject_id)).n, 0, 'recorded authorship erased');
@@ -406,7 +407,7 @@ const { getDb } = require('../server/db/database');
 
     const rowsOf = async (t) => (await db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get()).n;
     assert.ok(await rowsOf('topic_alert_sent') > 0 && await rowsOf('topic_alert_done') > 0 && await rowsOf('topic_alert_retry') > 0, 'there is something to sweep');
-    assert.deepStrictEqual(await alerts.sweep(db, { now: NOW + 3 * HOUR }), { claims: 0, done: 0, retries: 0 }, 'nothing within its retention is forgotten');
+    assert.deepStrictEqual(await alerts.sweep(db, { now: NOW + 3 * HOUR }), { claims: 0, done: 0, retries: 0, days: 0 }, 'nothing within its retention is forgotten');
     const sweptOut = await alerts.sweep(db, { now: NOW + alerts.RETAIN_MS + 86400000 });
     assert.ok(sweptOut.claims > 0 && sweptOut.done > 0 && sweptOut.retries > 0, `old claims, done topics and retries are forgotten (${JSON.stringify(sweptOut)})`);
     assert.deepStrictEqual([await rowsOf('topic_alert_sent'), await rowsOf('topic_alert_done'), await rowsOf('topic_alert_retry')], [0, 0, 0]);
@@ -419,6 +420,28 @@ const { getDb } = require('../server/db/database');
     console.log = log;
     assert.deepStrictEqual([await rowsOf('topic_alert_sent'), await rowsOf('topic_alert_done')], [0, 0], 'the hourly notification maintenance runs the sweep');
 
-    console.log('topic-alerts: News topic and site tags alert; one identity per address across collectors in both orders; replay retries failures; suppression holds; scheduled Blog uses its verified author (held without one); export and erasure cover follows and claims for folded accounts; shared addresses key by source in every collector; hand-written readers alert; tracking params, late retries, undated items and the sweep: passed');
+    // ── (12) Limits: topics one person follows, notices one topic sends a day, and why each came ──────────────
+    await db.prepare("INSERT INTO users (id, username, display_name, password_hash, subject_id) VALUES (5, 'eve', 'Eve', 'x', ?)").run(EVE);
+    for (let i = 0; i < alerts.MAX_FOLLOWED; i++) assert.strictEqual(await alerts.followTopic(db, 5, `t${i}`), true);
+    assert.strictEqual(await alerts.followTopic(db, 5, 'one-more'), 'limit', 'past the limit nothing is written');
+    assert.strictEqual(await alerts.followTopic(db, 5, 't0'), true, 'a topic already followed stays followed at the limit');
+    assert.strictEqual((await alerts.listTopics(db, 5)).length, alerts.MAX_FOLLOWED);
+    await alerts.unfollowTopic(db, 5, 't1');
+    assert.strictEqual(await alerts.followTopic(db, 5, 'busy'), true, 'stopping one makes room');
+    const DAY = Date.parse('2026-12-30T09:00:00Z');
+    const busy = (i, at) => ({ source: { service: 'tools', type: 'guide', id: `busy${at}-${i}` }, url: `https://openvibe.tools/busy/${at}/${i}`, topics: ['busy'], title: `Busy ${i}`, visibility: 'public', at: iso(at) });
+    for (let i = 0; i < alerts.DAILY_PER_TOPIC + 3; i++) await alerts.alertTopicItem({ db, notifications, item: busy(i, DAY + i * 60000), now: DAY + i * 60000 });
+    const eveRows = async () => await db.prepare("SELECT title, message, rich_content FROM notifications WHERE user_id = 5 AND type = 'TOPIC_NEW' ORDER BY created_at, id").all();
+    let got = await eveRows();
+    const titles = (rows) => rows.map((r) => r.title).sort();
+    assert.deepStrictEqual(titles(got), ['More on busy today', ...Array(alerts.DAILY_PER_TOPIC).fill('New on busy')], 'a busy topic: the daily notices, then one summary line, then nothing');
+    assert.strictEqual(got.find((r) => r.title === 'More on busy today').message, 'busy is busy today. No more alerts for it until tomorrow.');
+    assert.ok(got.every((r) => JSON.parse(r.rich_content).chips[0] === 'You follow busy'), 'every notice says why it came');
+    await alerts.alertTopicItem({ db, notifications, item: busy(0, DAY + 86400000), now: DAY + 86400000 });
+    got = await eveRows();
+    assert.deepStrictEqual(titles(got), ['More on busy today', ...Array(alerts.DAILY_PER_TOPIC + 1).fill('New on busy')], 'the next day it alerts again');
+    assert.ok((await alerts.sweep(db, { now: DAY + 2 * 86400000 })).days >= 1, 'a day that is over is forgotten');
+
+    console.log('topic-alerts: News topic and site tags alert; one identity per address across collectors in both orders; replay retries failures; suppression holds; scheduled Blog uses its verified author (held without one); export and erasure cover follows and claims for folded accounts; shared addresses key by source in every collector; hand-written readers alert; tracking params, late retries, undated items and the sweep; follow and daily limits with a summary line and a reason row: passed');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -340,11 +340,12 @@ async function networkPart(db, userId) {
         const inU = `(${ids.map(() => '?').join(',')})`;
         const followsT = await rowsOf(db, 'topic_follows', `user_id IN ${inU}`, ids);
         const sent = await rowsOf(db, 'topic_alert_sent', `user_id IN ${inU}`, ids);
+        const daily = await rowsOf(db, 'topic_alert_daily', `user_id IN ${inU}`, ids);
         const authored = subjects.length
             ? await rowsOf(db, 'feed_item_authors', `actor_subject IN (${subjects.map(() => '?').join(',')})`, subjects)
             : { rows: [], truncated: false };
-        add('topic-alerts.json', { follows: followsT.rows, alerted: sent.rows, authored: authored.rows },
-            followsT.truncated || sent.truncated || authored.truncated);
+        add('topic-alerts.json', { follows: followsT.rows, alerted: sent.rows, daily_counts: daily.rows, authored: authored.rows },
+            followsT.truncated || sent.truncated || daily.truncated || authored.truncated);
     }
     // Saved, across the network (plan 10.1): what they saved on every site.
     const saved = await rowsOf(db, 'saved_items', 'user_id = ?', [u.id]);
@@ -731,6 +732,7 @@ async function eraseOnce(db, candidate, at, now) {
         // authorship a service recorded for them.
         await del('topic_follows', `user_id IN ${inU}`, userIds, 'topic_follows');
         await del('topic_alert_sent', `user_id IN ${inU}`, userIds, 'topic_alerts');
+        await del('topic_alert_daily', `user_id IN ${inU}`, userIds, 'topic_alert_daily');
         await del('feed_item_authors', `actor_subject IN ${inS}`, subjects, 'feed_item_authors');
         // The kept versions of their Today streams (the events consumer's today_event_states): gone with the streamer.
         await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');

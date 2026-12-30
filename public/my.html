@@ -437,6 +437,16 @@
             </div>
             <p class="muted" style="margin-top:12px;font-size:12px" id="notif-prefs-help">Push: an alert on each device where you turned push on, even with no OpenVibe tab open. Off stops those alerts for that category; its notices still wait in the bell, and Email keeps its own switch. Emails: one per notice, or gathered into an hourly, daily (around 8 in the morning, your time) or weekly digest. An urgent notice about your account skips the digest and quiet hours, but never a Push or Email switch you turned off.</p>
         </div>
+        <!-- Topic alerts: the topics this person follows (/api/notifications/topic-follows; public/js/my/topics.js). A topic's
+             page links here as /my?topic=<slug>#notifications, and the Follow card above the list asks once. -->
+        <div class="card" id="topics-card">
+            <h3><span class="icon"><i class="fa-solid fa-hashtag"></i></span> Topics you follow</h3>
+            <p class="topics-lede">When something new is published on a topic you follow, you get a notice. A busy topic sends at most <span data-topic-daily>5</span> a day, then one line that says there is more.</p>
+            <div id="topic-ask" class="topic-ask openvibe-usercard-actions" hidden></div>
+            <ul id="topic-list" class="topic-list" aria-label="Topics you follow"></ul>
+            <div id="topic-count" class="muted topic-count"></div>
+            <div id="topic-status" class="muted topic-status" role="status"></div>
+        </div>
         <div class="card" id="quiet-card">
             <h3><span class="icon"><i class="fa-solid fa-moon"></i></span> Quiet hours</h3>
             <p class="muted" style="margin:0 0 14px;font-size:13px">During these hours no notice pops up, plays a sound or sends an email: they wait in the bell, and emails go out when the hours end. Urgent notices about your account still come through, except on a Push or Email switch you turned off.</p>
@@ -806,6 +816,7 @@
 <script src="/js/my/consent.js" defer></script>
 <script src="/js/my/labels.js" defer></script>
 <script src="/js/my/security.js" defer></script>
+<script src="/js/my/topics.js" defer></script>
 <script src="/js/passkeys.js" defer></script>
 <script src="/js/my/passkeys.js" defer></script>
 <script src="/js/my/mfa.js" defer></script>

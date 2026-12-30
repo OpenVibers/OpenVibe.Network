@@ -28,8 +28,9 @@ assert.ok(files.includes('0177_erased_account_emails.sql'), 'main\'s 0177 is bel
 // main's 0180 and the 0181-0184 that open #1555 then held, so neither the duplicate nor the older-than-applied refusal fires.
 assert.ok(files.includes('0185_link_egress_assign_gen.sql'), 'the egress assignment migration sits after main\'s 0180');
 assert.deepStrictEqual(files.filter((f) => /_link_egress_assign_gen\.sql$/.test(f) && f !== '0185_link_egress_assign_gen.sql'), [], 'and nowhere else');
-// #1555's topic alert migrations were 0181-0184; production applied 0185 and 0186 first, so they move after 0186, in order.
-const topic = ['0187_topic_follows.sql', '0188_topic_alert_sent.sql', '0189_topic_alert_items.sql', '0190_topic_alert_retention.sql'];
+// #1555's topic alert migrations were 0181-0184; production applied 0185 and 0186 first, so they move after 0186, in order
+// (and its daily limit follows them as 0191).
+const topic = ['0187_topic_follows.sql', '0188_topic_alert_sent.sql', '0189_topic_alert_items.sql', '0190_topic_alert_retention.sql', '0191_topic_alert_daily.sql'];
 assert.deepStrictEqual(topic.filter((f) => !files.includes(f)), [], 'the topic alert migrations sit after main\'s 0186');
-assert.deepStrictEqual(files.filter((f) => /_topic_(follows|alert_sent|alert_items|alert_retention)\.sql$/.test(f) && !topic.includes(f)), [], 'and nowhere else');
+assert.deepStrictEqual(files.filter((f) => /_topic_(follows|alert_sent|alert_items|alert_retention|alert_daily)\.sql$/.test(f) && !topic.includes(f)), [], 'and nowhere else');
 console.log(`migrations: ${files.length} files, each number used once`);

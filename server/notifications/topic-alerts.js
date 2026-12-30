@@ -42,7 +42,12 @@
  *     the notice. An item whose author must be known (item.authorRequired: Blog) and is not stays
  *     held — nothing is sent or recorded, so a later sighting that names the author can alert.
  *
- * Schema is migrations/0187-0190 (plan T2); nothing is created at runtime — request-time DDL
+ * Limits: one person follows at most MAX_FOLLOWED topics (followTopic answers 'limit' past it), and one topic sends one
+ * person at most DAILY_PER_TOPIC notices a UTC day (topic_alert_daily, migrations/0191); the next is one summary line
+ * ("More on <topic> today"), then nothing more from that topic until the next day. Every notice carries one row saying
+ * why it came (rich_content.chips: "You follow <topic>", drawn by openvibe-shared's notification-ui).
+ *
+ * Schema is migrations/0187-0191 (plan T2); nothing is created at runtime — request-time DDL
  * fails for the non-owner app role once migrations have run as owner.
  */
 const crypto = require('crypto');
@@ -50,6 +55,10 @@ const crypto = require('crypto');
 const TOPIC_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const MAX_TOPICS = 16;
+/** How many topics one person may follow. */
+const MAX_FOLLOWED = 50;
+/** How many notices one topic may send one person a day before its one summary line. */
+const DAILY_PER_TOPIC = 5;
 /** An item older than this is history, not news: it never alerts. */
 const FRESH_MS = 48 * 60 * 60 * 1000;
 /** Services whose items are a person's own writing: no verified author, no alert (held). */
@@ -116,7 +125,7 @@ function identityOf(item) {
     return null;
 }
 
-function ensureSchema(db) { /* the schema is migrations/0187-0190 (plan T2); nothing is created at runtime */ }
+function ensureSchema(db) { /* the schema is migrations/0187-0191 (plan T2); nothing is created at runtime */ }
 
 /** Claim (recipient, item) for one alert; false when it was already claimed (replay/concurrency). */
 async function claimAlert(db, userId, key, now = Date.now()) {
@@ -130,11 +139,22 @@ async function unclaimAlert(db, userId, key) {
     await db.prepare('DELETE FROM topic_alert_sent WHERE user_id = ? AND item_key = ?').run(userId, key);
 }
 
+/** Follow a topic: true (followed, or already), false (no topic), 'limit' (MAX_FOLLOWED reached: nothing written). */
 async function followTopic(db, userId, topic) {
     const t = normalizeTopic(topic);
     if (!t || !Number.isInteger(userId)) return false;
-    await db.prepare('INSERT INTO topic_follows (user_id, topic) VALUES (?, ?) ON CONFLICT (user_id, topic) DO NOTHING').run(userId, t);
-    return true;
+    const r = await db.prepare(`INSERT INTO topic_follows (user_id, topic) SELECT ?, ?
+        WHERE (SELECT COUNT(*) FROM topic_follows WHERE user_id = ?) < ? ON CONFLICT (user_id, topic) DO NOTHING`).run(userId, t, userId, MAX_FOLLOWED);
+    if (r && Number(r.changes) > 0) return true;
+    return await db.prepare('SELECT 1 AS x FROM topic_follows WHERE user_id = ? AND topic = ?').get(userId, t) ? true : 'limit';
+}
+
+/** Count one more notice from a topic to a person today (UTC): the count, this one included. */
+async function countToday(db, userId, topic, now, step = 1) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    const row = await db.prepare(`INSERT INTO topic_alert_daily (user_id, topic, day, sent) VALUES (?, ?, ?, ?)
+        ON CONFLICT (user_id, topic, day) DO UPDATE SET sent = topic_alert_daily.sent + EXCLUDED.sent RETURNING sent`).get(userId, topic, day, step);
+    return Number(row && row.sent) || 0;
 }
 
 async function unfollowTopic(db, userId, topic) {
@@ -228,6 +248,10 @@ async function alertTopicItem({ db, notifications, item, now = Date.now() }) {
     let failed = 0;
     for (const [userId, topic] of byUser) {
         if (!await claimAlert(db, userId, key, now)) continue; // already alerted: replay, another topic, another collector
+        // A busy topic: DAILY_PER_TOPIC notices, then one summary line, then nothing until tomorrow (the claim stays).
+        const today = await countToday(db, userId, topic, now);
+        if (today > DAILY_PER_TOPIC + 1) continue;
+        const summary = today === DAILY_PER_TOPIC + 1;
         let created;
         try {
             // A second verified author (creator and publisher differ): the recipient's block of either suppresses.
@@ -239,8 +263,10 @@ async function alertTopicItem({ db, notifications, item, now = Date.now() }) {
                 user_id: userId,
                 type: 'TOPIC_NEW',
                 category: 'social',
-                title: `New on ${topic}`,
-                message: item.title ? String(item.title).slice(0, 200) : `Something new on ${topic}`,
+                title: summary ? `More on ${topic} today` : `New on ${topic}`,
+                message: summary ? `${topic} is busy today. No more alerts for it until tomorrow.`
+                    : item.title ? String(item.title).slice(0, 200) : `Something new on ${topic}`,
+                rich_content: { chips: [`You follow ${topic}`] },
                 url: item.url || null,
                 service: item.service || (item.source && item.source.service) || null,
                 // Block checks only (create() never stores or returns actor_subject).
@@ -249,6 +275,7 @@ async function alertTopicItem({ db, notifications, item, now = Date.now() }) {
         } catch {
             failed++;
             try { await unclaimAlert(db, userId, key); } catch { /* the claim releases on the next pass */ }
+            try { await countToday(db, userId, topic, now, -1); } catch { /* one count too many: a day's cap, never more */ }
             continue;
         }
         if (created) alerted++;
@@ -270,17 +297,18 @@ async function alertTopicItem({ db, notifications, item, now = Date.now() }) {
 
 /**
  * Forget what can no longer matter (hourly, from NotificationService.maintenance): claims and done topics older than
- * RETAIN_MS, retries older than RETRY_MS. → { claims, done, retries } rows deleted.
+ * RETAIN_MS, retries older than RETRY_MS, daily counts of days before yesterday. → { claims, done, retries, days } rows deleted.
  */
 async function sweep(db, { now = Date.now() } = {}) {
     const keep = new Date(now - RETAIN_MS).toISOString();
     const claims = await db.prepare('DELETE FROM topic_alert_sent WHERE created_at < ?').run(keep);
     const done = await db.prepare('DELETE FROM topic_alert_done WHERE done_at < ?').run(keep);
     const retries = await db.prepare('DELETE FROM topic_alert_retry WHERE first_failed_at < ?').run(new Date(now - RETRY_MS).toISOString());
-    return { claims: Number(claims && claims.changes) || 0, done: Number(done && done.changes) || 0, retries: Number(retries && retries.changes) || 0 };
+    const days = await db.prepare('DELETE FROM topic_alert_daily WHERE day < ?').run(new Date(now - 24 * 60 * 60 * 1000).toISOString().slice(0, 10));
+    return { claims: Number(claims && claims.changes) || 0, done: Number(done && done.changes) || 0, retries: Number(retries && retries.changes) || 0, days: Number(days && days.changes) || 0 };
 }
 
 module.exports = {
     ensureSchema, normalizeTopic, topicsOf, canonicalUrl, identityOf, sharedUrl, followTopic, unfollowTopic, listTopics, followersOf,
-    recordAuthor, recordedAuthor, alertTopicItem, claimAlert, sweep, FRESH_MS, RETRY_MS, RETAIN_MS,
+    recordAuthor, recordedAuthor, alertTopicItem, claimAlert, sweep, FRESH_MS, RETRY_MS, RETAIN_MS, MAX_FOLLOWED, DAILY_PER_TOPIC,
 };

@@ -1084,3 +1084,17 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 .md-rec code { flex: 1 1 0; min-width: 0; padding: 6px 8px; border-radius: 8px; background: var(--bg-card); border: 1px solid var(--border); font-size: 12.5px; overflow-wrap: anywhere; word-break: break-all; }
 .md-acts { display: flex; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 600px) { .md-acts .btn { flex: 1 1 120px; } }
+
+/* Topics you follow (public/js/my/topics.js): the Follow card a topic's page links to, and the list with Stop. */
+.topics-lede{margin-bottom:12px}
+.topic-ask{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-secondary)}
+.topic-ask[hidden]{display:none}
+.topic-ask-name,.topic-name{min-width:0;font-weight:700;overflow-wrap:anywhere;color:var(--text)}
+.topic-ask button[data-act="follow"]{min-height:44px;min-width:44px;padding:0 20px;border-radius:999px;font:inherit;font-weight:700;cursor:pointer}
+.topic-list{list-style:none;margin:0;padding:0}
+.topic-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid var(--border)}
+.topic-row:last-child{border-bottom:0}
+.topic-stop,.topic-signin-go{min-height:44px;min-width:44px;display:inline-flex;align-items:center;justify-content:center}
+.topic-signin-go{margin-top:12px}
+.topic-count,.topic-status{margin-top:8px;font-size:13px}
+.topic-status:empty{display:none}
