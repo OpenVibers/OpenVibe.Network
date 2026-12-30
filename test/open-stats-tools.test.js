@@ -42,7 +42,8 @@ const { createOpenStats } = require('../server/stats/open');
     const d = await stats.collect(7);
     const tool = (id) => d.tools.find((t) => t.id === id);
     assert.ok(tool('yt') && tool('dns'), 'the tools with a beacon row are destinations');
-    assert.deepStrictEqual([tool('yt').opens_24h, tool('yt').opens_7d, tool('yt').opens_prev_7d, tool('yt').change_pct], [30, 50, 10, 400]);
+    assert.deepStrictEqual([tool('yt').opens_24h, tool('yt').opens_7d, tool('yt').opens_prev_7d, tool('yt').change_pct], [30, 50, 10, null],
+        'ten opens the week before is too few for a percentage');
     assert.deepStrictEqual([tool('yt').uses_24h, tool('yt').uses_7d], [1, 2], 'distinct signed-in people, not page views');
     assert.deepStrictEqual(tool('yt').daily.map((p) => p.n), [0, 0, 0, 20, 0, 0, 30], 'seven days, oldest first');
     assert.deepStrictEqual([tool('dns').opens_7d, tool('dns').uses_7d], [5, undefined], 'a tool nobody signed in for has no made-up people count');
