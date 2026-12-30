@@ -51,7 +51,7 @@ const STATE = `(() => {
     const heads=[...more.querySelectorAll('.ov-part .sc-sec>h2')].filter(shown);
     const cards=[...faq.querySelectorAll('.faq-item')].filter(shown).map(n=>{
         const q=n.querySelector('h3,dt'),a=n.querySelector('p'),b=box(n),ab=a&&shown(a)&&!n.matches('details:not([open])')?box(a):null;
-        return {...b,q:q?.textContent.trim(),a:a?.textContent.trim(),answer:!!ab,answerBottom:ab?.bottom||0,summary:n.querySelector('summary')?box(n.querySelector('summary')):null};
+        return {...b,q:q?.textContent.trim(),a:a?.textContent.trim(),answer:!!ab,answerBottom:ab?.bottom||0,answerTop:ab?.y||0,questionBottom:q?box(q).bottom:0,summary:n.querySelector('summary')?box(n.querySelector('summary')):null};
     });
     return {vw:innerWidth,doc:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,mainTitle:shown(title),mainX:box(title.firstElementChild||title).x,refX:box(ref.firstElementChild||ref).x,heads:heads.map(n=>({name:n.textContent.trim(),x:box(n).x})),cards,
         mobile:innerWidth<=600,moreHeight:more.getBoundingClientRect().height,guess:parseFloat(getComputedStyle(more).getPropertyValue('--ov-fold-guess'))};
@@ -96,11 +96,11 @@ const STATE = `(() => {
                     assert.equal(s.cards.length,schema.mainEntity.length,`${theme} ${width}: no duplicate exposed FAQ cards`);
                     assert.ok(s.cards.every(c=>c.answer),`${theme} ${width}: every answer visible with no press`);
                     assert.deepEqual(s.cards.map(c=>[c.q,c.a]),schema.mainEntity.map(pair),`${theme} ${width}: visible Q/A equals FAQ data`);
-                    const rows=new Map();
-                    for (const c of s.cards) { const row=rows.get(c.y)||[];row.push(c);rows.set(c.y,row); }
-                    for (const row of rows.values()) {
-                        assert.ok(Math.max(...row.map(c=>c.bottom))-Math.min(...row.map(c=>c.bottom))<=1,`${theme} ${width}: row bottoms line up`);
-                        for (const c of row) assert.ok(c.bottom-c.answerBottom<c.h/2,`${theme} ${width}: lower half not empty (${c.q})`);
+                    // An answer stands right under its question, and its card ends where the answer ends: no hole in any card.
+                    for (const c of s.cards) {
+                        const gap=c.answerTop-c.questionBottom, rest=c.bottom-c.answerBottom;
+                        assert.ok(gap>=0&&gap<=14,`${theme} ${width}: the answer is right under its question (${gap}px, ${c.q})`);
+                        assert.ok(rest>=0&&rest<=26,`${theme} ${width}: the card ends with its answer (${rest}px left, ${c.q})`);
                     }
                 }
                 report.push(`${theme} ${width}: ${s.cards.length} visible questions, ${s.cards.filter(c=>c.answer).length} answers, More ${Math.round(s.moreHeight)}px, guess ${s.guess}px`);
