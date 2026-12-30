@@ -104,19 +104,13 @@ const STATE = `(() => {
                 // about 100 style passes and 18 to 29 layouts.
                 await p.settle({ quietMs: 1000, maxMs: 10000 });
                 await h.eventually(async () => assert.equal(await p.evaluate(BUSY), 0, where + ': the opening flourishes end'), { timeout: 15000, every: 250 });
-                // The quietest of up to three such stretches: on a busy machine the last of the loading falls into the first one, while
-                // anything that never ends is in all three.
-                let layouts = Infinity, styles = Infinity;
-                for (let i = 0; i < 3 && (layouts > 6 || styles > 15); i++) {
-                    const a = await p.metrics();
-                    await wait(5000);
-                    const z = await p.metrics();
-                    if (z.LayoutCount - a.LayoutCount + z.RecalcStyleCount - a.RecalcStyleCount >= layouts + styles) continue;
-                    layouts = z.LayoutCount - a.LayoutCount; styles = z.RecalcStyleCount - a.RecalcStyleCount;
-                }
+                const a = await p.metrics();
+                await wait(5000);
+                const z = await p.metrics();
                 const still = await p.evaluate(STATE);
                 assert.equal(still.slide, rest.slide, where + ': at rest the showcase stays on the app it shows');
                 assert.deepEqual(still.loops, [], where + ': still nothing loops');
+                const layouts = z.LayoutCount - a.LayoutCount, styles = z.RecalcStyleCount - a.RecalcStyleCount;
                 assert.ok(layouts <= 6, where + ': nothing lays out at rest (' + layouts + ' layouts in 5 s)');
                 assert.ok(styles <= 15, where + ': nothing restyles at rest (' + styles + ' style passes in 5 s)');
                 console.log('home-rest-chrome: ' + where + ' at rest: ' + layouts + ' layouts, ' + styles + ' style passes in 5 s');
