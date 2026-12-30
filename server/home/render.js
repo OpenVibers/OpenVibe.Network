@@ -465,14 +465,17 @@ html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 .now:has(#now-tab-recs:checked) [data-now-part]:not([data-now-part="recs"]),.now:has(#now-tab-shots:checked) [data-now-part]:not([data-now-part="shots"]),.now:has(#now-tab-posts:checked) [data-now-part]:not([data-now-part="posts"]){display:none}
 .now .now-block[data-now-part],.now .now-grid[data-now-part]{margin-top:14px}
 }
-.now-pick,.more-pick,.more-pick-h{display:none}
+.now-pick,.more-pick{display:none}
+/* On a wide page each part has its own heading. Hide the umbrella heading (including the kit's icon-heading
+   display rule), leaving no gap. On a phone it still names the tabs. */
+.more[data-ov-fold]>h2.more-pick-h{display:none}
 @media (max-width:600px){
 .now-pick,.more-pick{display:flex;gap:8px;overflow-x:auto;margin:22px -16px 0;padding:2px 16px 4px;scrollbar-width:none;overscroll-behavior-x:contain}.now-pick::-webkit-scrollbar,.more-pick::-webkit-scrollbar{display:none}
 .now-pick a,.more-pick a{display:inline-flex;align-items:center;flex:none;min-height:44px;padding:0 15px;border-radius:999px;border:1px solid var(--border,rgba(255,255,255,.1));color:var(--text-secondary,#a8b3c4);font-size:13.5px;font-weight:650;white-space:nowrap;text-decoration:none}
 .now-pick a:hover,.now-pick a:focus-visible,.more-pick a:hover,.more-pick a:focus-visible{color:var(--text-primary,#e6edf7);border-color:var(--accent,#3b82f6)}
 .now-pick a:focus-visible,.more-pick a:focus-visible{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
 .now .now-block[data-now-part],.now .now-grid[data-now-part]{margin-top:22px}
-.more-pick-h{display:block;margin:40px 0 0;padding:0 16px;font-size:clamp(1.25rem,5vw,1.5rem);font-weight:800;letter-spacing:-.02em}.more-pick{margin:10px 0 0;padding:2px 16px 4px}
+.more[data-ov-fold]>h2.more-pick-h{display:flex;margin:40px 0 0;padding:0 16px;font-size:clamp(1.25rem,5vw,1.5rem);font-weight:800;letter-spacing:-.02em}.more-pick{margin:10px 0 0;padding:2px 16px 4px}
 [data-now-part],[data-more-part]{scroll-margin-top:72px}
 }
 .now-code{display:inline-block;margin:0 0 3px;padding:1px 7px;border-radius:6px;border:1px dashed var(--accent,#3b82f6);color:var(--accent-light,#60a5fa);font:700 12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.3px}
@@ -512,9 +515,16 @@ html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 .net-num a:hover,.net-num a:focus-visible{border-color:var(--accent,#3b82f6);outline:0}
 .net-num b{font-size:24px;font-weight:800;letter-spacing:-.5px;line-height:1.15;color:var(--text-primary,#e6edf7)}
 .net-num span{font-size:12.5px;color:var(--text-secondary,#a8b3c4);line-height:1.35}.net-num small{display:block;color:var(--text-muted,#7d8aa0);font-size:12px}
-.faq-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));margin-top:4px}
+/* A wide window reads all the questions and answers at once; a narrow window has the same words in native
+   disclosures. Only one representation is in the rendered/accessibility tree, including without scripts. */
+.faq-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));margin:4px 0 0}
+.faq-grid--phone{display:none}
 .faq-item{padding:16px 18px;border-radius:16px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg-secondary,#101828)}
-.faq-item h3{font-size:15.5px;margin:0 0 6px;line-height:1.35}.faq-item p{margin:0;color:var(--text-secondary,#a8b3c4);font-size:14px;line-height:1.55}
+.faq-item h3,.faq-item dt{font-size:15.5px;font-weight:700;margin:0;line-height:1.35}
+.faq-item p{margin:0;color:var(--text-secondary,#a8b3c4);font-size:14px;line-height:1.55}
+.faq-grid--wide>.faq-item{display:flex;flex-direction:column;justify-content:space-between;gap:8px}
+.faq-item dd{margin:0}
+@media (max-width:600px){.faq-grid--wide{display:none}.faq-grid--phone{display:grid;grid-template-columns:minmax(0,1fr);align-items:start}}
 ${icons.CSS}
 /* Touch targets on phones (fleet audit, 2026-10-29): touch pointers only. */
 @media (pointer: coarse) {
@@ -611,8 +621,10 @@ ${chips(SOON.map((site) => [`https://${site.host}/`, site.tagline, site.icon, si
         ],
     }), '<p class="home-more">Machine-readable: <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="https://openvibe.tools/llms.txt">openvibe.tools/llms.txt</a> · <a href="/agents">For AI agents</a></p>');
     const dev = `<section class="sc-sec home-dev" id="developers" aria-label="For developers"><details class="home-fold"><summary>For developers and crawlers<span>API, SDK, llms.txt, source</span></summary>${devCards.replace(/^<section[^>]*>/, '<div>').replace(/<\/section>$/, '</div>')}</details></section>`;
+    const questions = faqPairs();
     const faq = `<section class="sc-sec" id="faq" aria-labelledby="h-faq"><h2 id="h-faq" class="ovk-titled">${sectionIcon('help')}Questions people ask</h2><p class="sc-lede">The short answers. Every OpenVibe site has its own page of answers on OpenVibe.Help.</p>
-<div class="faq-grid">${faqPairs().map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3></summary><p>${esc(p.a)}</p></details>`).join('')}</div><p class="home-more"><a href="https://openvibe.help/sites/openvibe.network">More answers about your account on OpenVibe.Help ${arrowRight}</a></p></section>`;
+<div class="faq-grid faq-grid--phone">${questions.map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3></summary><p>${esc(p.a)}</p></details>`).join('')}</div>
+<dl class="faq-grid faq-grid--wide">${questions.map((p) => `<div class="faq-item"><dt>${esc(p.q)}</dt><dd><p>${esc(p.a)}</p></dd></div>`).join('')}</dl><p class="home-more"><a href="https://openvibe.help/sites/openvibe.network">More answers about your account on OpenVibe.Help ${arrowRight}</a></p></section>`;
     return `<style>${CSS}</style>
 ${rightNow(act)}
 ${popularNow()}
