@@ -48,6 +48,12 @@ const res = () => {
     assert.match(addr, /^https:\/\/openvibe\.network\/api\/v1\/feed\/picture\?u=[^&]+&s=[A-Za-z0-9_-]{27}$/);
     assert.strictEqual(pics.addressOf('https://openvibe.media/a/x.jpg'), 'https://openvibe.media/a/x.jpg', 'our own hosts are drawn as they are');
 
+    // A face from Google or Twitch (12-29): through the same door, in a card and in its group; ours, none and a path stay.
+    const google = 'https://lh3.googleusercontent.com/a/x=s96-c';
+    const faced = pics.card({ id: 'f', actor: { name: 'Ann', avatar: google }, group: { count: 1, items: [{ id: 'g', actor: { name: 'Bo', avatar: google } }] } });
+    assert.deepStrictEqual([faced.actor, faced.group.items[0].actor.avatar], [{ name: 'Ann', avatar: pics.addressOf(google) }, pics.addressOf(google)]);
+    assert.notStrictEqual(faced.actor.avatar, google);
+    for (const own of ['https://openvibe.media/o/med_1', '/avatars/a.png', null]) assert.strictEqual(pics.card({ id: 'o', actor: { name: 'Cy', avatar: own } }).actor.avatar, own);
     const card = pics.card({ id: 'c', media: { thumb: ext, ratio: 1 }, group: { count: 2, items: [{ id: 'a', media: { thumb: ext } }, { id: 'b', media: null }] } });
     assert.strictEqual(card.media.thumb, addr);
     assert.strictEqual(card.group.items[0].media.thumb, addr);

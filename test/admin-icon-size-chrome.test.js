@@ -193,6 +193,11 @@ const probe = `(() => {
           cssRequests=new Map(); writes=0;
           await p.send('Page.navigate',{url:origin+'/'});
           await h.eventually(async()=>assert.ok(await p.evaluate("document.querySelectorAll('.ov-appicon').length>20 && document.querySelectorAll('#account .ov-icon').length===6"),'actual home rendered'));
+          // What is far below the first screen is folded until it is near (openvibe-shared docs/fold.md): all of it is looked at here.
+          // The frame sampler must see the opened tiles too: count its frames before opening and wait for it to
+          // run after (at 390 the first screen alone has fewer than 20 tiles, so a stale sample read as none).
+          const framesBeforeOpen=await p.evaluate('window.homeFixtureSamples.frames');
+          await p.evaluate('window.OVFold && window.OVFold.openAll && window.OVFold.openAll()');
           const actual=await p.evaluate(`(()=>{
             const boxes=[...document.querySelectorAll('.ov-appicon')].filter(el=>el.getBoundingClientRect().width>0);
             const rows=[...document.querySelectorAll('#account .ov-icon svg')];
@@ -202,7 +207,7 @@ const probe = `(() => {
           assert.ok(actual.tiles>20,'visible actual home sprite boxes');
           assert.equal(actual.bad,0,'first HTML CSS sets intended size of every visible sprite without late sheets');
           assert.deepEqual(actual.rows,Array.from({length:6},()=>[22,22]),'account glyphs still have intrinsic dimensions');
-          await h.eventually(async()=>assert.ok(await p.evaluate('window.homeFixtureSamples.frames>=2')));
+          await h.eventually(async()=>assert.ok(await p.evaluate('window.homeFixtureSamples.frames>='+Math.max(2,framesBeforeOpen+2))));
           const frames=await p.evaluate('window.homeFixtureSamples');
           assert.ok(frames.maxCount>20,'sampled actual repeated home sprite boxes from first frame');
           assert.equal(frames.bad,0,'no first-paint sprite grew beyond its declared box');

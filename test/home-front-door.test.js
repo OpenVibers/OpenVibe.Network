@@ -24,6 +24,20 @@ assert.deepStrictEqual(live.map((s) => s.name), ['@bob', '@Alice'], 'live and SF
 assert.strictEqual(live[1].thumb, 'https://openvibe.live/api/thumbnails/a.jpg', 'a relative thumbnail becomes the public https URL');
 assert.strictEqual(live[0].thumb, null, 'a non-https thumbnail is dropped');
 assert.strictEqual(live[1].url, 'https://openvibe.live/@alice');
+// A face from another host (a Twitch avatar) goes through Network's signed picture address: the page's img-src does not allow the
+// host itself, and the card had an empty circle (12-29). OpenVibe's own stay as they are; without a door there is none.
+{
+    const twitch = 'https://static-cdn.jtvnw.net/jtv_user_pictures/x-profile_image-150x150.png';
+    assert.strictEqual(activity.withPictures({ avatar: twitch }).avatar, null, 'no door: no face, never a blocked address');
+    activity.configure({ picture: require('../server/feed/pictures').createPictures({ privateKey: 'k', baseUrl: 'https://openvibe.network' }).addressOf });
+    const face = new URL(activity.withPictures({ avatar: twitch }).avatar);
+    assert.strictEqual(face.origin + face.pathname, 'https://openvibe.network/api/v1/feed/picture');
+    assert.strictEqual(face.searchParams.get('u'), twitch);
+    assert.ok(face.searchParams.get('s'), 'signed');
+    const still = 'https://static-cdn.jtvnw.net/previews-ttv/live_user_x-320x180.jpg';
+    assert.strictEqual(new URL(activity.withPictures({ avatar: null, thumb: still }).thumb).searchParams.get('u'), still, 'a thumbnail from there the same way');
+    for (const own of ['https://openvibe.media/o/med_1', 'https://openvibe.live/a.png', null]) assert.deepStrictEqual(activity.withPictures({ avatar: own, thumb: own }), { avatar: own, thumb: own });
+}
 // No thumbnail is no picture (it was openvibe.live's home page, drawn as a blank box): the card falls back to the avatar.
 const bare = activity.liveStreams({ streams: [{ is_live: 1, username: 'cara', title: 't', thumbnail_url: null, avatar_url: 'https://openvibe.media/o/med_1' }, { is_live: 1, username: 'dee', title: 't', thumbnail_url: '', avatar_url: '' }] });
 assert.deepStrictEqual(bare.map((s) => [s.thumb, s.avatar]), [[null, 'https://openvibe.media/o/med_1'], [null, null]]);
@@ -69,16 +83,17 @@ const remoteJob = (location, remote) => ({ visibility: 'public', title: 'Nurse',
 assert.deepStrictEqual(activity.jobs({ results: [remoteJob('remote', true), remoteJob('Remote (US)', true), remoteJob('Berlin', true), remoteJob('Berlin', false), remoteJob('', true)] }).map((j) => j.where),
     ['Remote', 'Remote (US)', 'Remote · Berlin', 'Berlin'], 'the place says remote once');
 
-// The front door features no adult items and repeats no AI words about a person's looks.
+// The front door features no adult items. Words about a person are quoted (the owner's rule for public AI text, which
+// left them out, ended on 2026-10-31).
 const flagged = activity.publicPastes({ pastes: [
     { slug: 'a', title: 'Cam creator opportunity | 18+', visibility: 'public' },
     { slug: 'b', title: 'A man on a sofa', visibility: 'public', type: 'screenshot' },
     { slug: 'c', title: 'Game lobby', visibility: 'public', type: 'screenshot', ai_summary: 'A streamer sits in front of his screen' },
     { slug: 'd', title: 'Sort helper', visibility: 'public', type: 'code', language: 'js', ai_summary: 'Sorts an array by key' },
 ] });
-assert.deepStrictEqual(flagged.map((p) => p.url), ['https://openvibe.community/p/c', 'https://openvibe.community/p/d'], 'no adult or looks titles');
-assert.strictEqual(flagged[0].summary, '', "a screenshot's AI description is never quoted");
-assert.strictEqual(flagged[1].summary, 'Sorts an array by key', "a code paste's summary is");
+assert.deepStrictEqual(flagged.map((p) => p.url), ['https://openvibe.community/p/b', 'https://openvibe.community/p/c', 'https://openvibe.community/p/d'], 'no adult titles; a title about a person is listed');
+assert.strictEqual(flagged[1].summary, '', "a screenshot's card is its picture, with no summary");
+assert.strictEqual(flagged[2].summary, 'Sorts an array by key', "a code paste's summary is");
 
 // Jobs and coupon codes come from OpenVibe.Search, only public ones on their own site.
 const job = activity.jobs({ results: [

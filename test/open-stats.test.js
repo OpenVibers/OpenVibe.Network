@@ -70,8 +70,15 @@ const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
     assert.strictEqual(site('tools').unique_visitors, 14, 'daily distinct visitors sum for the site');
     assert.strictEqual(site('tools').visitors_prev, 5, 'the preceding window uses the same daily visitor counter');
     assert.deepStrictEqual(site('tools').visitors_daily.map((p) => p.n), [0, 0, 0, 6, 0, 0, 8], 'visitor curve uses the already counted daily aggregates');
-    assert.deepStrictEqual([site('chat').pageviews, site('chat').pageviews_prev, site('chat').change_pct], [15, 30, -50], 'against the window before');
+    assert.deepStrictEqual([site('chat').pageviews, site('chat').pageviews_prev, site('chat').change_pct], [15, 30, null], 'small previous periods have no percentage');
     assert.deepStrictEqual([site('live').pageviews, site('live').pageviews_prev, site('live').unique_visitors, site('live').daily], [500, 300, 120, null], 'Live counts its own visits');
+    assert.deepStrictEqual([site('live').live_analytics.visits, site('live').live_analytics.visitors], [500, 120], 'Live visits remain separate from page views');
+    {
+        // Live's own analytics stands in (no daily counter): the page says so, not that Live has no page counts.
+        const page = render(d, 7, { now: NOW });
+        assert.ok(page.includes('counts its own visits</span>'), 'Live\'s card names its own count');
+        assert.ok(page.includes('OpenVibe.Live counts its own visits and is in the totals above, not in these bars.'), 'the chart says Live is in the totals only');
+    }
     assert.ok(!d.sites.some((s) => s.host === 'evil.example'), 'only OpenVibe sites');
     assert.strictEqual(d.sites[0].id, 'live', 'most visited first');
     assert.strictEqual(d.totals.pageviews, d.sites.reduce((a, s) => a + (s.pageviews || 0), 0));
@@ -196,7 +203,7 @@ const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
         assert.strictEqual(w.window_days, days);
         const of = (id) => w.sites.find((s) => s.id === id);
         assert.deepStrictEqual([of('tools').opens_24h, of('tools').opens_7d, of('tools').opens_prev_7d], [40, 60, undefined], `${days} days: the Tools week is the week`);
-        assert.deepStrictEqual([of('chat').opens_7d, of('chat').opens_prev_7d, of('chat').growth_7d_pct], [15, 30, -50], `${days} days: the week before is seven days`);
+        assert.deepStrictEqual([of('chat').opens_7d, of('chat').opens_prev_7d, of('chat').growth_7d_pct], [15, 30, null], `${days} days: the week before is seven days (30 is too few for a percentage)`);
         assert.deepStrictEqual([of('live').opens_7d, of('live').opens_prev_7d], [500, 300], `${days} days: Live's week is its own`);
     }
     {
@@ -278,6 +285,28 @@ const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
         const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'stats', 'open.js'), 'utf8');
         assert.ok(src.includes('.os-pill.is-up{color:var(--success-text,var(--up))'), 'up: the theme success text');
         assert.ok(src.includes('.os-pill.is-down{color:var(--error-text,var(--down))'), 'down: the theme error text');
+    }
+    {
+        // non-page-count-threshold: the 100-view floor is for page counts only. New accounts (50 against 20) keep their
+        // percentage; a page count is compared only against a window of 100 or more.
+        const NOW2 = Date.parse('2027-03-10T12:00:00Z');   // clear of the December 26, 2026 counter gap
+        const dayAt = (back) => new Date(NOW2 - back * 86400000).toISOString().slice(0, 10);
+        const stamp = (back) => new Date(NOW2 - back * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+        const addUser = db.prepare('INSERT INTO users (id, username, password_hash, created_at, is_anon, is_banned) VALUES (?, ?, ?, ?, ?, ?)');
+        for (let i = 0; i < 50; i++) await addUser.run(9100 + i, `thr${i}`, 'x', stamp(1 + (i % 5)), 0, 0);
+        for (let i = 0; i < 20; i++) await addUser.run(9200 + i, `thp${i}`, 'x', stamp(8 + (i % 5)), 0, 0);
+        const addHit = db.prepare('INSERT INTO frame_hits (day, host, hits) VALUES (?, ?, ?)');
+        await addHit.run(dayAt(2), 'openvibe.chat', 100);      // 100 now, 200 before: a real fall
+        await addHit.run(dayAt(9), 'openvibe.chat', 200);
+        await addHit.run(dayAt(2), 'openvibe.games', 100);     // 100 now, 99 before: too few before to compare
+        await addHit.run(dayAt(9), 'openvibe.games', 99);
+        const t = await createOpenStats({ db, now: () => NOW2, fetchImpl: async () => ({ ok: false }) }).collect(7);
+        assert.deepStrictEqual([t.accounts.new, t.accounts.prev], [50, 20]);
+        assert.ok(render(t, 7, { now: NOW2 }).includes('▲ 150%'), 'accounts keep their percentage (50 against 20)');
+        const of = (id) => t.sites.find((x) => x.id === id);
+        assert.deepStrictEqual([of('chat').pageviews, of('chat').pageviews_prev, of('chat').change_pct], [100, 200, -50]);
+        assert.ok(render(t, 7, { now: NOW2 }).includes('▼ 50%'), 'a page count of 100 against 200 is a fall of 50%');
+        assert.deepStrictEqual([of('games').pageviews, of('games').pageviews_prev, of('games').change_pct], [100, 99, null], '99 page views before is too few');
     }
     console.log('open stats: all checks passed');
     process.exit(0);

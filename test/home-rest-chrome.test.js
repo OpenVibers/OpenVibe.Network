@@ -45,6 +45,12 @@ const STATE = `(() => {
     activity.setEnabled(false);
     const app = express();
     const html = home.render().html;
+    // What moves in the showcase moves by transform and opacity, which the browser does without the page's own thread. One scene
+    // lets dashes run along a curve, which only stroke-dashoffset can.
+    for (const [, name, body] of html.matchAll(/@keyframes\s+(s[a-z]-[\w-]+|shw-[\w-]+|orb-drift)\s*\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g)) {
+        const moves = new Set([...body.matchAll(/[{;]\s*([a-z-]+)\s*:/g)].map((m) => m[1]));
+        for (const what of moves) assert.ok(what === 'transform' || what === 'opacity' || (name === 'se-flow' && what === 'stroke-dashoffset'), `${name} moves ${what}`);
+    }
     app.get('/', (_req, res) => res.type('html').send(html));
     app.use('/shared', shared.handler());
     app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -69,6 +75,18 @@ const STATE = `(() => {
                     assert.ok(awake.scene.length >= 2 && awake.scene.every((s) => s === 'running'), where + ': the scene on stage moves');
                     assert.equal(awake.wide, false, where + ': no sideways scroll');
                 }, { timeout: 3000 });
+
+                // While the lights drift the page itself is hardly asked for frames: 22 style passes a second here without
+                // will-change on the lights (65 on the real page), 3 to 5 with it. The least of a few seconds counts: a slide change has its own.
+                let least = Infinity;
+                for (let i = 0; i < 4; i++) {
+                    await nudge(p);
+                    const from = await p.metrics();
+                    await wait(1000);
+                    least = Math.min(least, (await p.metrics()).RecalcStyleCount - from.RecalcStyleCount);
+                }
+                assert.ok(least <= 12, where + ': the drifting lights ask the page for no frames (' + least + ' style passes a second at the least)');
+                console.log('home-rest-chrome: ' + where + ' while the lights drift: ' + least + ' style passes a second');
 
                 // Nobody touches it: a few seconds later the home rests.
                 await wait(10000);
