@@ -130,6 +130,7 @@ async function loadUser() {
             applyAnonModeUI(currentUser);
             loadAccounts();
             loadAnonInfo();
+            loadTopicFollows();   // a topic's Follow link: the sign-in offer
             OpenVibeNavbar.init({ service: 'network', notificationsRealtime: true, token: null, user: currentUser, menu: OV_WALLET_MENU, links: OV_PAGE_LINKS, ...OV_NAV_AUTH });
         } else {
             // The header is this token's account: read with it, and keep it as the page's account (myPageAccount) so a
@@ -152,7 +153,7 @@ async function loadUser() {
                 renderExport(), renderDeletion(),
                 loadConsent(),
                 loadLabelPrefs(),
-                loadNotifPrefs(), loadQuietHours(),
+                loadNotifPrefs(), loadQuietHours(), loadTopicFollows(),
                 loadLinked(),
                 loadSignInMethods(),
                 loadAnonInfo(),
@@ -188,7 +189,8 @@ async function loadUser() {
                 } catch { /* fall through */ }
             }
             if (MY_HOST) { showSignedOutHub(); return; }
-            window.location.replace('/login?return=' + encodeURIComponent(window.location.pathname));
+            // The address comes back whole: a topic's Follow link (/my?topic=<slug>#notifications) still asks after sign-in.
+            window.location.replace('/login?return=' + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash));
             return;
         }
         showAccountLoadError(err);

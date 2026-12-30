@@ -137,7 +137,7 @@ async function actorsFor(db, rows) {
     }]));
 }
 
-function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, people = null, startCollectors = true } = {}) {
+function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, people = null, startCollectors = true, notifications = null } = {}) {
     // Production avatar checks use Media's origin, not a cached public image URL.
     const avatarFetch = fetchImpl === globalThis.fetch ? undefined : fetchImpl;
     // `checked`: the request's Media answers (server/profile/pictures.js), so this second pass re-reads only the database.
@@ -148,8 +148,17 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         return cards.filter((c) => !String(c.id).startsWith('f:network:avatar:') || ids.has(c.id));
     }
     const mediaSelfToken = typeof selfToken === 'function' ? selfToken : (privateKey && issuer ? require('../identity/self-token').createSelfTokens({ privateKey, issuer }) : null);
+    // Topic alerts at publish time (R1220-0931-3): the caller's notification service (server/index.js passes its
+    // instance), else this feed's own over the same db. That one is made on the first alert, not here: the service
+    // prepares its statements when built, and a feed that never alerts (a route test's stand-in db) must not need them.
+    let own = null;
+    const ownNotifications = () => own || (own = new (require('../notifications/notification-service').NotificationService)(db));
+    const notify = notifications || {
+        create: (...args) => ownNotifications().create(...args),
+        fromBlockedActor: (...args) => ownNotifications().fromBlockedActor(...args),
+    };
     const counts = people || (presence && typeof presence.snapshot === 'function' ? peopleCounts.createPeopleCounts({ db, seen: presence, now }) : null);
-    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, selfToken: mediaSelfToken, people: counts });
+    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, notifications: notify, selfToken: mediaSelfToken, people: counts });
     // Today's two Report cards say how many people are here now and today. Their row is written every half hour, so the
     // read puts this minute's numbers in them (the footer's and the menu's): true when a card carries them. A reading that
     // failed leaves the card as written. A where row from before this change (no stat.people) waits for its next write.
@@ -181,7 +190,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         }
         return fresh;
     }
-    const events = createEventsPull({ db, eventsUrl: config.eventsInternalUrl, privateKey, issuer, fetchImpl, log, now, onDocument: (news) => sources.heard(news) });
+    const events = createEventsPull({ db, eventsUrl: config.eventsInternalUrl, privateKey, issuer, fetchImpl, log, now, notifications: notify, onDocument: (news) => sources.heard(news) });
     // The name effect a person wears (actor.fx): asked of OpenVibe.Inventory by the feed's own server,
     // so no site needs Inventory in its connect-src. Inventory down leaves the cards without one.
     const effects = createEffects({ baseUrl: (config.feed && config.feed.inventoryUrl) || '', fetchImpl, now });

@@ -12,7 +12,7 @@ for (const [, body] of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) as
 
 const files = fs.readdirSync(path.join(pub, 'js', 'my')).filter((f) => f.endsWith('.js')).sort();
 // The module map, in load order (public/js/my/…).
-const modules = ['core.js', 'tools.js', 'today.js', 'machines.js', 'spare.js', 'access.js', 'themes.js', 'export-status.js', 'profile.js', 'username.js', 'standing.js', 'emails.js', 'ai-training.js', 'consent.js', 'labels.js', 'security.js', 'passkeys.js', 'mfa.js', 'approvals.js', 'apps.js', 'receipts.js', 'boot.js'];
+const modules = ['core.js', 'tools.js', 'today.js', 'machines.js', 'spare.js', 'access.js', 'themes.js', 'export-status.js', 'profile.js', 'username.js', 'standing.js', 'emails.js', 'ai-training.js', 'consent.js', 'labels.js', 'security.js', 'topics.js', 'passkeys.js', 'mfa.js', 'approvals.js', 'apps.js', 'receipts.js', 'boot.js'];
 assert.deepStrictEqual(files, [...modules].sort(), 'each module file exists and there is no other');
 const tags = [...html.matchAll(/<script\b([^>]*)\bsrc="\/js\/my\/([^"]+)"([^>]*)><\/script>/g)];
 const loaded = tags.map((m) => m[2]);
@@ -56,6 +56,12 @@ assert.match(bootSrc, /if \(_signedIn\) \{\s*loadToday\(\);\s*loadReceipts\(\);\
 assert.strictEqual(bootSrc.split('refreshAppAccess(').length - 1, 1, 'boot.js reads the App access count only when signed in');
 assert.strictEqual(owner.get('refreshAppAccess'), 'approvals.js', 'the App access card lives in approvals.js');
 assert.strictEqual(owner.get('loadReceipts'), 'receipts.js', 'the Receipts card lives in receipts.js');
+// Topics you follow (topic alerts): the card in Notifications lives in topics.js and builds its rows from DOM nodes (a
+// topic slug comes from the address), and profile.js reads it with the other Notifications cards.
+const topicsJs = fs.readFileSync(path.join(pub, 'js', 'my', 'topics.js'), 'utf8');
+assert.ok(!/innerHTML|insertAdjacentHTML/.test(topicsJs), 'topics.js never parses text as HTML');
+for (const name of ['loadTopicFollows', 'drawTopicFollows', 'setTopicFollow', 'offerTopicSignIn']) assert.strictEqual(owner.get(name), 'topics.js', `${name} lives in topics.js`);
+assert.ok(html.includes('id="topics-card"') && html.includes('id="topic-list"'), 'the Topics you follow card is in my.html');
 assert.strictEqual(owner.get('exportStatusLines'), 'export-status.js', "the data export's missing/cut/complete lines live in export-status.js, loaded before profile.js uses them");
 // The host is a SubjectRef object: the row names its id, never "[object Object]"; an anonymous session calls no API.
 {

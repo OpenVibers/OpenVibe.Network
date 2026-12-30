@@ -370,6 +370,17 @@ and the answer is `partial`, and a service that has not deployed the route is `n
 Actor's `POST /api/v1/approvals/:id/decide` (`actor.approval.decide`, `X-OV-Subject`); anything else is opened on its
 own page.
 
+### Topic alerts
+
+A person follows a topic (a slug like `trains`) and gets one `TOPIC_NEW` notice (category `social`) for each new public
+feed item carrying it ([server/notifications/topic-alerts.js](server/notifications/topic-alerts.js)).
+`GET|POST|DELETE /api/notifications/topic-follows` (`{ topic }`) reads, follows and stops one; every answer carries
+`{ topics, max, daily }`. Limits: at most `max` (50) topics per person (a follow past it is 409 `topic_limit`), and a
+topic sends one person at most `daily` (5) notices a UTC day, then one "More on <topic> today" line, then nothing until
+the next day. Each notice has one row saying why it came (`rich_content.chips`: "You follow <topic>"). `/my` lists the
+topics with Stop under Notifications; a topic's page links to `/my?topic=<slug>#notifications` for its Follow button
+(anonymous mode: a sign-in offer).
+
 ### Notifications from Events
 
 `POST /internal/events` (`server/notifications/events-consumer.js`) turns OpenVibe.Events deliveries

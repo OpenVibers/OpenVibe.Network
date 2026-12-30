@@ -8,6 +8,8 @@ const path = require('path');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'profile.js'), 'utf8');
 assert.match(src, /if \(!authToken && !anonToken\) \{\s*if \(MY_HOST\) \{ showSignedOutHub\(\); return; \}\s*window\.location\.replace\('\/login'\);\s*return;\s*\}/);
-assert.match(src, /window\.location\.replace\('\/login\?return=' \+ encodeURIComponent\(window\.location\.pathname\)\);/);
+// The return is the whole address (path, query and hash), so a topic's Follow link (/my?topic=<slug>#notifications)
+// still asks after sign-in; it stays a same-site path, which login.js safeReturnUrl and providers safeReturn accept.
+assert.match(src, /window\.location\.replace\('\/login\?return=' \+ encodeURIComponent\(window\.location\.pathname \+ window\.location\.search \+ window\.location\.hash\)\);/);
 assert.ok(!/window\.location\.href = '\/login'/.test(src), 'no signed-out bounce adds a history entry');
 console.log('sign-in bounce: all checks passed');
