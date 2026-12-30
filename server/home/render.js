@@ -4,8 +4,9 @@ const glyphs = require('openvibe-shared/glyphs');
 const pictureSize = require('../../public/js/icon-sizes');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 const sectionIcon = (name) => kit.icon(name, { cls: 'ovk-heading-icon' });
-// Reuse kit.fold's exact chevron path once for all the phone FAQ cards.
-const FAQ_CHEVRON = kit.icon('chevron').replace(/<svg[^>]*viewBox="([^"]+)"[^>]*>/, '<symbol id="faq-c" viewBox="$1">').replace('</svg>', '</symbol>');
+// The phone FAQ's two drawings, the kit's own, once for all its cards: fourteen copies of the question mark were 2 KB of the page.
+const faqSymbol = (name, id) => kit.icon(name).replace(/<svg[^>]*viewBox="([^"]+)"[^>]*>/, `<symbol id="${id}" viewBox="$1">`).replace('</svg>', '</symbol>');
+const FAQ_SYMBOLS = faqSymbol('chevron', 'faq-c') + faqSymbol('help', 'faq-q');
 const cache = require('openvibe-shared/cache-policy');
 // The openvibe.network home page: the static shell (public/index.html) with the network and the
 // tool catalog rendered into it on the server, so the page is complete without JavaScript and
@@ -642,7 +643,7 @@ ${chips(SOON.map((site) => [`https://${site.host}/`, site.tagline, site.icon, si
     const dev = `<section class="sc-sec home-dev" id="developers" aria-label="For developers"><details class="home-fold"><summary>For developers and crawlers<span>API, SDK, llms.txt, source</span></summary>${devCards.replace(/^<section[^>]*>/, '<div>').replace(/<\/section>$/, '</div>')}</details></section>`;
     const questions = faqPairs();
     const faq = `<section class="sc-sec" id="faq" aria-labelledby="h-faq"><h2 id="h-faq" class="ovk-titled">${sectionIcon('help')}Questions people ask</h2><p class="sc-lede">The short answers. Every OpenVibe site has its own page of answers on OpenVibe.Help.</p>
-<svg style="position:absolute;width:0;height:0" aria-hidden="true">${FAQ_CHEVRON}</svg><div class="faq-grid faq-grid--phone" hidden>${questions.map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3><svg class="ovk-i faq-chevron" aria-hidden="true"><use href="#faq-c"/></svg></summary><p>${esc(p.a)}</p></details>`).join('')}</div>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true">${FAQ_SYMBOLS}</svg><div class="faq-grid faq-grid--phone" hidden>${questions.map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled"><svg class="ovk-i ovk-heading-icon" aria-hidden="true"><use href="#faq-q"/></svg>${esc(p.q)}</h3><svg class="ovk-i faq-chevron" aria-hidden="true"><use href="#faq-c"/></svg></summary><p>${esc(p.a)}</p></details>`).join('')}</div>
 <dl class="faq-grid faq-grid--wide">${questions.map((p) => `<div class="faq-item"><dt>${esc(p.q)}</dt><dd><p>${esc(p.a)}</p></dd></div>`).join('')}</dl><p class="home-more"><a href="https://openvibe.help/sites/openvibe.network">More answers about your account on OpenVibe.Help ${arrowRight}</a></p></section>`;
     return `<style>${CSS}</style>
 ${rightNow(act)}
