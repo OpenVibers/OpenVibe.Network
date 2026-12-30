@@ -67,7 +67,7 @@ for (const item of schema.mainEntity) assert.equal(String(twin).split(item.name)
     const b = await h.launch({tmpDir:tmp});
     const report=[];
     try {
-        for (const theme of ['vibe','daylight']) for (const width of [1280,1600,768,601,600,390,320]) {
+        for (const theme of ['vibe','daylight']) for (const width of [1280,1600,768,699,660,659,601,600,390,320]) {
             const ctx=await b.newContext();
             const p=await h.openPage(b,ctx,{width,height:900,block:['https://*','http://*']});
             try {
