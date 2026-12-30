@@ -10,7 +10,8 @@ const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
 (async () => {
     const db = await getDb();
     await initDb();
-    const NOW = Date.parse('2026-12-27T12:00:00Z');
+    // Clear of the December 26, 2026 counter gap (test/stats-counter-gap.test.js), which withholds any comparison spanning it.
+    const NOW = Date.parse('2027-01-27T12:00:00Z');
     const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10);
     const hit = db.prepare('INSERT INTO frame_hits (day, host, hits) VALUES (?, ?, ?)');
     for (let back = 0; back < 7; back++) await hit.run(day(back), 'openvibe.live', 100 + back);
@@ -32,6 +33,7 @@ const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
     const live = week.sites.find((s) => s.id === 'live');
     assert.deepStrictEqual([live.pageviews, live.opens_7d, live.unique_visitors, live.signed_in_people], [721, 721, 55, 30], 'the browsers\' counter answers a window it covers');
     assert.strictEqual(week.totals.pageviews, 761, 'the total adds one kind of count');
+    assert.deepStrictEqual([live.live_analytics.visits, live.live_analytics.source], [63000, 'OpenVibe.Live own analytics'], 'Live\'s own visits stay in their labelled field, not in the page views');
     assert.strictEqual(live.pageviews_prev, null, 'a week the counter did not see is unknown, not the other counter\'s number');
     assert.strictEqual(live.change_pct, null, 'two counters are never compared');
     assert.deepStrictEqual([week.totals.pageviews_prev, week.totals.change_pct], [null, null], 'nor is the network without Live compared with the network with it');
