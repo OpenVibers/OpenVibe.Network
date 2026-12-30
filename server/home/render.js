@@ -4,6 +4,8 @@ const glyphs = require('openvibe-shared/glyphs');
 const pictureSize = require('../../public/js/icon-sizes');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 const sectionIcon = (name) => kit.icon(name, { cls: 'ovk-heading-icon' });
+// Reuse kit.fold's exact chevron path once for all the phone FAQ cards.
+const FAQ_CHEVRON = kit.icon('chevron').replace(/<svg[^>]*viewBox="([^"]+)"[^>]*>/, '<symbol id="faq-c" viewBox="$1">').replace('</svg>', '</symbol>');
 const cache = require('openvibe-shared/cache-policy');
 // The openvibe.network home page: the static shell (public/index.html) with the network and the
 // tool catalog rendered into it on the server, so the page is complete without JavaScript and
@@ -526,7 +528,22 @@ html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 /* Columns, not rows: an answer of three lines beside one of eleven leaves no hole, each card ends where its text ends. */
 .faq-grid--wide{display:block;columns:3 300px;column-gap:12px}.faq-grid--wide>.faq-item{break-inside:avoid;margin:0 0 12px}.faq-grid--wide dt{margin:0 0 6px}
 .faq-item dd{margin:0}
-@media (max-width:600px){.faq-grid--wide{display:none}.faq-grid--phone,.faq-grid--phone[hidden]{display:grid!important;grid-template-columns:minmax(0,1fr);align-items:start}}
+@media (max-width:600px){
+.faq-grid--wide{display:none}.faq-grid--phone,.faq-grid--phone[hidden]{display:grid!important;grid-template-columns:minmax(0,1fr);align-items:start}
+.faq-grid--phone>.faq-item{padding:0}
+.faq-item>summary{box-sizing:border-box;width:100%;padding:16px 18px;gap:10px}
+.faq-item>summary h3{flex:1;min-width:0;overflow-wrap:anywhere}
+.faq-chevron{flex:none;width:20px;height:20px;color:var(--ovk-muted,var(--text-secondary,#a8b3c4));transition:transform var(--ov-dur-3,.34s) var(--ov-ease-spring,cubic-bezier(.2,.9,.25,1.2))}
+.faq-item[open]>summary{padding-bottom:8px}
+.faq-item[open]>summary>.faq-chevron{transform:rotate(90deg);color:var(--ovk-accent,var(--accent,#3b82f6))}
+.faq-grid--phone>.faq-item>p{padding:0 18px 16px}
+.faq-item>summary:focus-visible{outline:2px solid var(--ovk-accent,var(--accent,#3b82f6));outline-offset:-2px;border-radius:16px}
+@supports selector(:has(*)){.faq-item:has(>summary:focus-visible){outline:2px solid var(--ovk-accent,var(--accent,#3b82f6));outline-offset:-2px}.faq-item:has(>summary:focus-visible)>summary{outline:none}}
+html[data-ov-motion=off] .faq-chevron{transition:none}
+html[data-ov-motion=reduced] .faq-chevron{transition-duration:.15s}
+@media (prefers-reduced-motion:reduce){html:not([data-ov-motion=on]) .faq-chevron{transition:none}}
+@media (forced-colors:active){.faq-chevron,.faq-item[open]>summary>.faq-chevron{color:CanvasText;forced-color-adjust:none}}
+}
 ${icons.CSS}
 /* Touch targets on phones (fleet audit, 2026-10-29): touch pointers only. */
 @media (pointer: coarse) {
@@ -625,7 +642,7 @@ ${chips(SOON.map((site) => [`https://${site.host}/`, site.tagline, site.icon, si
     const dev = `<section class="sc-sec home-dev" id="developers" aria-label="For developers"><details class="home-fold"><summary>For developers and crawlers<span>API, SDK, llms.txt, source</span></summary>${devCards.replace(/^<section[^>]*>/, '<div>').replace(/<\/section>$/, '</div>')}</details></section>`;
     const questions = faqPairs();
     const faq = `<section class="sc-sec" id="faq" aria-labelledby="h-faq"><h2 id="h-faq" class="ovk-titled">${sectionIcon('help')}Questions people ask</h2><p class="sc-lede">The short answers. Every OpenVibe site has its own page of answers on OpenVibe.Help.</p>
-<div class="faq-grid faq-grid--phone" hidden>${questions.map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3></summary><p>${esc(p.a)}</p></details>`).join('')}</div>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true">${FAQ_CHEVRON}</svg><div class="faq-grid faq-grid--phone" hidden>${questions.map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3><svg class="ovk-i faq-chevron" aria-hidden="true"><use href="#faq-c"/></svg></summary><p>${esc(p.a)}</p></details>`).join('')}</div>
 <dl class="faq-grid faq-grid--wide">${questions.map((p) => `<div class="faq-item"><dt>${esc(p.q)}</dt><dd><p>${esc(p.a)}</p></dd></div>`).join('')}</dl><p class="home-more"><a href="https://openvibe.help/sites/openvibe.network">More answers about your account on OpenVibe.Help ${arrowRight}</a></p></section>`;
     return `<style>${CSS}</style>
 ${rightNow(act)}
