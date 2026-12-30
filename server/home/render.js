@@ -48,7 +48,7 @@ const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eig
 const inWords = (n) => WORDS[n] || String(n);
 const ACCOUNT = [
     ['live', 'Go live and keep your VODs', 'Stream from a browser tab, clip the good parts, earn channel points and restream to other platforms.', 'https://openvibe.live/'],
-    ['tools', 'Tool results that stick around', 'Guests keep results for an hour. Signed in, they stay for a day and your recent tools follow you.', 'https://openvibe.tools/'],
+    ['tools', 'Tool results that stick around', 'Results stay for an hour. Signed in, they stay for a day and your recent tools follow you.', 'https://openvibe.tools/'],
     ['account', 'One sign-in', 'Sign in once. Every OpenVibe site recognises you, including the ones you have not visited yet.', '/login'],
     ['theme', 'Themes that follow you', 'Pick or build a theme and every site wears it.', '/themes'],
     ['history', 'History across sites', 'Streams you watched, tools you used and pastes you opened, in one list you control.', '/history'],
@@ -465,14 +465,17 @@ html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 .now:has(#now-tab-recs:checked) [data-now-part]:not([data-now-part="recs"]),.now:has(#now-tab-shots:checked) [data-now-part]:not([data-now-part="shots"]),.now:has(#now-tab-posts:checked) [data-now-part]:not([data-now-part="posts"]){display:none}
 .now .now-block[data-now-part],.now .now-grid[data-now-part]{margin-top:14px}
 }
-.now-pick,.more-pick,.more-pick-h{display:none}
+.now-pick,.more-pick{display:none}
+/* On a wide page each part has its own heading. Hide the umbrella heading (including the kit's icon-heading
+   display rule), leaving no gap. On a phone it still names the tabs. */
+.more[data-ov-fold]>h2.more-pick-h{display:none}
 @media (max-width:600px){
 .now-pick,.more-pick{display:flex;gap:8px;overflow-x:auto;margin:22px -16px 0;padding:2px 16px 4px;scrollbar-width:none;overscroll-behavior-x:contain}.now-pick::-webkit-scrollbar,.more-pick::-webkit-scrollbar{display:none}
 .now-pick a,.more-pick a{display:inline-flex;align-items:center;flex:none;min-height:44px;padding:0 15px;border-radius:999px;border:1px solid var(--border,rgba(255,255,255,.1));color:var(--text-secondary,#a8b3c4);font-size:13.5px;font-weight:650;white-space:nowrap;text-decoration:none}
 .now-pick a:hover,.now-pick a:focus-visible,.more-pick a:hover,.more-pick a:focus-visible{color:var(--text-primary,#e6edf7);border-color:var(--accent,#3b82f6)}
 .now-pick a:focus-visible,.more-pick a:focus-visible{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
 .now .now-block[data-now-part],.now .now-grid[data-now-part]{margin-top:22px}
-.more-pick-h{display:block;margin:40px 0 0;padding:0 16px;font-size:clamp(1.25rem,5vw,1.5rem);font-weight:800;letter-spacing:-.02em}.more-pick{margin:10px 0 0;padding:2px 16px 4px}
+.more[data-ov-fold]>h2.more-pick-h{display:flex;margin:40px 0 0;padding:0 16px;font-size:clamp(1.25rem,5vw,1.5rem);font-weight:800;letter-spacing:-.02em}.more-pick{margin:10px 0 0;padding:2px 16px 4px}
 [data-now-part],[data-more-part]{scroll-margin-top:72px}
 }
 .now-code{display:inline-block;margin:0 0 3px;padding:1px 7px;border-radius:6px;border:1px dashed var(--accent,#3b82f6);color:var(--accent-light,#60a5fa);font:700 12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.3px}
@@ -512,9 +515,18 @@ html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 .net-num a:hover,.net-num a:focus-visible{border-color:var(--accent,#3b82f6);outline:0}
 .net-num b{font-size:24px;font-weight:800;letter-spacing:-.5px;line-height:1.15;color:var(--text-primary,#e6edf7)}
 .net-num span{font-size:12.5px;color:var(--text-secondary,#a8b3c4);line-height:1.35}.net-num small{display:block;color:var(--text-muted,#7d8aa0);font-size:12px}
-.faq-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));margin-top:4px}
+/* A wide window reads all the questions and answers at once; a narrow window has the same words in native
+   disclosures. Only one representation is in the rendered/accessibility tree, including without scripts. The
+   phone's copy has the hidden attribute in the markup, so the text version of the page (/index.md) has every question once. */
+.faq-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));margin:4px 0 0}
+.faq-grid--phone{display:none}
 .faq-item{padding:16px 18px;border-radius:16px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg-secondary,#101828)}
-.faq-item h3{font-size:15.5px;margin:0 0 6px;line-height:1.35}.faq-item p{margin:0;color:var(--text-secondary,#a8b3c4);font-size:14px;line-height:1.55}
+.faq-item h3,.faq-item dt{font-size:15.5px;font-weight:700;margin:0;line-height:1.35}
+.faq-item p{margin:0;color:var(--text-secondary,#a8b3c4);font-size:14px;line-height:1.55}
+/* Columns, not rows: an answer of three lines beside one of eleven leaves no hole, each card ends where its text ends. */
+.faq-grid--wide{display:block;columns:3 300px;column-gap:12px}.faq-grid--wide>.faq-item{break-inside:avoid;margin:0 0 12px}.faq-grid--wide dt{margin:0 0 6px}
+.faq-item dd{margin:0}
+@media (max-width:600px){.faq-grid--wide{display:none}.faq-grid--phone,.faq-grid--phone[hidden]{display:grid!important;grid-template-columns:minmax(0,1fr);align-items:start}}
 ${icons.CSS}
 /* Touch targets on phones (fleet audit, 2026-10-29): touch pointers only. */
 @media (pointer: coarse) {
@@ -539,7 +551,7 @@ const chips = (list, cls = '') => (list.length ? `<ul class="home-chips${cls ? `
 // The questions on the page, which its FAQPage JSON-LD repeats word for word: the network's own (its Contracts site
 // block, the same answers OpenVibe.Help shows) after the few that only the front door answers.
 const FRONT_FAQ = [
-    { q: 'Do I need an account to use OpenVibe?', a: 'No. Watching streams, the tools, pastes, the wiki and the blog all work as a guest. An account keeps what should last: your history, themes, VODs and notifications.' },
+    { q: 'Do I need an account to use OpenVibe?', a: 'No. Watching streams, the tools, pastes, the wiki and the blog all work without one. An account keeps what should last: your history, themes, VODs and notifications.' },
     { q: 'Is OpenVibe open source?', a: 'Yes. Every OpenVibe service is open source under the OpenVibers organization on GitHub, so anyone can read exactly what it does, check it and help improve it.' },
     // 12-12 (the owner: "make sure we're clear, transparent … we are the good guys"): the two questions a stream's chat
     // asked, answered where everyone starts (and in the page's FAQPage data). The long answer is How OpenVibe works.
@@ -595,7 +607,7 @@ ${fams.length ? `<details class="home-fold"><summary>Every kind of tool<span>${e
     // What signing in adds: one list, a line each (cards made it two screens on a phone).
     // Each row draws its glyph by its own name (live, tools, …): icon() is the shared icons' resolver, which reads
     // "ov:live" as the OpenVibe V, so the six rows all wore the same V (plan new 148). The kit's own icon() takes ov:.
-    const account = `<section class="sc-sec" id="account" aria-labelledby="h-account"><h2 id="h-account" class="ovk-titled">${sectionIcon('members')}What signing in adds</h2><p class="sc-lede">You can use almost everything as a guest. An account is for the things that need to remember you, and it works on every OpenVibe site the moment you arrive.</p>
+    const account = `<section class="sc-sec" id="account" aria-labelledby="h-account"><h2 id="h-account" class="ovk-titled">${sectionIcon('members')}What signing in adds</h2><p class="sc-lede">You can use almost everything without an account. An account is for the things that need to remember you, and it works on every OpenVibe site the moment you arrive.</p>
 <ul class="home-rows">${ACCOUNT.map(([ic, title, text, href]) => `<li><a href="${esc(href)}">${icon(ic, 22)}<span><b>${esc(title)}</b><small>${esc(text)}</small></span></a></li>`).join('')}</ul></section>`;
     // The sites still to open stay a quiet row of chips, not cards: they are addresses, not places to go yet.
     const soon = SOON.length ? `<section class="sc-sec" id="soon" aria-labelledby="h-soon"><h2 id="h-soon" class="ovk-titled">${sectionIcon('grid')}Opening next</h2><p class="sc-lede">${esc(inWords(SOON.length))} more addresses are staked out. Each one opens when it is good enough to use daily, and your account will already work there.</p>
@@ -611,8 +623,10 @@ ${chips(SOON.map((site) => [`https://${site.host}/`, site.tagline, site.icon, si
         ],
     }), '<p class="home-more">Machine-readable: <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="https://openvibe.tools/llms.txt">openvibe.tools/llms.txt</a> · <a href="/agents">For AI agents</a></p>');
     const dev = `<section class="sc-sec home-dev" id="developers" aria-label="For developers"><details class="home-fold"><summary>For developers and crawlers<span>API, SDK, llms.txt, source</span></summary>${devCards.replace(/^<section[^>]*>/, '<div>').replace(/<\/section>$/, '</div>')}</details></section>`;
+    const questions = faqPairs();
     const faq = `<section class="sc-sec" id="faq" aria-labelledby="h-faq"><h2 id="h-faq" class="ovk-titled">${sectionIcon('help')}Questions people ask</h2><p class="sc-lede">The short answers. Every OpenVibe site has its own page of answers on OpenVibe.Help.</p>
-<div class="faq-grid">${faqPairs().map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3></summary><p>${esc(p.a)}</p></details>`).join('')}</div><p class="home-more"><a href="https://openvibe.help/sites/openvibe.network">More answers about your account on OpenVibe.Help ${arrowRight}</a></p></section>`;
+<div class="faq-grid faq-grid--phone" hidden>${questions.map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3></summary><p>${esc(p.a)}</p></details>`).join('')}</div>
+<dl class="faq-grid faq-grid--wide">${questions.map((p) => `<div class="faq-item"><dt>${esc(p.q)}</dt><dd><p>${esc(p.a)}</p></dd></div>`).join('')}</dl><p class="home-more"><a href="https://openvibe.help/sites/openvibe.network">More answers about your account on OpenVibe.Help ${arrowRight}</a></p></section>`;
     return `<style>${CSS}</style>
 ${rightNow(act)}
 ${popularNow()}
@@ -745,7 +759,7 @@ function llmsTxt() {
             // The JSON an agent came for is a main section, not something to skip (AGT-5 review).
             { title: 'Machine-readable', links: [
                 { title: 'Open stats (JSON): every site\'s numbers', url: 'https://openvibe.network/api/v1/stats' },
-                { title: 'Trust signals (developer docs)', url: 'https://openvibe.network/docs/trust-signals', note: 'privacy-limited account and guest trust signals, API examples and fields' },
+                { title: 'Trust signals (developer docs)', url: 'https://openvibe.network/docs/trust-signals', note: 'privacy-limited account and anon trust signals, API examples and fields' },
                 { title: 'The composer\'s Frame (developer docs)', url: 'https://openvibe.network/docs/frame', note: 'GET /api/frame/choices for the model sheet (Exchange prices, speed and pages), POST /api/frame/ask for an answer with citations streamed as AG-UI on GET /api/v1/runs/:id/events, GET /api/frame/commands for the / menu and GET /api/frame/mentions for the @ menu' },
                 { title: 'OpenVibe Connect MCP', url: 'https://connect.openvibe.network/mcp', note: 'includes network.person_page.read and network.my_trust.read' },
                 { title: 'Tool catalog (JSON)', url: 'https://openvibe.tools/api/catalog.json' },
