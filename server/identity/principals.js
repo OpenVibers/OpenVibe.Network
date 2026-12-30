@@ -73,6 +73,10 @@ const DEFAULT_GRANTS = [
     ['quest', 'design.glyph.draft', 'openvibe.design', []],
     // They subscribe to network.account.export_requested and network.account.deleted at boot (ADR-033).
     ...['actor', 'food', 'help', 'work', 'rent', 'media-hub', 'today'].map((svc) => [svc, 'events.subscription.manage', 'openvibe.events', []]),
+    // Help sends ticket alerts and reads the staff directory for the queue and its reminder worker.
+    ['help', 'network.notifications.push', SELF_AUDIENCE, ['help']],
+    ['help', 'network.staff.read', SELF_AUDIENCE, []],
+    ['help', 'ai.run.create', 'openvibe.ai', ['ai.complete']],
     // Their pages go into OpenVibe.Search: <svc>.index_document.* through each one's outbox (openvibe-publishing/search-feed,
     // contracts 0.128.0). Inventory publishes already (below).
     ...['work', 'rent', 'help', 'quest'].map((svc) => [svc, 'events.event.publish', 'openvibe.events', []]),
@@ -368,6 +372,11 @@ const DEFAULT_GRANTS = [
     ['trade', 'events.event.publish', 'openvibe.events', []],
     ['trade', 'sources.item.read', 'openvibe.sources', []],
     ['trade', 'sources.source.read', 'openvibe.sources', []],
+    // Trade sends the companies its people follow to Sources' SEC watchlist (PUT /api/v1/sources/:key/watchlist,
+    // contracts 0.518.0). Only that one route: Trade still holds no sources.source.manage, and no other client
+    // holds this grant. A new row (never granted or revoked before, no namespaces): the boot seed inserts it, so no
+    // RESTORED_GRANTS or CHANGED_DEFAULT_NAMESPACES entry.
+    ['trade', 'sources.watchlist.write', 'openvibe.sources', []],
     // Trade's scripts/subscribe.js (Trade #9) manages its own Events subscriptions.
     ['trade', 'events.subscription.manage', 'openvibe.events', []],
     // Trade's AI briefs (trade.summarize_market_context over SEC's filed numbers; Trade server/domain/briefs.js, 2026-10-15).

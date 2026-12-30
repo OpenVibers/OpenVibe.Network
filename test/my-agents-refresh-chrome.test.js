@@ -27,6 +27,7 @@ const cut = (re) => { const m = re.exec(MY); assert.ok(m, `my.html has ${re}`); 
 // The account home as my.html has it, from the header through You, today: Needs you, the quick actions, the Agents row.
 const home = cut(/<div class="page" id="main">[\s\S]*?(?=<div class="card" id="account-emails-card">)/);
 assert.ok(home.includes('id="needs-you"') && home.includes('id="me-agents"'));
+const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
 const shared = path.dirname(require.resolve('openvibe-shared/package.json'));
 
 // The page's own helpers, as my/core.js gives them: apiFetch to this host, a session, no guest.
@@ -47,9 +48,9 @@ async function apiFetch(p, o = {}) {
 
 const task = (id, bucket) => ({ service: 'actor', id, kind: 'agent_task', bucket, state: bucket, title: `Task ${id}`, summary: '', href: '#', updated_at: new Date().toISOString(),
     actions: bucket === 'waiting' ? ['approve', 'decline', 'open'] : ['open'] });
-const state = { running: ['r1'], waiting: ['w1'], fail: false, approveMs: 0, slow: [] };
+const state = { running: ['r1'], waiting: ['w1'], done: [], failed: [], fail: false, approveMs: 0, slow: [] };
 const snapshot = () => {
-    const buckets = { running: state.running.map((id) => task(id, 'running')), waiting: state.waiting.map((id) => task(id, 'waiting')), scheduled: [], done: [], failed: [] };
+    const buckets = { running: state.running.map((id) => task(id, 'running')), waiting: state.waiting.map((id) => task(id, 'waiting')), scheduled: [], done: state.done.map(id => task(id, 'done')), failed: state.failed.map(id => task(id, 'failed')) };
     return { buckets, counts: Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, v.length])), sources: { actor: 'ok' }, partial: false, generated_at: new Date().toISOString() };
 };
 const pageReads = [];
@@ -80,6 +81,25 @@ const server = http.createServer((req, res) => {
     const origin = `http://127.0.0.1:${server.address().port}`;
     const browser = await h.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'my-agents-')) });
     try {
+        for (const width of [390, 1280]) for (const theme of ['dark', 'light']) {
+            const context = await browser.newContext();
+            const shotPage = await h.openPage(browser, context, { width, height: 900 });
+            state.done = ['d1', 'd2']; state.failed = ['f1'];
+            try {
+                await shotPage.goto(origin + '/');
+                const palette = BUILTIN_THEMES.find(t => t.mode === theme);
+                assert.ok(palette, `${theme} palette exists`);
+                await shotPage.evaluate(`for (const [key, value] of Object.entries(${JSON.stringify(palette.variables)})) document.documentElement.style.setProperty(key, value); document.documentElement.dataset.theme = '${theme}'; document.getElementById('user-name').textContent = 'Your account'; loadToday();`);
+                await h.eventually(async () => assert.equal(await shotPage.evaluate(`document.getElementById('me-agents-counts').textContent`), '1 running1 waiting for you2 done today1 needs a hand'), { timeout: 10000 });
+                assert.ok(await shotPage.evaluate('document.documentElement.scrollWidth <= innerWidth'), `${width}px fits`);
+                if (process.env.OV_AGENT_SHOTS) {
+                    fs.mkdirSync(process.env.OV_AGENT_SHOTS, { recursive: true });
+                    const shot = await shotPage.send('Page.captureScreenshot', { format: 'png' });
+                    fs.writeFileSync(path.join(process.env.OV_AGENT_SHOTS, `home-${width}-${theme}.png`), Buffer.from(shot.data, 'base64'));
+                }
+            } finally { await shotPage.close(); await context.dispose(); }
+        }
+        state.done = []; state.failed = [];
         const p = await h.openPage(browser, await browser.newContext(), { width: 390, height: 844 });
         const words = () => p.evaluate(`document.getElementById('me-agents-counts').textContent`);
         const until = (want, why) => h.eventually(async () => assert.strictEqual(await words(), want, why), { timeout: 4000 });
@@ -96,7 +116,7 @@ const server = http.createServer((req, res) => {
 
         await p.goto(`${origin}/`, { maxMs: 6000 });
         await p.evaluate('loadToday()');
-        await until('1 running1 waiting', 'loadToday draws the row');
+        await until('1 running1 waiting for you', 'loadToday draws the row');
         assert.strictEqual(await nyItems(), 1);
 
         // From the row: Approve inside the Action Center, then ×. The item leaves the row and Needs you.
@@ -112,7 +132,7 @@ const server = http.createServer((req, res) => {
         await p.evaluate(`OpenVibeActionCenter.open({ anchor: document.getElementById('star'), token: () => 'tok', apiBase: API })`);
         await h.eventually(async () => assert.ok(await p.evaluate(`!!document.querySelector('.ovac.open .ovac-item[data-id="w2"]')`)), { timeout: 4000 });
         await p.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
-        await until('1 running1 waiting', 'closed from the ✦, the row follows too');
+        await until('1 running1 waiting for you', 'closed from the ✦, the row follows too');
         assert.strictEqual(await nyItems(), 1);
 
         // Approve, then × before the approval has answered: the late "Approved" asks once more.
@@ -121,7 +141,7 @@ const server = http.createServer((req, res) => {
         await approve('w2');
         await closeX();
         await settle(300);
-        assert.strictEqual(await words(), '1 running1 waiting', 'the read at × came before the approval landed');
+        assert.strictEqual(await words(), '1 running1 waiting for you', 'the read at × came before the approval landed');
         await until('1 running', 'the approval that answered after × takes the item out');
         state.approveMs = 0;
 
@@ -129,7 +149,7 @@ const server = http.createServer((req, res) => {
         state.waiting = ['w3'];
         await openFromRow();
         await closeX();
-        await until('1 running1 waiting');
+        await until('1 running1 waiting for you');
         state.fail = true;
         await openFromRow();
         await closeX();

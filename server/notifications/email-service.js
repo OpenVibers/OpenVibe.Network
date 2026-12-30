@@ -8,10 +8,16 @@
 // ═══════════════════════════════════════════════════════════════
 
 const https = require('https');
+const { reconcileReport } = require('./resend-webhook');
 const glyphs = require('openvibe-shared/glyphs');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 
 const { notificationMail, digestMail } = require('./mail-frame');
+const { EMAIL_PAGE } = require('./notification-service');
+// The queue reads at most this many pages of pending rows per pass (see _processQueue).
+const QUEUE_PAGES = 10;
+// A Resend call that has not answered by then has failed: the row stays pending for the next pass.
+const RESEND_TIMEOUT_MS = 30_000;
 
 /**
  * Send an email via the Resend REST API.
@@ -48,6 +54,7 @@ function resendSend(apiKey, { from, to, subject, html, text }) {
                 }
             });
         });
+        req.setTimeout(RESEND_TIMEOUT_MS, () => req.destroy(new Error('Resend API timed out')));
         req.on('error', reject);
         req.write(payload);
         req.end();
@@ -62,8 +69,8 @@ class EmailService {
         this._fromEmail = 'noreply@openvibe.network';
         this._fromName = 'OpenVibe';
         this._logDelivery = db.prepare(`
-            INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, user_id, notification_id, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, user_id, notification_id, metadata, provider_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         // Settings are read from the database (async): `ready` settles once they are loaded. Every send and
         // getStatus() waits for it; the boot awaits it too. A rejection is kept for those awaiters, not left unhandled.
@@ -193,14 +200,16 @@ class EmailService {
         try {
             const source = fromEmail || this._fromEmail;
             const from = `${this._fromName} <${source}>`;
-            await resendSend(this._apiKey, {
+            // "sent" means Resend accepted it; its id ties the delivered/delayed/bounced/... report to this row.
+            const accepted = await resendSend(this._apiKey, {
                 from,
                 to,
                 subject,
                 html: htmlBody,
                 text: textBody,
             });
-            await this._recordDelivery({
+            const providerId = accepted && accepted.id ? String(accepted.id).slice(0, 100) : null;
+            await this._recordAccepted({
                 emailType,
                 recipient: to,
                 subject,
@@ -208,6 +217,7 @@ class EmailService {
                 userId,
                 notificationId,
                 metadata,
+                providerId,
             });
             return true;
         } catch (err) {
@@ -306,6 +316,29 @@ class EmailService {
         return this._sendEmail({ to, subject: 'OpenVibe — primary email changed', htmlBody, textBody, emailType: 'account_security' });
     }
 
+    async sendAccountRestartEmail({ to, url }) {
+        const safeUrl = this._escapeHtml(url);
+        return this._sendEmail({
+            to,
+            subject: 'OpenVibe — start a new account',
+            htmlBody: `<p>You asked to start a new account with this address. Your old account will still be deleted on its scheduled day.</p><p><a href="${safeUrl}">Confirm and start a new account</a></p><p>This link expires in one hour. If you did not ask for this, ignore it.</p>`,
+            textBody: `You asked to start a new account with this address. Your old account will still be deleted on its scheduled day.\n\nConfirm: ${url}\n\nThis link expires in one hour. If you did not ask for this, ignore it.`,
+            emailType: 'account_security',
+        });
+    }
+
+    async sendHelpGuestReplyEmail({ to, subject, url }) {
+        const safeSubject = this._escapeHtml(subject);
+        const safeUrl = this._escapeHtml(url);
+        return this._sendEmail({
+            to,
+            subject: `OpenVibe.Help answered: ${subject}`,
+            htmlBody: `<p>OpenVibe support answered your ticket, “${safeSubject}”.</p><p><a href="${safeUrl}">Read the answer and reply</a></p><p>Keep this link private. This is the one email about this answer.</p>`,
+            textBody: `OpenVibe support answered your ticket, “${subject}”.\n\nRead the answer and reply: ${url}\n\nKeep this link private. This is the one email about this answer.`,
+            emailType: 'help_guest_answer',
+        });
+    }
+
     async sendPasswordResetEmail({ to, username, resetUrl, expiresMinutes = 60 }) {
         const htmlBody = this._buildPasswordResetHtml({ username, resetUrl, expiresMinutes });
         const textBody = this._buildPasswordResetText({ username, resetUrl, expiresMinutes });
@@ -326,47 +359,80 @@ class EmailService {
 
     /**
      * Process the email queue — finds critical notifications not yet emailed.
+     * One pass at a time: the 2-minute timer starts the next pass while a slow send of this one still runs, and that
+     * pass would read the same un-emailed rows and send them a second time.
      * @param {import('./notification-service').NotificationService} notifService
      */
     async processQueue(notifService) {
         await this.ready;
         if (!this.isEnabled) return;
+        if (this._queueRunning) return;
+        this._queueRunning = true;
+        try { await this._processQueue(notifService); } finally { this._queueRunning = false; }
+    }
 
-        const pending = await notifService.getPendingEmails();
-        if (pending.length === 0) return;
-
-        console.log(`[Email] Processing ${pending.length} pending email(s)...`);
-
+    async _processQueue(notifService) {
+        // Page on past rows held for now (quiet hours, a daily cap): a full page of one person's held rows used to keep
+        // everyone else's email waiting until they went stale or the window ended. At most QUEUE_PAGES pages are read
+        // and at most one page of sends is tried per pass, as before.
+        let after = null;
+        let tried = 0;
         let skipped = 0;
-        for (const notif of pending) {
-            const digest = notifService.isDigest ? await notifService.isDigest(notif) : false;
-            if (!(await notifService.shouldEmail(notif))) {
-                // A digested notification stays pending for runDigests(); anything else will never email.
-                if (!digest) await notifService.markEmailed(notif.id);
-                continue;
+        let stop = false;
+        for (let page = 0; page < QUEUE_PAGES && !stop; page++) {
+            const pending = await notifService.getPendingEmails(after);
+            if (!pending.length) break;
+            if (page === 0) console.log(`[Email] Processing ${pending.length} pending email(s)...`);
+            for (const notif of pending) {
+                // The page was read before this send: read this notice and the address again before deciding, so an
+                // address changed or bounced meanwhile, or a notice dismissed or mailed by another pass, is not mailed
+                // from the old row. A read that fails holds this one email for a later pass.
+                if (notifService.pendingEmailNow) {
+                    let now = null;
+                    try { now = await notifService.pendingEmailNow(notif.id); } catch { skipped++; continue; }
+                    if (!now) continue;
+                    Object.assign(notif, { email: now.email, username: now.username, display_name: now.display_name,
+                        email_verified: now.email_verified, email_bounced_at: now.email_bounced_at });
+                }
+                const digest = notifService.isDigest ? await notifService.isDigest(notif) : false;
+                if (!(await notifService.shouldEmail(notif))) {
+                    // A digested notification stays pending for runDigests(); anything else will never email.
+                    if (!digest) await notifService.markEmailed(notif.id);
+                    continue;
+                }
+                // The guard first: a go-live that is stale or already emailed is marked done even inside quiet hours, so
+                // held rows that will never send do not stay at the front of the queue.
+                const why = notifService.emailGuard ? await notifService.emailGuard(notif) : null;
+                if (why) {
+                    // Caps: leave the row un-emailed only if the cap may lift (it won't for stale/dup).
+                    if (why === 'stale' || why === 'dup') await notifService.markEmailed(notif.id);
+                    skipped++;
+                    // The network-wide cap holds every row: nothing further in this pass can send.
+                    if (why === 'global-cap') { stop = true; break; }
+                    continue;
+                }
+                // Quiet hours hold a normal email until the window ends; a critical one breaks through. A window that
+                // cannot be read holds this one email for the next pass, never "no window", and the queue goes on.
+                if (notif.priority !== 'critical' && notifService.inQuietHours) {
+                    let quiet = true;
+                    try { quiet = await notifService.inQuietHours(notif.user_id); } catch { /* unreadable: hold */ }
+                    if (quiet) { skipped++; continue; }
+                }
+                const subject = notif.type === 'STREAM_LIVE'
+                    ? `🔴 ${notif.sender_name || 'A streamer you follow'} is live${notif.message ? ': ' + String(notif.message).slice(0, 80) : ''}`
+                    : `🔥 OpenVibe — ${notif.title}`;
+                tried++;
+                const sent = await this.sendNotificationEmail({
+                    to: notif.email,
+                    username: notif.display_name || notif.username,
+                    subject,
+                    notification: notif,
+                });
+                if (sent) await notifService.markEmailed(notif.id);
+                if (tried >= EMAIL_PAGE) { stop = true; break; }
             }
-            // Quiet hours hold a normal email until the window ends; a critical one breaks through.
-            if (notif.priority !== 'critical' && notifService.inQuietHours && await notifService.inQuietHours(notif.user_id)) {
-                skipped++;
-                continue;
-            }
-            const why = notifService.emailGuard ? await notifService.emailGuard(notif) : null;
-            if (why) {
-                // Caps: leave the row un-emailed only if the cap may lift (it won't for stale/dup).
-                if (why === 'stale' || why === 'dup') await notifService.markEmailed(notif.id);
-                skipped++;
-                continue;
-            }
-            const subject = notif.type === 'STREAM_LIVE'
-                ? `🔴 ${notif.sender_name || 'A streamer you follow'} is live${notif.message ? ': ' + String(notif.message).slice(0, 80) : ''}`
-                : `🔥 OpenVibe — ${notif.title}`;
-            const sent = await this.sendNotificationEmail({
-                to: notif.email,
-                username: notif.display_name || notif.username,
-                subject,
-                notification: notif,
-            });
-            if (sent) await notifService.markEmailed(notif.id);
+            if (pending.length < EMAIL_PAGE) break;
+            after = pending[pending.length - 1];
         }
         if (skipped) console.log(`[Email] ${skipped} notification email(s) held back (quiet hours/stale/dup/caps)`);
     }
@@ -498,18 +564,39 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
         return true;
     }
 
-    async _recordDelivery({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null }) {
+    /**
+     * The accepted send's row and the merge of any report Resend sent before it are one transaction: the email is
+     * one row, or (rolled back) none yet, never the send beside its stand-in failure row. If that transaction fails,
+     * the row is still written on its own (the send is never lost from the log) and the merge is tried once more;
+     * whatever is left, reconcilePending() on the email timer and after each report finishes.
+     */
+    async _recordAccepted(fields) {
+        if (!fields.providerId) return this._recordDelivery(fields);
         try {
-            await this._logDelivery.run(
-                emailType,
-                recipient,
-                subject || null,
-                status,
-                errorMessage,
-                userId,
-                notificationId,
-                metadata ? JSON.stringify(metadata) : null,
-            );
+            await this.db.tx(async () => {
+                await this._logDelivery.run(...this._deliveryArgs(fields));
+                await reconcileReport(this.db, fields.providerId);
+            });
+            return;
+        } catch (err) {
+            console.warn('[Email] Failed to record the send with its early delivery report; recording it alone:', err.message);
+        }
+        try {
+            const kept = await this.db.prepare("SELECT 1 FROM email_delivery_log WHERE provider_id = ? AND email_type NOT LIKE 'webhook:%' LIMIT 1").get(fields.providerId);
+            if (!kept) await this._recordDelivery(fields);
+            await reconcileReport(this.db, fields.providerId);
+        } catch (err) {
+            console.warn('[Email] Early delivery report not applied yet (the sweep retries it):', err.message);
+        }
+    }
+
+    _deliveryArgs({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null, providerId = null }) {
+        return [emailType, recipient, subject || null, status, errorMessage, userId, notificationId, metadata ? JSON.stringify(metadata) : null, providerId];
+    }
+
+    async _recordDelivery({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null, providerId = null }) {
+        try {
+            await this._logDelivery.run(...this._deliveryArgs({ emailType, recipient, subject, status, errorMessage, userId, notificationId, metadata, providerId }));
         } catch (err) {
             console.warn('[Email] Failed to record email delivery log:', err.message);
         }

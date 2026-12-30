@@ -17,6 +17,8 @@ const emailLimits = require('./email-limits');
 
 // Staff and platform notices: never hidden by a block.
 const BLOCK_EXEMPT_CATEGORIES = new Set(['moderation', 'system', 'admin']);
+// One page of the email queue's pending read (getPendingEmails).
+const EMAIL_PAGE = 200;
 
 /** A validation failure the routes answer 400 to. */
 /** The default expiry instant for a type that carries expiryDays: that many days from
@@ -172,7 +174,10 @@ class NotificationService {
                 end_min = excluded.end_min, tz = excluded.tz, updated_at = ov_now()
         `);
 
-        this._getPendingEmails = db.prepare(`
+        // The pending read, one page at a time, critical first. The queue pages on past rows it may not send yet (quiet
+        // hours, a daily cap): a full page of one person's held rows must not keep everyone else's email waiting. The
+        // order has a tie-break on id so the next page starts exactly after the last row of this one.
+        const pendingEmails = (after) => `
             SELECT n.*, u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at FROM notifications n
             JOIN users u ON u.id = n.user_id
             WHERE n.is_emailed = 0 AND n.is_dismissed = 0
@@ -182,8 +187,17 @@ class NotificationService {
             AND (n.priority = 'critical' OR NOT EXISTS (
                 SELECT 1 FROM notification_preferences p
                 WHERE p.user_id = n.user_id AND p.category = n.category AND p.digest IN ('hourly', 'daily', 'weekly')))
-            ORDER BY n.created_at ASC
-            LIMIT 200
+            ${after}
+            -- Critical first: a full page of normal rows held for quiet hours must not keep a critical email waiting.
+            ORDER BY CASE WHEN n.priority = 'critical' THEN 0 ELSE 1 END, n.created_at ASC, n.id ASC
+            LIMIT ${EMAIL_PAGE}
+        `;
+        this._getPendingEmails = db.prepare(pendingEmails(''));
+        this._getPendingEmailsAfter = db.prepare(pendingEmails(
+            "AND (CASE WHEN n.priority = 'critical' THEN 0 ELSE 1 END, n.created_at, n.id) > (?, ?, ?)"));
+        this._pendingEmailNow = db.prepare(`
+            SELECT n.is_emailed, n.is_dismissed, u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at
+              FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.id = ?
         `);
         // Dedupe: an unread go-live from the same streamer within the hour means the viewer
         // already has the alert — reconnects/restarts must not stack ten of them.
@@ -282,20 +296,32 @@ class NotificationService {
         // push channel and quiet hours decide (pushHeld), read now and again by sendPush right before it sends:
         // `pref` above was read before the insert, and a "push off" saved since then must hold this push.
         if (!data.silent) {
-            const held = () => this.pushHeld(data.user_id, category, priority);
-            if (!(await held())) try {
-                const pushService = require('../push/push-service');
-                pushService.sendPush(data.user_id, {
-                    title,
-                    message: data.message,
-                    icon,
-                    url: data.url,
-                    type: data.type,
-                }, { held }).catch(() => {});
-            } catch (_) { /* push module not available */ }
+            await this._pushOnceCommitted(data.user_id, category, priority, { title, message: data.message, icon, url: data.url, type: data.type });
         }
 
         return { id, user_id: data.user_id, type: data.type, category, priority, title, message: data.message, icon, service: data.service, url: data.url, rich_content: data.rich_content, is_read: 0, created_at: createdAt };
+    }
+
+    /**
+     * The browser push for a notification just written, sent only once its row is committed. Called inside a
+     * caller's open transaction (createBulk, an Events delivery), it waits for that commit: a rollback or a
+     * restart before it sends nothing, so a redelivered event pushes nobody twice and nobody is pushed for a
+     * notice that never reaches the bell. Outside one, the row is committed already and it goes now. The
+     * held() check runs at that moment, and again inside sendPush.
+     */
+    async _pushOnceCommitted(userId, category, priority, payload) {
+        const held = () => this.pushHeld(userId, category, priority);
+        const send = async () => {
+            if (await held()) return;
+            try {
+                require('../push/push-service').sendPush(userId, payload, { held }).catch(() => {});
+            } catch (_) { /* push module not available */ }
+        };
+        if (typeof this.db.inTransaction === 'function' && this.db.inTransaction()) {
+            this.db.afterCommit(() => send().catch(() => {}));
+            return;
+        }
+        await send();
     }
 
     /**
@@ -436,10 +462,7 @@ class NotificationService {
             // updates move the badge, they never re-push (M28).
             // The channel is read at dispatch, not from `pref` above (read before the insert).
             if (!resolved && !data.silent) {
-                const held = () => this.pushHeld(userId, category, priority);
-                if (!(await held())) try {
-                    require('../push/push-service').sendPush(userId, { title, message: data.message, icon, url: data.url, type }, { held }).catch(() => {});
-                } catch (_) { /* push module not available */ }
+                await this._pushOnceCommitted(userId, category, priority, { title, message: data.message, icon, url: data.url, type });
             }
             return { notification: this._decorate(inserted), created: true };
         }
@@ -643,14 +666,15 @@ class NotificationService {
      * Whether a browser push for this category is held back, read from the database each time it is asked (at
      * dispatch, never a row read earlier). The person's own "push off" for the category always holds it (the
      * bell still has the notice, as an explicit "email off" does for mail); otherwise quiet hours hold it,
-     * except a critical notice, which breaks through. A choice that cannot be read holds the push.
+     * except a critical notice, which breaks through. A choice or a quiet window that cannot be read holds the
+     * push (the bell has it), as the email queue holds that mail.
      */
     async pushHeld(userId, category, priority) {
         let pref;
         try { pref = await this._getPrefByCategory.get(userId, category); } catch { return true; }
         if (pref && pref.push != null && Number(pref.push) === 0) return true;
         if (priority === PRIORITY.CRITICAL) return false;
-        try { return await this.inQuietHours(userId); } catch { return false; /* no quiet window */ }
+        try { return await this.inQuietHours(userId); } catch { return true; /* unreadable: hold, never "no window" */ }
     }
 
     /**
@@ -755,8 +779,20 @@ class NotificationService {
     // ─── Email Queue ──────────────────────────────────────────
 
     /**\n     * Get notifications that should be emailed.\n     * Now checks ALL un-emailed notifications (not just critical),\n     * because shouldEmail() will filter by user preference.\n     */
-    async getPendingEmails() {
-        return await this._getPendingEmails.all();
+    async getPendingEmails(after = null) {
+        if (!after) return await this._getPendingEmails.all();
+        // The page after `after` (the last row of the previous page), in the same order.
+        return await this._getPendingEmailsAfter.all(after.priority === 'critical' ? 0 : 1, after.created_at, after.id);
+    }
+
+    /**
+     * One pending email's notice and address as they are now (the queue read its list at the start of the run and
+     * sends one after another): null when the notice is gone, mailed, dismissed, or the account has no address.
+     */
+    async pendingEmailNow(id) {
+        const row = await this._pendingEmailNow.get(id);
+        if (!row || Number(row.is_emailed) || Number(row.is_dismissed) || !row.email) return null;
+        return row;
     }
 
     /**
@@ -850,4 +886,4 @@ class NotificationService {
     }
 }
 
-module.exports = { NotificationService, NOTIFICATION_EVENT };
+module.exports = { NotificationService, NOTIFICATION_EVENT, EMAIL_PAGE };

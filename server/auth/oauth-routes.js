@@ -167,8 +167,16 @@ router.get('/authorize', async (req, res) => {
     if (String(req.query.prompt || '') === 'none') {
         const sep = redirect_uri.includes('?') ? '&' : '?';
         try {
-            const { verifySession, setSessionCookies } = require('./session');
-            const have = isExtensionOrigin(req.headers.origin) ? null : (req.cookies?.ov_token || req.cookies?.ov_sso);
+            const { verifySession, setSessionCookies, silentSignInToken, markSsoStale } = require('./session');
+            // A page load without the page cookie but with ov_sso: a sign-out whose ov_sso was left behind. Nobody is
+            // signed in, and ov_sso is marked so /sso/check and every other site's silent sign-in stop taking it.
+            // Marked, not cleared: this answer may land after a sign-in made meanwhile, whose own ov_sso a clear (or a
+            // logged-out login status) would undo. The mark is not bound to this request's ov_sso: landing after a late
+            // /sso/sync answer that wrote another account's ov_sso and its bound mark, a mark for this token would
+            // replace that one and leave that ov_sso signing in (session.js SSO_STALE_MARK). A request whose ov_sso is
+            // marked already is refused and writes nothing.
+            const { token: have, stale } = silentSignInToken(req);
+            if (stale) markSsoStale(res);
             const out = await verifySession(have, { db, publicKey: req.app.locals.publicKey, config: getConfig(req) });
             // A renewal waits on the standing look; the account is checked again after it (a ban meanwhile signs no one in).
             const ok = out.error ? out : out.renew ? await require('./session').readyToRenew(db, out.user, out.decoded) : out;

@@ -4,6 +4,9 @@ const glyphs = require('openvibe-shared/glyphs');
 const pictureSize = require('../../public/js/icon-sizes');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 const sectionIcon = (name) => kit.icon(name, { cls: 'ovk-heading-icon' });
+// The phone FAQ's two drawings, the kit's own, once for all its cards: fourteen copies of the question mark were 2 KB of the page.
+const faqSymbol = (name, id) => kit.icon(name).replace(/<svg[^>]*viewBox="([^"]+)"[^>]*>/, `<symbol id="${id}" viewBox="$1">`).replace('</svg>', '</symbol>');
+const FAQ_SYMBOLS = faqSymbol('chevron', 'faq-c') + faqSymbol('help', 'faq-q');
 const cache = require('openvibe-shared/cache-policy');
 // The openvibe.network home page: the static shell (public/index.html) with the network and the
 // tool catalog rendered into it on the server, so the page is complete without JavaScript and
@@ -48,7 +51,7 @@ const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eig
 const inWords = (n) => WORDS[n] || String(n);
 const ACCOUNT = [
     ['live', 'Go live and keep your VODs', 'Stream from a browser tab, clip the good parts, earn channel points and restream to other platforms.', 'https://openvibe.live/'],
-    ['tools', 'Tool results that stick around', 'Guests keep results for an hour. Signed in, they stay for a day and your recent tools follow you.', 'https://openvibe.tools/'],
+    ['tools', 'Tool results that stick around', 'Results stay for an hour. Signed in, they stay for a day and your recent tools follow you.', 'https://openvibe.tools/'],
     ['account', 'One sign-in', 'Sign in once. Every OpenVibe site recognises you, including the ones you have not visited yet.', '/login'],
     ['theme', 'Themes that follow you', 'Pick or build a theme and every site wears it.', '/themes'],
     ['history', 'History across sites', 'Streams you watched, tools you used and pastes you opened, in one list you control.', '/history'],
@@ -97,15 +100,16 @@ const INTENT_SITE = { vibe: null, paste: 'community', video: 'media-hub', pics: 
 const siteOfIntent = (id) => (Object.prototype.hasOwnProperty.call(INTENT_SITE, id) ? INTENT_SITE[id] : id);
 const fmtVisits = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n));
 /** The intents, most visited first this week; the first five say how many visits. Unknown numbers keep the order. */
-function rankedIntents(popularity) {
+function rankedIntents(popularity, paymentsOpen = false) {
+    const available = paymentsOpen ? INTENTS : INTENTS.filter(([id]) => id !== 'tips' && id !== 'vip');
     const visits = (id) => { const s = siteOfIntent(id); const n = s && popularity ? Number(popularity[s]) : NaN; return Number.isFinite(n) && n > 0 ? n : 0; };
-    if (!popularity) return INTENTS.map((it) => ({ it, n: 0 }));
-    return INTENTS.map((it, i) => ({ it, n: visits(it[0]), i })).sort((a, b) => (b.n - a.n) || (a.i - b.i));
+    if (!popularity) return available.map((it) => ({ it, n: 0 }));
+    return available.map((it, i) => ({ it, n: visits(it[0]), i })).sort((a, b) => (b.n - a.n) || (a.i - b.i));
 }
 
-function intents(catalog, popularity = null) {
+function intents(catalog, popularity = null, paymentsOpen = false) {
     const toolsLine = catalog.tools.length ? `Convert, compress, look up or download: ${catalog.tools.length} tools that just open.` : 'Convert, compress, look up or download: free tools that just open.';
-    const ranked = rankedIntents(popularity);
+    const ranked = rankedIntents(popularity, paymentsOpen);
     return `<ul class="intents" data-ovk-scroll aria-label="What you can do here${popularity ? ', most visited this week first' : ''}">${ranked.map(({ it: [id, fa, verb, line, href, k], n }, pos) => `<li><a class="intent" href="${esc(href)}" data-id="${esc(id)}" data-k="${esc(k)}">${intentTile(id)}<span><b>${esc(verb)}</b><small>${esc(line || toolsLine)}</small>${pos < 5 && n >= 10 ? `<em class="intent-n">${esc(fmtVisits(n))} visits this week</em>` : ''}</span></a></li>`).join('')}</ul>`;
 }
 
@@ -176,6 +180,8 @@ function heroShowcase(a) {
     });
 }
 const BELT_SCRIPT = fs.readFileSync(path.join(__dirname, 'belt-client.js'), 'utf8');
+// The home rests when nobody is there (rest-client.js): inlined at the top of <body>, before the showcase reads it.
+const REST_SCRIPT = fs.readFileSync(path.join(__dirname, 'rest-client.js'), 'utf8');
 /** A static, scrollable list of every open site. The browser may animate copies, never the only links. */
 function belt() {
     const sites = LISTED.filter((site) => site.status === 'open');
@@ -186,7 +192,7 @@ function belt() {
     const half = Math.ceil(sites.length / 2);
     const row = (list, dir) => `<div class="belt-row belt-${dir}"><div class="belt-track">${list.map(tile).join('')}</div></div>`;
     const names = [...new Set([...sites.map(appIcon), ...INTENTS.map(([id]) => intentIcon(id))])];
-    return `${ovIcons.sprite(names)}<div class="belt"><button class="belt-toggle" type="button" aria-controls="home-site-belt" hidden>Pause motion</button><div class="belt-window" id="home-site-belt" role="region" aria-label="Every OpenVibe site" tabindex="0"><div class="belt-lanes">${row(sites.slice(0, half), 'l')}${row(sites.slice(half), 'r')}</div></div></div><script id="home-site-belt-script">${BELT_SCRIPT}</script>`;
+    return `${ovIcons.sprite(names)}<div class="belt" data-ov-fold="belt"><button class="belt-toggle" type="button" aria-controls="home-site-belt" hidden>Pause motion</button><div class="belt-window" id="home-site-belt" role="region" aria-label="Every OpenVibe site" tabindex="0"><div class="belt-lanes">${row(sites.slice(0, half), 'l')}${row(sites.slice(half), 'r')}</div></div></div><script id="home-site-belt-script">${BELT_SCRIPT}</script>`;
 }
 
 const fmtViewers = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
@@ -256,7 +262,7 @@ function rightNow(a) {
         col(a.codes || [], 'Fresh coupon codes', (c) => `<li><a href="${esc(c.url)}">${c.code ? `<code class="now-code">${esc(c.code)}</code>` : ''}<b>${esc(c.title)}</b></a></li>`, 'https://openvibe.coupons/', 'OpenVibe.Coupons'),
         col(a.places || [], 'Places to review', (p) => `<li><a href="${esc(p.url)}"><b>${esc(p.title)}</b><small>${[p.kind ? p.kind[0].toUpperCase() + p.kind.slice(1) : '', p.summary].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.reviews/', 'OpenVibe.Reviews'),
     ].filter(Boolean);
-    return `<section class="sc-sec now" aria-labelledby="h-now"><h2 id="h-now" class="now-title"><span class="now-dot" aria-hidden="true"></span>Right now on OpenVibe</h2>
+    return `<section class="sc-sec now" data-ov-fold="now" aria-labelledby="h-now"><h2 id="h-now" class="now-title"><span class="now-dot" aria-hidden="true"></span>Right now on OpenVibe</h2>
 <p class="sc-lede now-lede">Live streams, new recordings and posts from across OpenVibe, updated every minute.</p>
 ${live.length ? rail('Live now', 'https://openvibe.live/', 'All channels on OpenVibe.Live', live, 'now-live', 'All channels', MARK.live) : quiet}
 ${nowParts([
@@ -287,7 +293,7 @@ function moreParts(parts) {
     const shown = parts.filter(([, , html]) => html);
     if (shown.length < 2) return shown.map(([, , html]) => html).join('\n');
     const items = shown.map(([id, label, html]) => ({ id, label, html: html.replace(/^<section class="([^"]*)" id="([^"]*)"/, '<section class="$1" id="$2" data-more-part') }));
-    return `<div class="more"><h2 class="more-pick-h">${sectionIcon('grid')}More about OpenVibe</h2>\n${showcase.parts({ name: 'more', front: true, label: 'More about OpenVibe', items })}</div>`;
+    return `<div class="more" data-ov-fold="more"><h2 class="more-pick-h">${sectionIcon('grid')}More about OpenVibe</h2>\n${showcase.parts({ name: 'more', front: true, label: 'More about OpenVibe', items })}</div>`;
 }
 
 // The five things people do now (plan L43; designed by Opus 2026-11-11): a ranked list, each row its place, the site's
@@ -319,7 +325,7 @@ function popularNow() {
     const row = (it, i) => `<li><a class="pop-row" href="${esc(it.url)}"><span class="pop-rank" aria-hidden="true">${i + 1}</span>`
         + `<span class="pop-ic" aria-hidden="true">${SITE_BY_ID.get(it.id) ? tileOf(SITE_BY_ID.get(it.id), 36) : icon(it.icon || it.id, 20)}</span>`
         + `<span class="pop-t"><b>${esc(it.name)}</b><small>${esc(it.reason)}</small></span>${popFigure(it)}</a></li>`;
-    return `<section class="sc-sec pop" id="popular" data-source="${esc(p.source)}" aria-labelledby="h-popular"><h2 id="h-popular" class="ovk-titled">${sectionIcon('grid')}Five things people do now</h2><p class="sc-lede">${esc(lede)}</p><ol class="pop-list">${items.map(row).join('')}</ol></section>`;
+    return `<section class="sc-sec pop" id="popular" data-source="${esc(p.source)}" data-ov-fold="popular" aria-labelledby="h-popular"><h2 id="h-popular" class="ovk-titled">${sectionIcon('grid')}Five things people do now</h2><p class="sc-lede">${esc(lede)}</p><ol class="pop-list">${items.map(row).join('')}</ol></section>`;
 }
 
 // The hero's numbers: only what Network read itself within the last minute (server/home/activity.js); a number it
@@ -372,6 +378,7 @@ const CSS = `
 .home-more{margin:14px 0 0;font-size:13.5px}.home-more a{font-weight:600;color:var(--accent-light,#60a5fa);text-decoration:none}
 .now>h2{display:flex;align-items:center;gap:10px}.now-dot{position:relative;width:10px;height:10px;border-radius:50%;background:var(--live-red,#ef4444)}
 .now-dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:rgba(239,68,68,.6);pointer-events:none;animation:now-pulse 2s infinite}
+body.is-resting .now-dot::after{animation:none}
 @keyframes now-pulse{0%{transform:scale(1);opacity:1}70%,100%{transform:scale(3);opacity:0}}
 .now-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));margin-top:14px}
 .now-col{display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:16px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg-secondary,#111826);min-width:0}
@@ -461,14 +468,17 @@ html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 .now:has(#now-tab-recs:checked) [data-now-part]:not([data-now-part="recs"]),.now:has(#now-tab-shots:checked) [data-now-part]:not([data-now-part="shots"]),.now:has(#now-tab-posts:checked) [data-now-part]:not([data-now-part="posts"]){display:none}
 .now .now-block[data-now-part],.now .now-grid[data-now-part]{margin-top:14px}
 }
-.now-pick,.more-pick,.more-pick-h{display:none}
+.now-pick,.more-pick{display:none}
+/* On a wide page each part has its own heading. Hide the umbrella heading (including the kit's icon-heading
+   display rule), leaving no gap. On a phone it still names the tabs. */
+.more[data-ov-fold]>h2.more-pick-h{display:none}
 @media (max-width:600px){
 .now-pick,.more-pick{display:flex;gap:8px;overflow-x:auto;margin:22px -16px 0;padding:2px 16px 4px;scrollbar-width:none;overscroll-behavior-x:contain}.now-pick::-webkit-scrollbar,.more-pick::-webkit-scrollbar{display:none}
 .now-pick a,.more-pick a{display:inline-flex;align-items:center;flex:none;min-height:44px;padding:0 15px;border-radius:999px;border:1px solid var(--border,rgba(255,255,255,.1));color:var(--text-secondary,#a8b3c4);font-size:13.5px;font-weight:650;white-space:nowrap;text-decoration:none}
 .now-pick a:hover,.now-pick a:focus-visible,.more-pick a:hover,.more-pick a:focus-visible{color:var(--text-primary,#e6edf7);border-color:var(--accent,#3b82f6)}
 .now-pick a:focus-visible,.more-pick a:focus-visible{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
 .now .now-block[data-now-part],.now .now-grid[data-now-part]{margin-top:22px}
-.more-pick-h{display:block;margin:40px 0 0;padding:0 16px;font-size:clamp(1.25rem,5vw,1.5rem);font-weight:800;letter-spacing:-.02em}.more-pick{margin:10px 0 0;padding:2px 16px 4px}
+.more[data-ov-fold]>h2.more-pick-h{display:flex;margin:40px 0 0;padding:0 16px;font-size:clamp(1.25rem,5vw,1.5rem);font-weight:800;letter-spacing:-.02em}.more-pick{margin:10px 0 0;padding:2px 16px 4px}
 [data-now-part],[data-more-part]{scroll-margin-top:72px}
 }
 .now-code{display:inline-block;margin:0 0 3px;padding:1px 7px;border-radius:6px;border:1px dashed var(--accent,#3b82f6);color:var(--accent-light,#60a5fa);font:700 12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.3px}
@@ -508,9 +518,33 @@ html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 .net-num a:hover,.net-num a:focus-visible{border-color:var(--accent,#3b82f6);outline:0}
 .net-num b{font-size:24px;font-weight:800;letter-spacing:-.5px;line-height:1.15;color:var(--text-primary,#e6edf7)}
 .net-num span{font-size:12.5px;color:var(--text-secondary,#a8b3c4);line-height:1.35}.net-num small{display:block;color:var(--text-muted,#7d8aa0);font-size:12px}
-.faq-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));margin-top:4px}
+/* A wide window reads all the questions and answers at once; a narrow window has the same words in native
+   disclosures. Only one representation is in the rendered/accessibility tree, including without scripts. The
+   phone's copy has the hidden attribute in the markup, so the text version of the page (/index.md) has every question once. */
+.faq-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));margin:4px 0 0}
+.faq-grid--phone{display:none}
 .faq-item{padding:16px 18px;border-radius:16px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg-secondary,#101828)}
-.faq-item h3{font-size:15.5px;margin:0 0 6px;line-height:1.35}.faq-item p{margin:0;color:var(--text-secondary,#a8b3c4);font-size:14px;line-height:1.55}
+.faq-item h3,.faq-item dt{font-size:15.5px;font-weight:700;margin:0;line-height:1.35}
+.faq-item p{margin:0;color:var(--text-secondary,#a8b3c4);font-size:14px;line-height:1.55}
+/* Columns, not rows: an answer of three lines beside one of eleven leaves no hole, each card ends where its text ends. */
+.faq-grid--wide{display:block;columns:3 300px;column-gap:12px}.faq-grid--wide>.faq-item{break-inside:avoid;margin:0 0 12px}.faq-grid--wide dt{margin:0 0 6px}
+.faq-item dd{margin:0}
+@media (max-width:600px){
+.faq-grid--wide{display:none}.faq-grid--phone,.faq-grid--phone[hidden]{display:grid!important;grid-template-columns:minmax(0,1fr);align-items:start}
+.faq-grid--phone>.faq-item{padding:0}
+.faq-item>summary{box-sizing:border-box;width:100%;padding:16px 18px;gap:10px}
+.faq-item>summary h3{flex:1;min-width:0;overflow-wrap:anywhere}
+.faq-chevron{flex:none;width:20px;height:20px;color:var(--ovk-muted,var(--text-secondary,#a8b3c4));transition:transform var(--ov-dur-3,.34s) var(--ov-ease-spring,cubic-bezier(.2,.9,.25,1.2))}
+.faq-item[open]>summary{padding-bottom:8px}
+.faq-item[open]>summary>.faq-chevron{transform:rotate(90deg);color:var(--ovk-accent,var(--accent,#3b82f6))}
+.faq-grid--phone>.faq-item>p{padding:0 18px 16px}
+.faq-item>summary:focus-visible{outline:2px solid var(--ovk-accent,var(--accent,#3b82f6));outline-offset:-2px;border-radius:16px}
+@supports selector(:has(*)){.faq-item:has(>summary:focus-visible){outline:2px solid var(--ovk-accent,var(--accent,#3b82f6));outline-offset:-2px}.faq-item:has(>summary:focus-visible)>summary{outline:none}}
+html[data-ov-motion=off] .faq-chevron{transition:none}
+html[data-ov-motion=reduced] .faq-chevron{transition-duration:.15s}
+@media (prefers-reduced-motion:reduce){html:not([data-ov-motion=on]) .faq-chevron{transition:none}}
+@media (forced-colors:active){.faq-chevron,.faq-item[open]>summary>.faq-chevron{color:CanvasText;forced-color-adjust:none}}
+}
 ${icons.CSS}
 /* Touch targets on phones (fleet audit, 2026-10-29): touch pointers only. */
 @media (pointer: coarse) {
@@ -535,7 +569,7 @@ const chips = (list, cls = '') => (list.length ? `<ul class="home-chips${cls ? `
 // The questions on the page, which its FAQPage JSON-LD repeats word for word: the network's own (its Contracts site
 // block, the same answers OpenVibe.Help shows) after the few that only the front door answers.
 const FRONT_FAQ = [
-    { q: 'Do I need an account to use OpenVibe?', a: 'No. Watching streams, the tools, pastes, the wiki and the blog all work as a guest. An account keeps what should last: your history, themes, VODs and notifications.' },
+    { q: 'Do I need an account to use OpenVibe?', a: 'No. Watching streams, the tools, pastes, the wiki and the blog all work without one. An account keeps what should last: your history, themes, VODs and notifications.' },
     { q: 'Is OpenVibe open source?', a: 'Yes. Every OpenVibe service is open source under the OpenVibers organization on GitHub, so anyone can read exactly what it does, check it and help improve it.' },
     // 12-12 (the owner: "make sure we're clear, transparent … we are the good guys"): the two questions a stream's chat
     // asked, answered where everyone starts (and in the page's FAQPage data). The long answer is How OpenVibe works.
@@ -591,7 +625,7 @@ ${fams.length ? `<details class="home-fold"><summary>Every kind of tool<span>${e
     // What signing in adds: one list, a line each (cards made it two screens on a phone).
     // Each row draws its glyph by its own name (live, tools, …): icon() is the shared icons' resolver, which reads
     // "ov:live" as the OpenVibe V, so the six rows all wore the same V (plan new 148). The kit's own icon() takes ov:.
-    const account = `<section class="sc-sec" id="account" aria-labelledby="h-account"><h2 id="h-account" class="ovk-titled">${sectionIcon('members')}What signing in adds</h2><p class="sc-lede">You can use almost everything as a guest. An account is for the things that need to remember you, and it works on every OpenVibe site the moment you arrive.</p>
+    const account = `<section class="sc-sec" id="account" aria-labelledby="h-account"><h2 id="h-account" class="ovk-titled">${sectionIcon('members')}What signing in adds</h2><p class="sc-lede">You can use almost everything without an account. An account is for the things that need to remember you, and it works on every OpenVibe site the moment you arrive.</p>
 <ul class="home-rows">${ACCOUNT.map(([ic, title, text, href]) => `<li><a href="${esc(href)}">${icon(ic, 22)}<span><b>${esc(title)}</b><small>${esc(text)}</small></span></a></li>`).join('')}</ul></section>`;
     // The sites still to open stay a quiet row of chips, not cards: they are addresses, not places to go yet.
     const soon = SOON.length ? `<section class="sc-sec" id="soon" aria-labelledby="h-soon"><h2 id="h-soon" class="ovk-titled">${sectionIcon('grid')}Opening next</h2><p class="sc-lede">${esc(inWords(SOON.length))} more addresses are staked out. Each one opens when it is good enough to use daily, and your account will already work there.</p>
@@ -607,12 +641,14 @@ ${chips(SOON.map((site) => [`https://${site.host}/`, site.tagline, site.icon, si
         ],
     }), '<p class="home-more">Machine-readable: <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="https://openvibe.tools/llms.txt">openvibe.tools/llms.txt</a> · <a href="/agents">For AI agents</a></p>');
     const dev = `<section class="sc-sec home-dev" id="developers" aria-label="For developers"><details class="home-fold"><summary>For developers and crawlers<span>API, SDK, llms.txt, source</span></summary>${devCards.replace(/^<section[^>]*>/, '<div>').replace(/<\/section>$/, '</div>')}</details></section>`;
+    const questions = faqPairs();
     const faq = `<section class="sc-sec" id="faq" aria-labelledby="h-faq"><h2 id="h-faq" class="ovk-titled">${sectionIcon('help')}Questions people ask</h2><p class="sc-lede">The short answers. Every OpenVibe site has its own page of answers on OpenVibe.Help.</p>
-<div class="faq-grid">${faqPairs().map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3></summary><p>${esc(p.a)}</p></details>`).join('')}</div><p class="home-more"><a href="https://openvibe.help/sites/openvibe.network">More answers about your account on OpenVibe.Help ${arrowRight}</a></p></section>`;
+<svg style="position:absolute;width:0;height:0" aria-hidden="true">${FAQ_SYMBOLS}</svg><div class="faq-grid faq-grid--phone" hidden>${questions.map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled"><svg class="ovk-i ovk-heading-icon" aria-hidden="true"><use href="#faq-q"/></svg>${esc(p.q)}</h3><svg class="ovk-i faq-chevron" aria-hidden="true"><use href="#faq-c"/></svg></summary><p>${esc(p.a)}</p></details>`).join('')}</div>
+<dl class="faq-grid faq-grid--wide">${questions.map((p) => `<div class="faq-item"><dt>${esc(p.q)}</dt><dd><p>${esc(p.a)}</p></dd></div>`).join('')}</dl><p class="home-more"><a href="https://openvibe.help/sites/openvibe.network">More answers about your account on OpenVibe.Help ${arrowRight}</a></p></section>`;
     return `<style>${CSS}</style>
 ${rightNow(act)}
 ${popularNow()}
-${foldSites(sites)}
+${foldSites(sites).replace(/^(<section [^>]*?id="network")/, '$1 data-ov-fold="network"')}
 ${moreParts([['tools', 'Tools', tools], ['account', 'Your account', account], ['soon', 'Opening next', soon], ['faq', 'Questions', faq], ['developers', 'Developers', dev]])}`;
 }
 
@@ -628,6 +664,13 @@ function summaryOf(catalog) {
     });
 }
 
+// What is far below the first screen is drawn when the reader gets near it (openvibe-shared ov-fold-first.js, its
+// docs/fold.md). 12-29, openvibe.network at 390 px with the processor 4x slower: 3.8 s of style work in the first 8 s,
+// 1.1 s of it the belt of sites two screens down, 0.4 s the sections under the hero. The belt and those sections are
+// blocks (data-ov-fold) of the page's root (public/index.html); the HTML stays whole for crawlers and readers without
+// scripts, and what is on the first screen opens before it is painted. A Shared without the part folds nothing.
+const FOLD_FIRST = (() => { try { require.resolve('openvibe-shared/ov-fold-first'); return require('openvibe-shared/serve').url('ov-fold-first.js'); } catch { return ''; } })();
+
 let pageCache = { key: '', html: '', etag: '' };
 // releaseId: the served release (server/index.js release.release), the boost marker; it keys the cache so a deploy changes the ETag.
 /**
@@ -639,12 +682,12 @@ function withSameAs(html) {
     return html.replace(/("@id":"https:\/\/openvibe\.network\/#org"[^]*?"sameAs":)\[[^\]]*\]/, (_, head) => `${head}${JSON.stringify(SAME_AS)}`);
 }
 
-function render({ releaseId = '' } = {}) {
+function render({ releaseId = '', paymentsOpen = false } = {}) {
     const { catalog } = toolsCatalog.peek();
     const act = activity.peek();
     const popular = homePopular.peek();
     const stat = fs.statSync(SHELL);
-    const key = `${stat.mtimeMs}:${catalog.updated}:${catalog.tools.length}:${act.version}:${popular.source}:${popular.generated_at || ''}:${(popular.items || []).map((i) => i.id).join(',')}:${releaseId}:${activity.liveNow(act)}`;
+    const key = `${stat.mtimeMs}:${catalog.updated}:${catalog.tools.length}:${act.version}:${popular.source}:${popular.generated_at || ''}:${(popular.items || []).map((i) => i.id).join(',')}:${releaseId}:${activity.liveNow(act)}:${paymentsOpen}`;
     if (pageCache.key === key) return pageCache;
     // The network as one entity (SEO-31): a WebSite whose sitelinks search is the network's own search service, so a
     // search box in a Google result searches OpenVibe rather than the wider web. The description is true of today.
@@ -660,14 +703,14 @@ function render({ releaseId = '' } = {}) {
     // its last cascade position without duplicating that block in every page.
     const appCss = ovIcons.APP_CSS || '', fullCss = ovIcons.CSS || '';
     const iconCss = (appCss && fullCss.startsWith(appCss) ? fullCss.slice(appCss.length) : fullCss) + appCss;
-    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'), { iconSizes: false })).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${iconCss}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${summary.head}\n${boost.meta(releaseId)}\n</head>`);
+    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'), { iconSizes: false })).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity, paymentsOpen)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replace('<!--OV:REST-->', () => `<script id="home-rest-script">${REST_SCRIPT}</script>`).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${iconCss}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${FOLD_FIRST ? `<script src="${FOLD_FIRST}"></script>\n` : ''}${summary.head}\n${boost.meta(releaseId)}\n</head>`);
     pageCache = { key, html, etag: '"' + crypto.createHash('sha1').update(html).digest('base64url').slice(0, 20) + '"' };
     return pageCache;
 }
 
-function sendHome(req, res, { releaseId = '' } = {}) {
+async function sendHome(req, res, { releaseId = '', paymentsOpen = async () => false } = {}) {
     toolsCatalog.getCatalog().catch(() => {});     // refresh in the background; this response uses what is known now
-    const page = render({ releaseId });
+    const page = render({ releaseId, paymentsOpen: await paymentsOpen() });
     res.set('Content-Type', 'text/html; charset=utf-8');
     res.set('Cache-Control', cache.htmlHeaders({ maxAge: 120 }));
     res.set('ETag', page.etag);
@@ -734,7 +777,7 @@ function llmsTxt() {
             // The JSON an agent came for is a main section, not something to skip (AGT-5 review).
             { title: 'Machine-readable', links: [
                 { title: 'Open stats (JSON): every site\'s numbers', url: 'https://openvibe.network/api/v1/stats' },
-                { title: 'Trust signals (developer docs)', url: 'https://openvibe.network/docs/trust-signals', note: 'privacy-limited account and guest trust signals, API examples and fields' },
+                { title: 'Trust signals (developer docs)', url: 'https://openvibe.network/docs/trust-signals', note: 'privacy-limited account and anon trust signals, API examples and fields' },
                 { title: 'The composer\'s Frame (developer docs)', url: 'https://openvibe.network/docs/frame', note: 'GET /api/frame/choices for the model sheet (Exchange prices, speed and pages), POST /api/frame/ask for an answer with citations streamed as AG-UI on GET /api/v1/runs/:id/events, GET /api/frame/commands for the / menu and GET /api/frame/mentions for the @ menu' },
                 { title: 'OpenVibe Connect MCP', url: 'https://connect.openvibe.network/mcp', note: 'includes network.person_page.read and network.my_trust.read' },
                 { title: 'Tool catalog (JSON)', url: 'https://openvibe.tools/api/catalog.json' },
@@ -793,4 +836,4 @@ function llmsFullTxt({ baseUrl = 'https://openvibe.network', pageText = LLMS_PAG
     return first >= 0 ? full.slice(0, first + 1) + block + full.slice(first + 1) : block + full;
 }
 
-module.exports = { SAME_AS, withSameAs, sendHome, render, llmsTxt, llmsFullTxt, commandLineBlock, LLMS_FULL_MAX_BYTES, INTENTS };
+module.exports = { FOLD_FIRST, SAME_AS, withSameAs, sendHome, render, llmsTxt, llmsFullTxt, commandLineBlock, LLMS_FULL_MAX_BYTES, INTENTS };

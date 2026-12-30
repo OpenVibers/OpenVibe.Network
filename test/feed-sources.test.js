@@ -11,6 +11,8 @@ const A = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7W';
 function fakeFetch(routes) {
     return async (url) => {
         const u = String(url);
+        // Live shows every ended stream here (which it hides: feed-ended-streams.test.js).
+        if (u.includes('/api/streams/shown?ids=') && !routes['/api/streams/shown']) return { ok: true, status: 200, async json() { return { shown: new URL(u).searchParams.get('ids').split(',').map(Number), hidden: [], unknown: [] }; } };
         for (const [needle, body] of Object.entries(routes)) {
             if (u.includes(needle)) return { ok: true, status: 200, async json() { return typeof body === 'function' ? body(u) : body; },
                 async text() { return typeof body === 'function' ? body(u) : (typeof body === 'string' ? body : JSON.stringify(body)); } };
@@ -217,7 +219,21 @@ function fakeFetch(routes) {
         { host: 'openvibe.network', who: 'ai_crawler', agent: 'ClaudeBot', requests: 3 }, { host: 'openvibe.media', who: 'script', agent: 'Node.js', requests: 40 }] },
     '/api/v1/stats': { totals: { pageviews: 363633, change_pct: 44, sites_open: 56, accounts: 506 }, pageviews_daily: [{ day: DAY, n: 2031 }], accounts: { daily: [{ day: DAY, n: 9 }] }, live: { live_now: 2 } } },
         { snapshot: () => ({ members: new Map([[A, { at: NOW, site: 'live' }]]), guests: 3 }), today: () => ({ day: DAY, members: 40, guests: 1200 }) });
+    // Signed in today are today's heartbeats (frame/people-counts.js): the memory's 40 ids cannot tell a test account apart.
+    const SIGNED = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V8Y';
+    await db.prepare("INSERT INTO users (username, password_hash, subject_id) VALUES ('peakperson', 'x', ?)").run(SIGNED);
+    await db.prepare('INSERT INTO person_presence (subject_id, last_heartbeat_at, updated_at) VALUES (?, ?, ?)').run(SIGNED, new Date(NOW).toISOString(), new Date(NOW).toISOString());
     assert.strictEqual(await src.samplePeak(), 1);
+    // A restart empties the memory; the stored anons and heartbeats still say how many people came today.
+    const NEXT = NOW + 86400000; const nextDay = new Date(NEXT).toISOString().slice(0, 10); const beatAt = new Date(NEXT).toISOString();
+    await db.prepare("INSERT INTO frame_visitors (day, host, v) VALUES (?, '*guests', 'a'), (?, '*guests', 'b'), (?, '*guests', 'c')").run(nextDay, nextDay, nextDay);
+    const TODAY_PERSON = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V8Z';
+    await db.prepare("INSERT INTO users (username, password_hash, subject_id) VALUES ('todayperson', 'x', ?)").run(TODAY_PERSON);
+    await db.prepare('INSERT INTO person_presence (subject_id, last_heartbeat_at, updated_at) VALUES (?, ?, ?)').run(TODAY_PERSON, beatAt, beatAt);
+    await createFeedSources({ db, now: () => NEXT, log: { warn() {} }, presence: { snapshot: () => ({ members: new Map(), guests: 1 }), today: () => ({ day: nextDay, members: 0, guests: 1 }) } }).samplePeak();
+    assert.deepStrictEqual({ ...(await db.prepare('SELECT members_day, guests_day FROM feed_peaks WHERE day = ?').get(nextDay)) }, { members_day: 1, guests_day: 3 });
+    await db.prepare('DELETE FROM feed_peaks WHERE day = ?').run(nextDay);
+    await db.prepare('DELETE FROM users WHERE subject_id = ?').run(TODAY_PERSON);
     assert.ok(await src.reportCard() >= 1);
     const report = (await rows()).find((r) => r.kind === 'report');
     assert.match(report.title, /people online|page views/);
@@ -228,7 +244,7 @@ function fakeFetch(routes) {
     assert.doesNotMatch(peakRow.title, /UTC/);
     const stat = typeof peakRow.stat === 'string' ? JSON.parse(peakRow.stat) : peakRow.stat;
     assert.ok(Number.isFinite(Date.parse(stat.at)), 'the moment, for the reader\'s clock');
-    assert.deepStrictEqual(stat.facts, [{ label: 'people today', n: 1240 }, { label: 'signed in today', n: 40 }, { label: 'page views today', n: 2031 }, { label: 'new accounts today', n: 9 }, { label: 'live now', n: 2 }]);
+    assert.deepStrictEqual(stat.facts, [{ label: 'people today', n: 1201 }, { label: 'signed in today', n: 1 }, { label: 'page views today', n: 2031 }, { label: 'new accounts today', n: 9 }, { label: 'live now', n: 2 }]);
     const peakCard = require('../server/feed/card').cardOf(peakRow);
     // Where people are now (11-14): the online count and the sites they are on.
     const whereRow = (await rows()).find((r) => r.source_type === 'where');
@@ -238,7 +254,7 @@ function fakeFetch(routes) {
     assert.strictEqual((typeof whereRow.counts === 'string' ? JSON.parse(whereRow.counts) : whereRow.counts).people, 6, "the tile's number is the total");
     const whereStat = typeof whereRow.stat === 'string' ? JSON.parse(whereRow.stat) : whereRow.stat;
     assert.deepStrictEqual(whereStat.facts[0], { label: 'on Live', n: 1 }, 'a site and how many are on it');
-    assert.deepStrictEqual(peakCard.stat.facts[0], { label: 'people today', n: 1240 });
+    assert.deepStrictEqual(peakCard.stat.facts[0], { label: 'people today', n: 1201 });
 
     // 12-26 (the owner: "broke … fix the page views"): Report left its totals empty, and the card said "Page views, 30 days:
     // 0 · +0% on the 30 days before". A number Report does not say is left out: no zero, no change, and the card keeps the last one.

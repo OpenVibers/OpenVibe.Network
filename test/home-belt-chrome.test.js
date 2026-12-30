@@ -46,6 +46,11 @@ function still(x, pageFit = true) {
     assert.ok(x.moving.every(a => a === 'none'), 'no motion');
     assert.equal(x.overflow, 'auto');
 }
+// The belt is about two screens down: on a fresh visit it is folded until the reader gets near it (server/home/render.js
+// FOLD_FIRST, openvibe-shared docs/fold.md), so each visit goes near it first, as a reader does. Its place is kept folded.
+const near = (p) => p.evaluate(`new Promise((done) => { const belt = document.querySelector('.belt');
+    belt.scrollIntoView({ block: 'center', behavior: 'instant' });
+    if (window.OVFold) OVFold.opened(belt).then(() => done(true)); else done(true); })`);
 async function showBelt(p) {
     // A fresh visit can put the belt below the taller showcase. Position the
     // page vertically before asking Chromium to deliver pointer input.
@@ -135,7 +140,7 @@ async function checkDirectory(p) {
         // check both widths in parallel (within a width the scenarios stay sequential, as before).
         const checkWidth = async (width) => {
             const p = await h.openPage(b, await b.newContext(), { width, height: 900 });
-            const go = () => p.goto(`${t.base}/`, { maxMs: 20000 });
+            const go = async () => { await p.goto(`${t.base}/`, { maxMs: 20000 }); await near(p); };
             await go();
             await h.eventually(async () => assert.equal((await p.evaluate(snapshot)).copies, 2), { timeout: 8000 });
             const moving = await showBelt(p);
@@ -183,6 +188,7 @@ async function checkDirectory(p) {
             const r = await h.openPage(b, await b.newContext(), { width, height: 900 });
             await r.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
             await r.goto(`${t.base}/`, { maxMs: 20000 });
+            await near(r);
             await h.eventually(async () => {
                 const reduced = await r.evaluate(snapshot);
                 still(reduced); assert.equal(reduced.controlHidden, true);

@@ -216,6 +216,8 @@
                 <input type="url" id="avatar-source" placeholder="Or paste a picture link" aria-label="A picture link" style="flex:1;min-width:200px" autocomplete="off" spellcheck="false">
                 <button type="button" class="btn" id="avatar-save">Use this link</button>
             </div>
+            <label style="display:flex;align-items:center;gap:10px;min-height:44px;margin-top:12px"><input type="checkbox" id="avatar-share-pics" disabled> Also show my new profile pictures on OpenVibe.Pics</label>
+            <p class="muted" style="margin:4px 0">On by default for pictures that already go to the public feed. The same picture, comments, likes and views appear on both sites. Private profile pictures stay private. Switching this off removes the current shared picture from both places.</p>
             <div id="avatar-msg" class="muted" role="status" style="margin-top:8px;min-height:1.2em"></div>
         </div>
         <section class="card" id="username" aria-labelledby="username-title" hidden>
@@ -465,9 +467,15 @@
                 <label class="hist-pause"><input type="checkbox" id="hist-private" onchange="toggleHistoryPrivacy(this, 'keep_private')"> Keep private pages</label>
                 <label class="hist-pause"><input type="checkbox" id="hist-mature" onchange="toggleHistoryPrivacy(this, 'keep_mature')"> Keep mature pages</label>
                 <button class="btn btn-small btn-danger" onclick="clearHistory()" title="Delete the whole timeline"><i class="fa-solid fa-trash"></i> Clear</button>
+                <span id="hist-ai-row" class="hist-ai" hidden>
+                    <label class="hist-pause" title="Only kinds and titles go to OpenVibe.AI: no addresses, searches, private or mature pages."><input type="checkbox" id="hist-ai" onchange="toggleHistoryAi(this)"> Let AI look at my recent visits (not private or mature pages)</label>
+                    <button class="btn btn-small" id="hist-ai-go" onclick="historyAnalysis()">Ask AI</button>
+                </span>
             </div>
             <p id="hist-agents-note" class="hist-agents-note" role="status" hidden></p>
+            <p id="hist-ai-note" class="hist-agents-note" role="status" hidden></p>
             <p id="hist-summary" role="status" hidden></p>
+            <div id="hist-ai-out" class="hist-ai-out" role="status" hidden></div>
             <div id="hist-list"><div class="loading-spinner"><span class="ov-mark" data-state="busy" data-size="32" aria-hidden="true"></span></div></div>
             <div class="btn-row" id="hist-more-row" style="display:none;margin-top:10px"><button class="btn" onclick="loadHistory(true)">Load more</button></div>
         </div>
@@ -568,7 +576,20 @@
             <div id="approvals-list" aria-live="polite">
                 <!-- Populated by JS (my/approvals.js) -->
             </div>
+            <h4 class="grants-head">Allowed without asking</h4>
+            <p class="grants-note">What you let run without asking again, where it runs and what it may do. Revoke one and it asks you next time.</p>
+            <div id="grants-list" aria-live="polite"></div>
         </div>
+        <!-- App access requests (plan new 328): only for an owner or admin of a developer project, from
+             /admin/review/count?only=grants (my/approvals.js). The decisions are made in the review queue. -->
+        <section class="card" id="app-access-card" aria-labelledby="app-access-title" hidden>
+            <h3 id="app-access-title"><span class="icon"><i class="fa-solid fa-key"></i></span> App access requests</h3>
+            <p id="app-access-text" role="status" aria-live="polite"></p>
+            <div class="btn-row">
+                <a class="btn btn-primary" id="app-access-open" href="/admin/review#rq-grants">Open the review queue</a>
+                <button type="button" class="btn btn-outline" id="app-access-retry" hidden>Try again</button>
+            </div>
+        </section>
     </div>
 
     <!-- Apps Section (Compute plan E7): the apps a person's agents act in, with their own keys. -->

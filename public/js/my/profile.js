@@ -139,24 +139,29 @@ async function loadUser() {
             currentUser = data.user;
             myPageAccount = { active, token: authToken, userId: String(data.user.id) };
             if (typeof aiActivityPageReady === 'function') aiActivityPageReady();
+            if (typeof appAccessPageReady === 'function') appAccessPageReady();
             loadQrSignin(data.features);
             renderHeader(data.user);
             renderProfile(data.user);
             renderAccountId(data.user);
             startUsernameEditor(data.user);
-            loadStanding();
-            loadThemes(); loadThemeSubmissions();
-            loadAccounts();
-            renderExport(); renderDeletion();
-            loadConsent();
-            loadLabelPrefs();
-            loadNotifPrefs(); loadQuietHours();
-            loadLinked();
-            loadSignInMethods();
-            loadSecurityCards();
-            loadAnonInfo();
-            loadEmailStatus();
-            loadRecentTools();
+            myPageReads = Promise.allSettled([
+                loadStanding(),
+                loadThemes(), loadThemeSubmissions(),
+                loadAccounts(),
+                renderExport(), renderDeletion(),
+                loadConsent(),
+                loadLabelPrefs(),
+                loadNotifPrefs(), loadQuietHours(),
+                loadLinked(),
+                loadSignInMethods(),
+                loadAnonInfo(),
+                loadEmailStatus(),
+                loadRecentTools(),
+            ]);
+            // Security's cards read when that section is shown (security.js loadSecuritySection), not with all of the
+            // above. Opened already (the address named it, or a tap before this account answered): start it now.
+            if (document.getElementById('sec-security')?.classList?.contains('active')) loadSecuritySection();
 
             // Init navbar
             OpenVibeNavbar.init({ service: 'network', notificationsRealtime: true, token: authToken, user: currentUser, menu: OV_WALLET_MENU, links: OV_PAGE_LINKS, ...OV_NAV_AUTH });
@@ -317,6 +322,30 @@ function renderAccountId(user) {
 (function () {
     const save = document.getElementById('avatar-save'), clear = document.getElementById('avatar-clear'), src = document.getElementById('avatar-source'), msg = document.getElementById('avatar-msg'), prev = document.getElementById('avatar-preview');
     if (!save) return;
+    const share = document.getElementById('avatar-share-pics');
+    if (share) {
+        apiFetch('/api/profile/avatar/sharing').then((data) => { share.checked = data.share; share.disabled = false; })
+            .catch(() => { msg.textContent = 'Picture sharing could not be loaded. Refresh to change it.'; });
+        share.addEventListener('change', async () => {
+            const chosen = share.checked;
+            share.disabled = true;
+            try {
+                await apiFetch('/api/profile/avatar/sharing', { method: 'PUT', body: JSON.stringify({ share: chosen }) });
+                msg.textContent = chosen ? 'New public profile pictures will also appear on OpenVibe.Pics.' : 'Sharing is off. The current shared picture has left both public pages.';
+            } catch {
+                try {
+                    const confirmed = await apiFetch('/api/profile/avatar/sharing');
+                    share.checked = confirmed.share;
+                    msg.textContent = confirmed.share === chosen ? 'Sharing setting saved.' : 'Sharing could not be saved. Try again.';
+                } catch {
+                    share.indeterminate = true;
+                    msg.textContent = 'Could not confirm the sharing setting. Refresh before changing it again.';
+                    return;
+                }
+            }
+            share.disabled = false;
+        });
+    }
     const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) { prev.src = avatarSrc(currentUser, 96); prev.onerror = () => { prev.src = avatarPlaceholder(currentUser, 96); }; } };
     const refreshSavedAccountPhoto = (url) => {
         try {

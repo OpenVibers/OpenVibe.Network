@@ -48,7 +48,19 @@ A new project is `sandbox` only. Staff switch it to `sandbox+production`, which 
 - **The sandbox allowance** is added to the allowance for **sandbox apps only**, in every project, without a staff decision. It comes from `DEV_SANDBOX_ALLOWANCE`. When that is unset, the code default is `media.object.upload`, `media.object.read`, `media.object.list`, `media.object.delete`, `events.app.publish`, `events.app.read`, `events.app.subscribe`, `tools.job.create`, `tools.job.read`, `tools.job.cancel`, `tools.tool.read`, `tools.tool.run`, `services.release.manage`, `ai.app.run`, `quest.app_quest.manage`, `play.title.manage`, `play.result.write` and `play.player.read` (`server/developer/policy.js` holds the list). Only `public` + `active` capabilities of the installed openvibe-contracts catalog count. `partner`, `first-party`, `internal` and unknown ids are dropped. The three `events.app.*` ids are defined from openvibe-contracts v0.28.0 (Network pins v0.107.0); with an older release they would be left out. `media.object.list` and `media.object.delete` (Media's list and delete verbs, WS-G task 2) are left out the same way until the pinned release defines them; until then a sandbox app's upload and read grants cover them at Media. The project view and `GET /catalog` show it as `sandbox_allowance`. Production apps never use it.
 - **A grant never exceeds the allowance** (for a sandbox app: allowance ∪ sandbox allowance). It is checked in three places. Approval refuses with `403 grant.beyond_allowance`. Shrinking the allowance revokes approved grants, and denies requested ones, that fall outside it. A sandbox app's grant that is still inside the sandbox allowance is kept. Token issuance intersects approved grants with the current allowance and with the current grantability.
 - A developer's grant request waits in `requested`. When an owner or admin makes the request and the capability is inside the allowance, it is approved at once.
-- `GET /api/v1/projects/catalog` lists what could ever be granted.
+- `GET /api/v1/projects/catalog` lists what could ever be granted, with `contracts_version` (the installed openvibe-contracts release every answer here comes from) and, per capability, `sensitive`: the contract's own mark for a consequential call (publish, delete, charge, …). It is never guessed from the id: `trade.alert.delete` is not sensitive and `blog.post.publish` is, because their contracts say so.
+
+### What a grant row says
+
+Each grant (`GET`, request, approve, deny and revoke of `/:project/apps/:app/grants`) carries three labels worked out when it is read, from the installed contracts and the app and project as they are then. Nothing is stored, so rows made before the labels existed read the same way.
+
+| Field | Meaning |
+|---|---|
+| `sensitive` | the catalog's mark for the capability; `null` when the installed catalog no longer knows it (unknown, never read as safe) |
+| `in_tokens` | whether an app token minted now from `/oauth/token` (client credentials or authorization code) carries it. `approved` is the decision; `in_tokens` is what the app can do with it now |
+| `held_back` | for an approved grant that is not in tokens, why: `app.revoked`, `app.no_credential` (a confidential app whose every secret is revoked or expired: both OAuth flows answer `401 invalid_client`; a new secret from rotate brings it back), `project.archived`, `project.environment_not_enabled`, `audience.sandbox_off`, `grant.not_grantable`, `grant.unknown_capability`, `grant.audience_changed` or `grant.beyond_allowance` (for example a sandbox allowance shrunk by `DEV_SANDBOX_ALLOWANCE`, which leaves rows `approved`); otherwise `null` |
+
+`/oauth/token` and these labels use the same rules (`policy.appHeldBack`, `policy.sandboxAudienceOff`, `policy.capabilityHeldBack`), so what `in_tokens` says is what a token gets (`test/developer-grant-labels.test.js`). A developer API key's exchange (off unless `NETWORK_DEV_API_KEYS=1`) narrows its scopes by the same rules (the key is its own credential, so `app.no_credential` does not apply to it): it never carries a grant held back for any other reason ([developer-api-keys.md](developer-api-keys.md)). The audit row of a grant change to a sensitive capability has `sensitive: true` in its detail.
 
 ## Tokens
 
@@ -173,7 +185,7 @@ Base: `/api/v1/projects`. Every call needs `Authorization: Bearer <Network user 
 
 | Method and path | Who | Body / result |
 |---|---|---|
-| `GET /catalog` | any user | grantable capabilities |
+| `GET /catalog` | any user | grantable capabilities with `sensitive`, and `contracts_version` |
 | `POST /` | any user | `{ name }` → project (caller is owner). At most `DEV_MAX_PROJECTS_PER_OWNER` active projects. |
 | `GET /[?all=1]` | any user | my projects; staff may pass `all=1` |
 | `GET /:project` | viewer+ | project with `role`, `allowance`, `environments`, counts |
@@ -192,7 +204,7 @@ Base: `/api/v1/projects`. Every call needs `Authorization: Bearer <Network user 
 | `GET /:project/apps/:app/credentials` | viewer+ | id, last four characters, state (`active`, `expiring`, `expired`, `revoked`), dates |
 | `POST /:project/apps/:app/credentials/rotate` | as app | `{ overlap_seconds? }` → new secret **once** |
 | `POST /:project/apps/:app/credentials/:credential/revoke` | as app, or staff | immediate |
-| `GET /:project/apps/:app/grants` | viewer+ | |
+| `GET /:project/apps/:app/grants` | viewer+ | each with `sensitive`, `in_tokens` and `held_back` ([What a grant row says](#what-a-grant-row-says)) |
 | `POST /:project/apps/:app/grants` | developer+ | `{ capability }` |
 | `POST /:project/apps/:app/grants/:capability/approve` / `deny` | admin+ | |
 | `DELETE /:project/apps/:app/grants/:capability` | admin+, staff | revoke |
@@ -226,6 +238,8 @@ admins and staff included, gets `404 confirmation.not_found`.
 | `GET /:id` | `{ confirmation, agent }` |
 | `POST /:id/approve` | `{ standing_rule?: 'once' \| 'session' \| 'until' \| 'always', until? }` → `{ confirmation, rule? }`; `session` needs the request's `session_id` (`422 confirmation.no_session`) and lasts at most 24 hours, `until` is required for `until` and at most 30 days away |
 | `POST /:id/deny` | `{}` → `{ confirmation }` |
+| `GET /rules` | `{ rules: [{ id, capability, rule, until_at, created_at, agent: { id, name }, host: { type, id, name } }] }`: the live standing rules of the caller's own agents (not revoked, not past `until_at`); the Approvals tab on `/my` lists them with Connect's (`GET /api/v1/connect/rules`) |
+| `DELETE /rules/:rule` | → `{ rule }` with `revoked_at`: the owner revokes one, and the approvals it issued that nobody spent are cancelled (`grant_revoked`), as the project route `DELETE /:project/agents/:agent/rules/:rule` does (both lock the agent row first, as create and consume do, and a revoke of a rule already revoked still cancels what it left approved); someone else's rule is `404 rule.not_found`; one already revoked is answered as it is |
 
 A decision on anything but a pending row is `409 confirmation.not_pending`; a pending row past `expires_at` is
 `409 confirmation.expired`. Pending rows past `expires_at` read as `expired` at once and are recorded so by a sweep every
@@ -282,7 +296,7 @@ Loopback only, service tokens for `openvibe.network`, `Cache-Control: no-store`.
 | `GET /internal/agents/:agent` | `network.project.read` | `{ agent, grants, budgets }`: the agent's active, unexpired grants at the caller's audience (`capability`, `audience`, `mode`, `effective_mode`, `sensitive`, `expires_at`) and those grants' budgets; `grants: []` when the caller's audience has none or the agent is not `active`. `project_id`, `owner` and `host` only for a service the agent concerns (an active grant at its audience, or its service host); any other caller gets `agent: { id, subject }`; `404 agent.not_found` |
 | `POST /internal/confirmations` | `network.confirmation.manage` | `{ requested_by: { type: 'agent', id }, capability, summary, details?, resources?, request_digest, session_id?, ttl_s? }` → `201 { confirmation }` pending, or `200` when a standing rule approved it. The owner is the agent's, never the body's; the capability must be the caller's own (`403 confirmation.wrong_audience`). With `NETWORK_CONFIRMATION_RESUME=1` (off by default) the same agent, capability, audience, `request_digest` and `session_id` get back the live one (pending, approved and unused, or denied, before its `expires_at` and created within this request's `ttl_s`) with `resumed: true`, the status still by its state |
 | `GET /internal/confirmations/:id` | `network.confirmation.manage` | `{ confirmation, used_at }` |
-| `POST /internal/confirmations/:id/consume` | `network.confirmation.manage` | `{ request_digest }` → `{ confirmation, used_at }`, once, after re-checking the agent, its owner, host, grant and budget; `409 confirmation.used`, `.mismatch`, `.expired`, `.cancelled`, `.not_pending`, `.agent_inactive`, or `403 grant.not_delegated` |
+| `POST /internal/confirmations/:id/consume` | `network.confirmation.manage` | `{ request_digest }` → `{ confirmation, used_at }`, once, after re-checking the agent, its owner, host, grant and budget, and that the standing rule that approved it (if one did) is not revoked; `409 confirmation.used`, `.mismatch`, `.expired`, `.cancelled`, `.not_pending`, `.agent_inactive`, or `403 grant.not_delegated` |
 | `POST /internal/confirmations/:id/cancel` | `network.confirmation.manage` | `{ confirmation }`; a pending or approved-unused one becomes `cancelled`, again is a no-op, a used, denied or expired one is `409 confirmation.not_pending` |
 
 Another service's confirmation is `404 confirmation.not_found`. No token is `401 token.missing`; a token without the capability is `403`. Host holds `network.project.read`; no service holds `network.confirmation.manage` by default until one ships a receiver.

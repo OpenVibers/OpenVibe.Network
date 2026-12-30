@@ -191,7 +191,65 @@ function setAuthCookie(token) {
     document.cookie = `ov_token=${token};path=/;max-age=${60*60*24*90};SameSite=Lax${secure}`;
 }
 
+// The ov_sso_unsettled mark (server/auth/session.js SSO_UNSETTLED_COOKIE): set while the httpOnly ov_sso cookie may name
+// an account the page cookie is not. While it stands the server takes ov_sso for no one (a hidden frame's silent sign-in,
+// /sso/check, FedCM), so an ov_sso a late answer left behind signs no one in, wherever the page that could correct it went.
+// SameSite=None (on https) so a frame from another site carries it beside ov_sso.
+function ssoMarkSameSite() {
+    return location.protocol === 'https:' ? ';SameSite=None;Secure' : ';SameSite=Lax';
+}
+// Each write is this page's own value ('p' and a random tail, never a bound one's 43 characters), and it is returned:
+// another tab, or a later request from this one, writes a different one, so a request only ever counts as settled over
+// the mark it wrote itself. Every page mark used to be '1': an earlier request reading its answer could not tell a mark
+// a retry had just written (over the server's mark for a late answer's ov_sso) from its own, took it away, and when the
+// retry got no answer that ov_sso signed in unmarked.
+function setSsoMarkCookie() {
+    const own = 'p' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+    document.cookie = `ov_sso_unsettled=${own};path=/;max-age=${60*60*24*90}${ssoMarkSameSite()}`;
+    return own;
+}
+// The page never deletes the mark: a cookie has no compare-and-delete, and between its read of the mark and a delete
+// another answer can land (a late POST /sso/sync for the account before a sign-out) and write its ov_sso with its own
+// mark, which the delete would erase, so that ov_sso would sign a hidden frame in after the sign-out. A bound mark is
+// settled instead (server/auth/session.js SSO_SETTLED_COOKIE): ov_sso_settled set to that mark's value counts only while
+// that same mark stands, and every answer that writes a bound mark clears it. Every other mark goes only with an answer
+// that writes ov_sso beside it.
+function settleSsoMarkCookie(mark) {
+    document.cookie = `ov_sso_settled=${mark};path=/;max-age=${60*60*24*90}${ssoMarkSameSite()}`;
+}
+// Any value is a mark: 'p…' is a page's (setSsoMarkCookie), and the server sets one bound to the ov_sso it wrote and to that one
+// answer (the answer of POST /sso/sync: '<nonce>.<hash>', a new nonce each answer) or 'stale', for whatever ov_sso is (a page load
+// that found ov_sso without the page cookie). A bound mark the page settled (ov_sso_settled is that mark) stands for nothing; the
+// earlier form without the nonce is no bound mark to the server any more, so it stands until an answer replaces it.
+function ssoMarkCookie() {
+    const mark = ssoMarkValue();
+    if (!mark) return false;
+    let settled = '';
+    try { settled = (String(document.cookie || '').match(/(?:^|; )ov_sso_settled=([^;]*)/) || [])[1] || ''; } catch { settled = ''; }
+    return settled !== mark || !/^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/.test(mark);
+}
+// The mark's value ('' for none): 'p…' is a page's, a bound one names the ov_sso the server wrote beside it.
+function ssoMarkValue() {
+    try { return (String(document.cookie || '').match(/(?:^|; )ov_sso_unsettled=([^;]*)/) || [])[1] || ''; } catch { return null; }
+}
+// Whether a bound mark ('<nonce>.<hash>', server/auth/session.js ssoMarkFor) names this page cookie token: the hash is the
+// SHA-256 of the nonce, a dot and the ov_sso token the answer wrote. The request carries whatever the page cookie is
+// when the browser sends it, which another tab can move after the page read it (and back before the answer): the answer
+// then wrote another account's ov_sso, and its mark names that account, not the token the page read. False when it
+// cannot be told (no Web Crypto): that mark is then left unsettled, signing no one in.
+async function ssoMarkNamesToken(mark, token) {
+    const m = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/.exec(String(mark || ''));
+    if (!m || !token) return false;
+    try {
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${m[1]}.${token}`)));
+        let bin = '';
+        for (let i = 0; i < digest.length; i++) bin += String.fromCharCode(digest[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === m[2];
+    } catch { return false; }
+}
+
 function clearLocalAuthState() {
+    forgetRegistered();
     clearAuthCookie();
     localStorage.removeItem('ov_token');
     localStorage.removeItem('openvibe_active_account');
@@ -549,16 +607,103 @@ async function postConfirm(token, consent, emailAddressId) {
         }),
     });
     let data = {};
-    try { data = await res.json(); } catch { /* an empty answer is an error below */ }
+    try { data = await res.json(); } catch {
+        // An error status without a JSON body is reported from its status below. A 200 whose body never arrived (the
+        // connection dropped after the headers) is not an answer either: said as such, not taken for an empty success.
+        if (res.ok) throw new Error('The connection dropped before the answer arrived. Please try again.');
+    }
     return { res, data };
+}
+
+// The server renews a session that is past half its lifetime on any request it verifies (server/auth/session.js
+// makeRequireAuth): its answer carries the fresh token in X-OV-Token and sets the page cookie to it. The chooser's
+// account check and the deletion-status read can be such a request, so the browser's session moves on from the token
+// this page holds while it is still the same person. Such a renewal is kept here (sent token → fresh token), and only
+// when the token sent was this browser's session at that moment: a renewal answered after a sign-out or a switch is not
+// taken for the session. Nothing else moves a token on: another account or a sign-out still does not match.
+//
+// Those requests go with the Bearer alone (credentials: 'omit', SESSION_CHECK), so the renewal's Set-Cookie is never
+// stored: a sign-out that landed while one was out (cookies cleared) would otherwise be undone by its late answer, the
+// page cookie set to the fresh token before this page could look, and the httpOnly ov_sso one that /sso/check reads
+// restored where no script can clear it. The page writes ov_token itself, once it knows the session still stands.
+const sessionRenewals = new Map();
+const SESSION_CHECK = 'omit';
+
+/** The token `token` was renewed to on this page (following each renewal), or `token` itself. */
+function renewedToken(token) {
+    let t = token;
+    for (let i = 0; i < 16 && sessionRenewals.has(t); i++) t = sessionRenewals.get(t);
+    return t;
+}
+
+/**
+ * Take the server's renewal of `sent` (the X-OV-Token of an answer to a request made with it) as this browser's session,
+ * when `sent` is still it: the stored token, the page cookie and the saved account move to the fresh one.
+ */
+function adoptRenewal(sent, fresh) {
+    if (!sent || !fresh || typeof fresh !== 'string' || fresh === sent) return;
+    let stored = null;
+    try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
+    if (stored !== sent) return;
+    // The page cookie must still be this session too: the sent token (the answer was not allowed to write it). An empty
+    // or other cookie is a sign-out (POST /api/auth/logout clears only the cookies and leaves the stored token) or a
+    // switch that landed meanwhile; writing the cookie again here would sign that session back in.
+    if (pageCookieToken() !== sent) return;
+    sessionRenewals.set(sent, fresh);
+    try { localStorage.setItem('ov_token', fresh); } catch { /* private mode */ }
+    setAuthCookie(fresh);
+    try {
+        const accounts = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
+        if (Array.isArray(accounts) && accounts.some((a) => a && a.token === sent)) {
+            localStorage.setItem('openvibe_accounts', JSON.stringify(accounts.map((a) => (a && a.token === sent ? { ...a, token: fresh } : a))));
+        }
+    } catch { /* the saved list is a convenience */ }
+}
+
+/** The fresh token in an answer to a request made with a session token, or null. */
+function renewalIn(res) {
+    try { return (res && res.headers && typeof res.headers.get === 'function' && res.headers.get('X-OV-Token')) || null; } catch { return null; }
+}
+
+/**
+ * The token to confirm with when `token` (or the renewal of it this page took) is still this browser's session: the
+ * stored token and the page cookie both hold it. Null otherwise. A switch to another account (here or in another tab)
+ * replaces them; a sign-out clears the cookie (POST /api/auth/logout leaves the token itself valid, so asking the server
+ * would not tell). Read again before every /oauth/confirm: that confirm issues the app a code for the token's account
+ * and sets its session cookies again.
+ */
+function sessionStillIs(token) {
+    if (!token) return null;
+    const current = renewedToken(token);
+    let stored = null;
+    try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
+    const cookie = pageCookieToken();
+    return stored === current && cookie === current ? current : null;
+}
+
+/** The ov_token page cookie ('' when there is none, null when it cannot be read). */
+function pageCookieToken() {
+    try { return decodeURIComponent((String(document.cookie || '').match(/(?:^|; )ov_token=([^;]*)/) || [])[1] || ''); } catch { return null; }
 }
 
 /** Confirm the sign-in; when the app asks for permission (consent:<purpose>), the person answers first. */
 async function confirmWithPurposes(token) {
     let out, consent, emailAddressId;
     const before = (document.querySelector('.form-panel.active') || {}).id || 'panel-chooser';
+    const restore = () => setActivePanel(before, { showTabs: before === 'panel-login' || before === 'panel-register', showExtras: true });
     for (let step = 0; step < 3; step++) {
-        out = await postConfirm(token, consent, emailAddressId);
+        // The permissions or email panel (or the keep-my-account one before it) may have stayed open while this browser
+        // signed out or switched account: that answer is not sent as the account that is no longer signed in here.
+        const current = sessionStillIs(token);
+        if (!current) {
+            restore();
+            throw new Error('You signed out or switched account while this was open, so nothing was sent to the app. Sign in again to continue.');
+        }
+        token = current;
+        // A dropped connection (fetch rejects, or a 200 whose body never came) after the person answered: back to the
+        // form they came from, where the caller shows the error and the person can press again, not on a permissions
+        // panel whose Continue is spent.
+        try { out = await postConfirm(token, consent, emailAddressId); } catch (err) { restore(); throw err; }
         if (!out.res.ok || !out.data) break;
         if (out.data.email_choice) {
             oauthConfirmInFlight = false;
@@ -575,7 +720,8 @@ async function confirmWithPurposes(token) {
         }
         break;
     }
-    if (!out?.res.ok) setActivePanel(before, { showTabs: before === 'panel-login' || before === 'panel-register', showExtras: true });
+    // Anything but the app's redirect is an error the caller shows on the form the person came from.
+    if (!out?.res.ok || !out.data || !out.data.redirect || isLoginLikeRedirect(out.data.redirect)) restore();
     return out;
 }
 
@@ -682,29 +828,72 @@ function askPurposes(step) {
 }
 
 // ── Account Selection ───────────────────────────────────────
+/** The token saved here for account `id`, or null when it is not saved. */
+function savedTokenOf(id) {
+    try {
+        const list = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
+        const saved = Array.isArray(list) ? list.find((a) => a && String(a.id) === String(id)) : null;
+        return (saved && saved.token) || null;
+    } catch { return null; }
+}
+
+// The browser's session as the chooser was pressed: the stored token, the active account, the page cookie and the picked
+// account's saved token.
+function sessionAtPick(account) {
+    let stored = null;
+    try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
+    let active = null;
+    try { active = localStorage.getItem('openvibe_active_account'); } catch { /* private mode */ }
+    return { stored, active, cookie: pageCookieToken(), saved: savedTokenOf(account.id) || account.token };
+}
+
+/**
+ * Whether the account picked at `at` may still become this browser's session once its check answered with `fresh` (the
+ * renewed or refreshed token, or the saved one). A sign-out in another tab while the check was out removes the saved
+ * account (the sign-out fanout clears openvibe_accounts, ov_token and the cookie); POST /api/auth/logout alone clears
+ * the cookie; a switch replaces the stored token. Then the answer is not taken: a renewal would otherwise sign the
+ * account back in and confirm it to the app. The cookie must be the one seen at the pick: the check went without
+ * cookies (SESSION_CHECK), so its answer cannot have moved it, and a cookie equal to the fresh token is a sign-out
+ * undone by some other late answer, not this check.
+ */
+function pickStillStands(account, at) {
+    const now = sessionAtPick(account);
+    if (savedTokenOf(account.id) !== at.saved) return false;
+    if (now.stored !== at.stored) return false;
+    return now.cookie === at.cookie;
+}
+
 async function selectAccount(account) {
     if (oauthConfirmInFlight) return;
+    forgetRegistered();
+    const at = sessionAtPick(account);
     // Validate the saved token first — refresh if expired (7-day grace)
     let validToken = account.token;
+    let checked = null;
     try {
         const checkRes = await fetch(API_BASE + '/api/auth/me', {
             headers: { Authorization: 'Bearer ' + account.token },
+            credentials: SESSION_CHECK,
         });
         if (checkRes.ok) {
             const { user } = await checkRes.json();
             if (!user || String(user.id) !== String(account.id)) return showAuthForm('login');
-            account = saveAccount(user, validToken);
+            // The check renewed the saved token (past half its lifetime): this account's session is the fresh one now.
+            const fresh = renewalIn(checkRes);
+            if (fresh) validToken = fresh;
+            checked = user;
         } else {
             // Token expired or invalid — try refresh
             const refreshRes = await fetch(API_BASE + '/api/auth/refresh', {
                 method: 'POST',
                 headers: { Authorization: 'Bearer ' + account.token, 'Content-Type': 'application/json' },
+                credentials: SESSION_CHECK,
             });
             if (refreshRes.ok) {
                 const refreshData = await refreshRes.json();
                 validToken = refreshData.token;
                 if (refreshData.user && String(refreshData.user.id) !== String(account.id)) return showAuthForm('login');
-                account = saveAccount(refreshData.user || account, validToken);
+                checked = refreshData.user || account;
             } else {
                 // Refresh also failed — this account needs its password again. Keep it in the
                 // list and prefill it instead of deleting it (deleting it is what made people
@@ -717,12 +906,19 @@ async function selectAccount(account) {
         // Network error — proceed with existing token and let the redirect handle it
     }
 
+    // Signed out (or switched) in another tab while the check was out: nothing is saved, made active or sent to the app.
+    if (!pickStillStands(account, at)) {
+        toast('You signed out or switched account while this was open, so nothing was sent to the app. Sign in again to continue.', 'error');
+        return showAuthForm('login');
+    }
+    if (checked) account = saveAccount(checked, validToken);
+
     // Set this as the active account
     localStorage.setItem('ov_token', validToken);
     localStorage.setItem('openvibe_active_account', account.id);
     setAuthCookie(validToken);
 
-    await guardScheduledDeletion(validToken, () => continueAsAccount(account, validToken));
+    await guardScheduledDeletion(validToken, () => continueAsAccount(account, validToken, at));
 }
 
 // ── A scheduled deletion is offered before any sign-in continues ─────────────
@@ -736,6 +932,21 @@ function offerKeep(token, deletion, next) {
     const when = window.OpenVibeDeletion ? window.OpenVibeDeletion.bannerText(deletion.delete_after) : `Your account will be deleted on ${new Date(deletion.delete_after).toLocaleString()}.`;
     if (note) note.textContent = `${when} It stays usable until then.`;
     const keep = document.getElementById('keep-account-btn');
+    const start = document.getElementById('start-new-account-btn');
+    if (start) start.onclick = async () => {
+        start.disabled = true;
+        try {
+            const sent = renewedToken(token);
+            const response = await fetch(API_BASE + '/api/v1/account/deletion/start-new', {
+                method: 'POST', headers: { Authorization: `Bearer ${sent}`, 'Content-Type': 'application/json' }, body: '{}',
+                credentials: SESSION_CHECK,
+            });
+            adoptRenewal(sent, renewalIn(response));
+            const body = await response.json();
+            if (!response.ok) throw new Error(body.detail || 'Please sign in again and try once more.');
+            if (note) note.textContent = 'Check your address for a private confirmation link. Your old account remains scheduled for deletion.';
+        } catch (error) { toast(error.message, 'error'); start.disabled = false; }
+    };
     const cont = document.getElementById('keep-continue');
     if (keep) {
         keep.disabled = false;
@@ -745,7 +956,8 @@ function offerKeep(token, deletion, next) {
             keep.textContent = 'Keeping…';
             let result = { ok: false, body: {} };
             try {
-                result = window.OpenVibeDeletion ? await window.OpenVibeDeletion.cancelDeletion(token) : result;
+                const sent = renewedToken(token);
+                result = window.OpenVibeDeletion ? await window.OpenVibeDeletion.cancelDeletion(sent, { onRenew: (fresh) => adoptRenewal(sent, fresh), credentials: SESSION_CHECK }) : result;
             } catch { /* offline */ }
             if (!result.ok && result.status !== 404) {
                 keep.disabled = false;
@@ -771,13 +983,177 @@ function offerKeep(token, deletion, next) {
 async function guardScheduledDeletion(token, next) {
     if (!token || !window.OpenVibeDeletion || typeof window.OpenVibeDeletion.deletionStatus !== 'function') return next();
     let deletion = null;
-    try { deletion = await window.OpenVibeDeletion.deletionStatus(token); } catch { /* offline: the sign-in still goes on */ }
+    // The read may renew the session (the page then sets the cookie to the fresh token): that renewal is carried to the confirm.
+    const sent = renewedToken(token);
+    try { deletion = await window.OpenVibeDeletion.deletionStatus(sent, { onRenew: (fresh) => adoptRenewal(sent, fresh), credentials: SESSION_CHECK }); } catch { /* offline: the sign-in still goes on */ }
     if (!deletion) return next();
     offerKeep(token, deletion, next);
 }
 
+/**
+ * Make the httpOnly ov_sso cookie, which /sso/check reads for every other OpenVibe site, follow the ov_token page cookie
+ * (POST /sso/sync). Its answer writes only ov_sso, to the page cookie the request carried, and never ov_token.
+ * → { cookie, signedIn } once the server answered: `cookie` is the page cookie the request carried ('' for none), and
+ * `signedIn` whether the server took it for a person's session and set ov_sso to it (false: it cleared ov_sso, as for a
+ * session revoked since it was last checked). null when it did not answer (then nothing was written).
+ */
+async function mirrorSsoCookie() {
+    const sent = pageCookieToken();
+    if (sent === null) return null;
+    // Marked before the request leaves (the ov_sso_unsettled cookie): its answer may name an account this page has left
+    // by the time it lands, and the page that would correct that may be gone by then. The answer replaces the mark with
+    // its own (bound to the ov_sso it wrote, which the page settles once the page cookie is still the one it carried) or
+    // clears it with ov_sso. A request that got no answer leaves this page's mark standing: taking it back would be a
+    // delete, which could erase the mark another answer, landing meanwhile, left beside its ov_sso. That ov_sso signs no
+    // one in until the next try (back online, or this page opened again, settleSsoCookie) settles it.
+    const own = setSsoMarkCookie();
+    let res;
+    try {
+        res = await fetch(API_BASE + '/sso/sync', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', credentials: 'same-origin',
+        });
+    } catch { return null; }
+    if (!res || !res.ok) return null;
+    let body = null;
+    try { body = await res.json(); } catch { body = null; }
+    // Settled only while the page cookie is still the one it carried and the mark is still the one this answer left
+    // (body.mark, bound to the ov_sso it wrote and to this answer alone; none when it cleared ov_sso, and then no bound mark
+    // may have come since). Another answer for the same session has a mark of its own, so the settling written below
+    // never counts for one that lands after these checks (a late answer for this session after a sign-out).
+    // Another /sso/sync answer can land between this answer's Set-Cookie and this line: an earlier request's, late, which
+    // wrote the account before back to ov_sso with its own mark. Its mark is not this one, so it stays, and that ov_sso
+    // signs no one in until it is asked again.
+    const expected = body && typeof body.mark === 'string' && body.mark ? body.mark : null;
+    // The mark must name the token this page read and checks below, not only be this answer's: the browser sends the page
+    // cookie as it is when the request leaves, and another tab can switch it to B after the read and back to A before
+    // the answer. That answer wrote B's ov_sso and B's mark; settling it would let a hidden frame on A's browser get B's
+    // code. Checked before the reads below, so nothing waits between them and the settling.
+    const forSent = expected ? await ssoMarkNamesToken(expected, sent) : true;
+    const mark = ssoMarkValue();
+    // When it cleared ov_sso it cleared the mark the request carried too, so only no mark (or this request's own) shows
+    // nothing came since. Any other came after: a bound mark or the server's 'stale' one (a page load's refusal,
+    // server/auth/session.js SSO_STALE_MARK), maybe over a late answer's ov_sso, or another request's page mark, which
+    // may have replaced such a mark and is that request's to take back, not this one's. It stays until an answer clears it.
+    // Settled, a bound mark is settled (ov_sso_settled, never a delete); a cleared one needs nothing. Either way an answer
+    // landing after this read leaves its own mark standing: one bound to another ov_sso is not the value settled here, and
+    // its answer cleared ov_sso_settled beside it.
+    const settled = !!body && forSent && pageCookieToken() === sent && (expected ? mark === expected : (!mark || mark === own));
+    if (settled) {
+        if (expected) settleSsoMarkCookie(expected);
+        try { localStorage.removeItem(SSO_UNSETTLED); } catch { /* private mode */ }
+    }
+    return { cookie: sent, signedIn: !!(body && body.signed_in === true), settled };
+}
+
+// Set while ov_sso may name an account this page is not (a late answer wrote it and the correction got no answer).
+const SSO_UNSETTLED = 'ov_sso_unsettled';
+
+/**
+ * Ask that ov_sso follow the page cookie, when it may not (SSO_UNSETTLED, or the ov_sso_unsettled cookie mark). Settled
+ * once an answer came and the page cookie is still the one it carried. A switch or a sign-out that lands while the
+ * request is out moves the page cookie, and the late answer has made ov_sso the one before: it is asked again, as the
+ * page cookie is now (a bounded number of times). Without an answer the marks stay and the next try (back online, or
+ * this page opened again) asks again. Until then the browser is told it is signed out here (FedCM login status, which
+ * needs no server), and the server takes ov_sso for no one while the cookie mark stands (server/auth/session.js
+ * requestToken, silentSignInToken).
+ */
+async function settleSsoCookie() {
+    let marked = null;
+    try { marked = localStorage.getItem(SSO_UNSETTLED); } catch { /* private mode */ }
+    if (!marked && !ssoMarkCookie()) return true;
+    setSsoMarkCookie();
+    for (let i = 0; i < 4; i++) {
+        const answer = await mirrorSsoCookie();
+        if (!answer) return false;
+        if (answer.settled) return true;
+    }
+    markSsoUnsettled();
+    return false;
+}
+function markSsoUnsettled() {
+    setSsoMarkCookie();
+    try { localStorage.setItem(SSO_UNSETTLED, '1'); } catch { /* private mode */ }
+    try { if (navigator.login && typeof navigator.login.setStatus === 'function') navigator.login.setStatus('logged-out'); } catch { /* not offered */ }
+}
+try { window.addEventListener('online', () => { settleSsoCookie(); }); } catch { /* no window events */ }
+
+/**
+ * ov_sso could not be made to follow the page cookie: sign out here rather than be seen as the wrong account. Both
+ * cookies are cleared (POST /api/auth/logout); when that gets no answer either, ov_sso may still name the account a late
+ * answer wrote, so it is marked for settleSsoCookie.
+ */
+async function dropSessionCookies() {
+    clearAuthCookie();
+    let cleared = false;
+    try {
+        const res = await fetch(API_BASE + '/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+        cleared = !!(res && res.ok);
+    } catch { /* offline */ }
+    if (!cleared) markSsoUnsettled();
+}
+
+/**
+ * Make the server's session cookies this account's, outside an app sign-in (there /oauth/confirm sets them). The
+ * chooser's checks go without cookies (SESSION_CHECK) and the page can write only ov_token: the httpOnly ov_sso cookie
+ * that /sso/check reads still named the account before the switch. Once the pick stood and the page cookie is this
+ * account's, POST /sso/sync makes ov_sso the same session. → { token } when the switch stands on both cookies;
+ * { moved: true } when a sign-out or another switch landed meanwhile (that one wins); { failed: true } when the server
+ * did not answer, after the pick was undone; { ended: true } when the server no longer takes this account's session
+ * (revoked since the check), after the pick was undone.
+ *
+ * - The answer writes ov_sso only, and only to the page cookie its request carried. A sign-out or a switch that landed
+ *   while it was out shows as a page cookie other than that one when it arrives: ov_sso is asked to follow the page
+ *   cookie again (cleared after a sign-out, the other account after a switch), so a late answer never undoes either.
+ *   Should that not settle, POST /api/auth/logout clears both: signed out rather than seen as the wrong account; and
+ *   should that get no answer either, ov_sso is asked to follow again once the browser is back online.
+ * - No answer (offline, refused): ov_sso still names the account before the pick, so the switch is not announced as
+ *   done. The page is put back as it was at the pick (`at`: the stored token, the active account and the page cookie),
+ *   unless something else changed it meanwhile.
+ * - An answer that this page cookie is no session (signed_in: false): the server cleared ov_sso, and other sites see
+ *   no one. The switch is not announced; the page is put back as at the pick and ov_sso asked to follow that.
+ */
+async function carrySessionCookies(account, token, at) {
+    const sent = sessionStillIs(token);
+    if (!sent) return { moved: true };
+    const standsAs = () => {
+        let stored = null, active = null;
+        try { stored = localStorage.getItem('ov_token'); active = localStorage.getItem('openvibe_active_account'); } catch { /* private mode */ }
+        return stored === sent && String(active) === String(account.id) && savedTokenOf(account.id) === sent && pageCookieToken() === sent;
+    };
+    let mirrored = await mirrorSsoCookie();
+    if (mirrored === null) {
+        if (at && standsAs()) undoPick(at);
+        return { failed: true };
+    }
+    for (let i = 0; i < 3 && !mirrored.settled; i++) {
+        mirrored = await mirrorSsoCookie();
+        if (mirrored === null) break;
+    }
+    if (mirrored === null || !mirrored.settled) {
+        await dropSessionCookies();
+        return { moved: true };
+    }
+    if (!standsAs()) return { moved: true };
+    if (!mirrored.signedIn) {
+        if (at) undoPick(at);
+        markSsoUnsettled();
+        await settleSsoCookie();
+        return { ended: true };
+    }
+    return { token: sent };
+}
+
+/** The page as it was when the chooser was pressed (sessionAtPick): the stored token, the active account, the page cookie. */
+function undoPick(at) {
+    try {
+        if (at.stored) localStorage.setItem('ov_token', at.stored); else localStorage.removeItem('ov_token');
+        if (at.active) localStorage.setItem('openvibe_active_account', at.active); else localStorage.removeItem('openvibe_active_account');
+    } catch { /* private mode */ }
+    if (at.cookie) setAuthCookie(at.cookie); else clearAuthCookie();
+}
+
 /** The part of a saved-account sign-in that leaves this page (an OAuth app, or back to the site). */
-async function continueAsAccount(account, validToken) {
+async function continueAsAccount(account, validToken, at) {
     if (isOAuth) {
         // Call /oauth/confirm to get the redirect URL (after the purposes step, when the app asks for permission)
         try {
@@ -807,8 +1183,21 @@ async function continueAsAccount(account, validToken) {
             oauthConfirmInFlight = false;
         }
     } else {
-        // Not an app sign-in: this account is the active one now. Back where the person came from: a site's sign-in
-        // (its account menu) continues as it there (rememberChoice).
+        // Not an app sign-in: this account is the active one now, once the server's session cookies say so too.
+        const carried = await carrySessionCookies(account, validToken, at);
+        if (carried.failed) {
+            toast('OpenVibe.Network did not answer, so you are still signed in as before. Try again.', 'error');
+            return showChooser();
+        }
+        if (carried.ended) {
+            prefillAccount(account, 'This sign-in of ' + escapeHtml(account.display_name || account.username) + ' has ended — enter your password to continue.');
+            return;
+        }
+        if (!carried.token) {
+            toast('You signed out or switched account while this was open. Sign in again to continue.', 'error');
+            return showAuthForm('login');
+        }
+        // Back where the person came from: a site's sign-in (its account menu) continues as it there (rememberChoice).
         rememberChoice(account.id);
         toast('Switched to ' + escapeHtml(account.display_name || account.username), 'success');
         goBack(300);
@@ -1004,6 +1393,32 @@ async function finishSignIn(data) {
 }
 
 // ── Register Handler ────────────────────────────────────────
+// The account this page has just made, kept while its app sign-in is still to finish: a second press of Create Account
+// with the same username continues as it, instead of asking the server for a username that is now its own. Only while
+// it is still this browser's session: a sign-out, another account or a guest (here or in another tab) drops it, so a
+// retry never sends its token to /oauth/confirm, which would set that account's session cookie again. The account was
+// made with the email and password of the first press: a second press that changed either is told so, instead of
+// going on as an account whose address and password are not the ones the person typed last.
+let registeredHere = null;
+function forgetRegistered() { registeredHere = null; }
+
+/**
+ * The kept account's sign-in answer for this username, when it is still the active session; null otherwise. Throws
+ * when the username is the kept one but the email or password differs from what the account was made with.
+ */
+function registeredRetry(username, email, password) {
+    const kept = registeredHere;
+    if (!kept || !kept.data || !kept.data.token || !kept.data.user) return null;
+    let active = null;
+    try { active = localStorage.getItem('openvibe_active_account'); } catch { /* private mode */ }
+    if (!sessionStillIs(kept.data.token) || String(active) !== String(kept.data.user.id)) { forgetRegistered(); return null; }
+    if (String(kept.username).toLowerCase() !== String(username || '').toLowerCase()) return null;
+    if (kept.email !== String(email || '') || kept.password !== String(password || '')) {
+        throw new Error(`@${kept.data.user.username || kept.username} was made a moment ago with the email and password you typed first. Type those again to continue, or change them on your account page once you are in.`);
+    }
+    return kept.data;
+}
+
 async function handleRegister(e) {
     e.preventDefault();
     const btn = document.getElementById('register-submit');
@@ -1026,45 +1441,38 @@ async function handleRegister(e) {
     ripple(btn, e);
 
     try {
-        const res = await fetch(API_BASE + '/api/auth/register', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                username: form.get('username'),
-                email: form.get('email') || undefined,
-                password: form.get('password'),
-            }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Registration failed');
-
-        localStorage.setItem('ov_token', data.token);
-        setAuthCookie(data.token);
-        saveAccount(data.user, data.token);
-
-        if (isOAuth) {
-            oauthConfirmInFlight = true;
-            const confirmRes = await fetch(API_BASE + '/oauth/confirm', {
+        let data = isOAuth ? registeredRetry(username, form.get('email'), form.get('password')) : null;
+        if (!data) {
+            const res = await fetch(API_BASE + '/api/auth/register', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    token: data.token,
-                    client_id: params.get('client_id'),
-                    redirect_uri: params.get('redirect_uri'),
-                    scope: params.get('scope') || 'profile theme',
-                    state: params.get('state') || '',
-                    code_challenge: params.get('code_challenge') || undefined,
-                    code_challenge_method: params.get('code_challenge_method') || undefined,
-                    nonce: params.get('nonce') || undefined,
+                    username: form.get('username'),
+                    email: form.get('email') || undefined,
+                    password: form.get('password'),
                 }),
             });
-            const confirmData = await confirmRes.json();
+            data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Registration failed');
+
+            localStorage.setItem('ov_token', data.token);
+            setAuthCookie(data.token);
+            saveAccount(data.user, data.token);
+            registeredHere = { username, email: String(form.get('email') || ''), password: String(form.get('password') || ''), data };
+        }
+
+        if (isOAuth) {
+            oauthConfirmInFlight = true;
+            // The same confirm as a sign-in (finishSignIn): an app that asks permission (consent:<purpose>) or for one
+            // email address gets the person's answer on this page first, then sends them back with its redirect.
+            const { res: confirmRes, data: confirmData } = await confirmWithPurposes(data.token);
             if (!confirmRes.ok) {
                 if (confirmRes.status === 401 || confirmRes.status === 403) {
+                    forgetRegistered();
                     clearLocalAuthState();
                     throw new Error('Session invalid during redirect. Please sign in again.');
                 }
-                throw new Error(confirmData.error || 'Authorization failed');
+                throw new Error(confirmData.error_description || confirmData.error || 'Authorization failed');
             }
             if (!confirmData.redirect || isLoginLikeRedirect(confirmData.redirect)) {
                 throw new Error('Invalid redirect target returned by OAuth server');
@@ -1160,6 +1568,7 @@ async function continueAnonymous() {
         const res = await fetch(API_BASE + '/api/auth/anon-session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed');
+        forgetRegistered();
         clearAuthCookie();
         localStorage.removeItem('ov_token');
         saveAnonAccount(data.user, data.token);
@@ -1226,6 +1635,7 @@ const PROVIDER_ERRORS = {
     state_mismatch: 'That sign-in link was not the one this browser started. Please try again.',
     state_expired: 'That sign-in took too long (more than ten minutes) or was already used. Please try again.',
     email_taken: 'This email has an OpenVibe account: sign in to it, then link',
+    email_shared: 'This address is on two accounts. Sign in with the username of the account you want, then manage its addresses in your account settings.',
     banned: 'This account cannot sign in.',
     account_deleted: 'This account no longer exists.',
     session_gone: 'Your session ended before the link finished. Sign in and try again.',
@@ -1237,7 +1647,7 @@ const providerUnavailable = (name) => `Sign in with ${name} is not working right
 const PROVIDER_NAMES = { google: 'Google', discord: 'Discord', steam: 'Steam', twitch: 'Twitch', github: 'GitHub', apple: 'Apple', microsoft: 'Microsoft', kick: 'Kick', x: 'X', roblox: 'Roblox', facebook: 'Facebook' };
 function showProviderError() {
     const code = params.get('error');
-    if (!code || !/^(state_|email_taken|banned|account_deleted|session_gone|mfa_unavailable|provider_|openid_|id_token_)/.test(code)) return false;
+    if (!code || !/^(state_|email_taken|email_shared|banned|account_deleted|session_gone|mfa_unavailable|provider_|openid_|id_token_)/.test(code)) return false;
     const provider = params.get('provider') || '';
     const name = PROVIDER_NAMES[provider] || 'that app';
     let text;
@@ -1276,9 +1686,24 @@ window.addEventListener('pageshow', refreshProvidersOnShow);
 // ── Page Init ───────────────────────────────────────────────
 (function init() {
     loadSignInProviders();
+    settleSsoCookie();
     const accounts = getSavedAccounts();
     hasAccounts = accounts.length > 0;
     const resetToken = params.get('token');
+
+    const restartToken = params.get('restart');
+    if (restartToken) {
+        showAuthForm('register');
+        window.history.replaceState(null, '', '/login?tab=register');
+        fetch(API_BASE + '/api/v1/account/deletion/start-new/confirm', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: restartToken }),
+        }).then(async (response) => {
+            const body = await response.json();
+            if (!response.ok) throw new Error(body.detail || 'This link could not be used.');
+            toast('The address is ready for a new account. Your old account remains scheduled for deletion.', 'success');
+        }).catch((error) => { showAuthForm('login'); toast(error.message, 'error'); });
+        return;
+    }
 
     // Before any panel is chosen (first paint); setPrimaryExtrasVisible keeps it so on every later panel.
     hideGuestOnAccountReturn();

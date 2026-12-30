@@ -14,8 +14,9 @@
  * The mapper is pure (eventToItems) so the recorded-input tests cover every kind.
  */
 const crypto = require('crypto');
-const { serviceAuth, assertValid } = require('openvibe-contracts');
+const { serviceAuth, assertValid, validate } = require('openvibe-contracts');
 const store = require('./store');
+const { questCompletedKnown } = require('./achievement-contract');
 
 const CURSOR_KEY = 'events_cursor';
 const TOKEN_TTL_S = 300;
@@ -99,6 +100,18 @@ function withdrawalOf(event) {
 
 const SITE = { live: 'Live', 'media-hub': 'Video', media: 'Media', games: 'Games', blog: 'Blog', wiki: 'Wiki', news: 'News', chat: 'Chat', deals: 'Deals', space: 'Space', rundown: 'Live', today: 'Today' };
 
+/**
+ * A recording or clip became everyone's to see (Live sends Search its document), or stopped being it (its tombstone).
+ * → { type: 'recording' | 'clip', id, listed } or null. The feed's sources are told, so what goes with it leaves or comes
+ * back within a minute or so instead of at the next read that happens to reach it (sources.js heard).
+ */
+function documentNews(event) {
+    const m = event && typeof event === 'object' && /^live\.index_document\.(upserted|deleted)$/.exec(String(event.event_type || ''));
+    const s = m && event.subject;
+    if (!s || (s.type !== 'vod' && s.type !== 'clip') || !/^[A-Za-z0-9_-]{1,80}$/.test(String(s.id || ''))) return null;
+    return { type: s.type === 'vod' ? 'recording' : 'clip', id: String(s.id), listed: m[1] === 'upserted' };
+}
+
 /** One public envelope → { items, remove } (never anything for an internal or subject event). */
 function eventToItems(event) {
     // 12-15 (the owner: "when a user unlists something … it should unlist from the feed. and if the public it, it should go
@@ -138,6 +151,15 @@ function eventToItems(event) {
         ...(Array.isArray(over.keep) && over.keep.length ? { keep: over.keep } : {}),
     });
 
+    if (type === 'quest.completed') {
+        const who = userOf({ type: 'user', id: p.person });
+        const expected = `${who}~${Math.floor(Date.parse(p.completed_at) / 3600000)}`;
+        if (!questCompletedKnown || source !== 'quest' || !who || p.group_id !== expected || !validate('quest.completed@1', p).valid || p.achievement.id !== p.completion_id) return { items: [], remove: [] };
+        const row = item({ service: 'quest', type: 'achievement', id: p.group_id, kind: 'quest', subject: who, origin: 'user',
+            title: 'Finished a quest', url: `https://openvibe.quest/achievements/${encodeURIComponent(p.group_id)}`, at: p.completed_at });
+        row.achievements = [p.achievement];
+        return { items: [row], remove: [] };
+    }
     if (type === 'live.stream.started') {
         const channel = p.channel && typeof p.channel === 'object' ? p.channel : {};
         const url = https(channel.url) || (channel.username ? `https://openvibe.live/@${encodeURIComponent(channel.username)}` : null);
@@ -254,6 +276,11 @@ function eventToItems(event) {
 async function apply(db, mapped) {
     let n = 0;
     for (const it of mapped.items) {
+        if (it.source_service === 'quest' && it.source_type === 'achievement') {
+            const result = await store.upsertAchievement(db, it);
+            if (!result.skipped) n++;
+            continue;
+        }
         if (it.source_service === 'chat' && it.source_type === 'hour') {
             const had = await db.prepare('SELECT counts, text FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').get('chat', 'hour', it.source_id);
             if (had) {
@@ -296,7 +323,7 @@ function tokenSource({ privateKey, issuer }) {
     };
 }
 
-function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globalThis.fetch, log = console, now = () => Date.now() }) {
+function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globalThis.fetch, log = console, now = () => Date.now(), onDocument = null }) {
     const base = String(eventsUrl || '').replace(/\/+$/, '');
     const token = privateKey && issuer ? tokenSource({ privateKey, issuer }) : null;
     let timer = null;
@@ -335,6 +362,8 @@ function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globa
                 seen++;
                 const mapped = eventToItems(row && row.event);
                 created += await apply(db, mapped);
+                const news = onDocument && documentNews(row && row.event);
+                if (news) await onDocument(news);
             }
             if (typeof out.next_cursor === 'string') { cursor = out.next_cursor; await save(cursor); }
             if (!events.length || !out.next_cursor) break;
@@ -359,4 +388,4 @@ function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globa
     return { pullOnce, start, stop, eventToItems, apply };
 }
 
-module.exports = { eventToItems, apply, createEventsPull, SITE };
+module.exports = { eventToItems, documentNews, apply, createEventsPull, SITE };

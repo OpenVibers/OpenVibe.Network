@@ -17,7 +17,7 @@
  * (server/admin/ai-config-proxy.js) with Network's token and the owner in X-OV-Subject. Saving, removing and testing
  * a key go through that proxy's routes, with its fresh sign-in rule, vault, audit and alerts. The state of a row:
  *   Needed       unset, and x-required-for names what waits on it
- *   Not working  set, and its last test (an ai_config_test audit row for the value set now) failed
+ *   Not working  set, and its last test (an ai_config_test audit row for the value set now, from Test or Check all now) failed
  *   Not tested   set, and the service can test it, but no test has passed for the value set now: saved is not
  *                proof it works (plan 332), so it is not counted as connected until its first test passes. Only a
  *                test that ran against the value set now counts (its digest matches); one that could not tell
@@ -40,7 +40,9 @@
  * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
  * working row, counted in counts.not_working only. One provider account asked for by two services (AI's Hetzner server
  * key, Host's read-only Hetzner token) is one action too: the groups of alternatives prefer the provider they share or
- * one the owner already has, and the second service's key carries after.why 'same_account' under the first.
+ * one the owner already has, and the second service's key carries after.why 'same_account' under the first. Needed
+ * OAuth keys of two sign-ups made at one provider console share one owner sign-in record (sign_ins, each row's
+ * sign_in) and count once.
  * A saved key not tested yet is never an action either: a Not tested row, counted in counts.untested only (plan 332).
  * A provider problem (plan new 381; setup-sweep-2026-12-08: "a provider-owned broken CAPTCHA isn't solved by asking
  * the owner to retry") is a dated note the owner keeps on a Needed or Not working row: the provider's CAPTCHA is
@@ -77,7 +79,8 @@ const express = require('express');
 const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
-const { createServiceCaller, SERVICES, label, triedDigest, testedDigest, testScope, testOutcome, TRIED_UNKNOWN, changesTo } = require('./ai-config-proxy');
+const signinNs = require('../auth/providers/config');
+const { createServiceCaller, SERVICES, label, triedDigest, testedDigest, testScope, testOutcome, TRIED_UNKNOWN, normaliseSummary, secretMarkers, changesTo } = require('./ai-config-proxy');
 const emailLimits = require('../notifications/email-limits');
 
 const NAMESPACE = 'network.setup';
@@ -540,6 +543,68 @@ function settleDependents(rows) {
     return rows;
 }
 
+/**
+ * One owner sign-in for dependent OAuth steps (plan new 381; owner-audit-1208: "a dependent OAuth setup should share one
+ * owner reauthentication record": Connect's Meta app waited on the same Facebook sign-in as Network's Facebook app, and
+ * both asked the owner). Needed OAuth keys (a client or app id or secret, a refresh token) of two or more sign-ups made
+ * at the same provider console (the host of get_it_at) point at one record, { id: 'sign-in:<host>', host, get_it_at,
+ * lead, rows }: every such row carries sign_in = its id, the first sign-up's lead row leads it, and each other sign-up's
+ * lead gets after: { why: 'same_sign_in' }, so the sign-in counts once in counts.actions. An unset Optional app made at the
+ * same console (Network's own sign-in apps name no feature) joins a record beside a Needed sign-up there, listed under its
+ * lead and still Optional, never counted; Optional apps alone make no record. Never a set key: a set key
+ * whose test failed is a provider or key error, not the owner's sign-in, and stays its own Not working row. The record
+ * is a pointer only: nothing here signs in, retries a login, reads a password or changes anything at the provider; an
+ * earlier prepared step (a grant, a change waiting for "Confirm it's you") is never taken as the owner's yes to do so.
+ */
+const OAUTH_KEY = /(^|[._])(client_id|client_secret|app_id|app_secret|refresh_token|oauth_[a-z_]+)$/;
+const hostOf = (url) => { try { return new URL(url).host.replace(/^www\./, ''); } catch { return null; } };
+function settleSignIns(rows) {
+    const byHost = new Map();
+    const optional = new Map();
+    for (const r of rows) {
+        if (r.kind !== 'key' || !r.get_it_at || !OAUTH_KEY.test(r.key)) continue;
+        const host = hostOf(r.get_it_at);
+        if (!host) continue;
+        if (r.state === 'needed') {
+            if (!byHost.has(host)) byHost.set(host, []);
+            byHost.get(host).push(r);
+        } else if (r.state === 'optional' && !r.set && !r.after) {
+            // An app nothing waits on yet that is made at the same console (Network's own Sign in with Facebook carries no
+            // x-required-for): the same sign-in makes it too. It joins a record only beside a Needed sign-up there, stays
+            // Optional and is never counted (12-28 review: the Facebook/Meta pair never formed with Network's real schema).
+            if (!optional.has(host)) optional.set(host, []);
+            optional.get(host).push(r);
+        }
+    }
+    const records = [];
+    for (const [host, group] of byHost) {
+        const leads = group.filter((r) => !r.after).sort(byState);
+        // An optional app's keys are one sign-up per service, namespace and account (its keys have no feature to tell them
+        // apart, so the console's host does): the first leads it, the rest come with it.
+        const extra = new Map();
+        for (const r of optional.get(host) || []) {
+            const k = `${r.service}|${r.namespace}|${r.account || ''}`;
+            if (!extra.has(k)) extra.set(k, []);
+            extra.get(k).push(r);
+        }
+        if (!leads.length || leads.length + extra.size < 2) continue;
+        const id = `sign-in:${host}`;
+        const lead = leads[0];
+        const members = group.slice();
+        for (const r of leads.slice(1)) r.after = { id: lead.id, title: lead.title, why: 'same_sign_in' };
+        for (const keys of extra.values()) {
+            const [first, ...rest] = keys;
+            first.after = { id: lead.id, title: lead.title, why: 'same_sign_in' };
+            for (const r of rest) r.after = { id: first.id, title: first.title, why: 'same_setup' };
+            members.push(...keys);
+        }
+        for (const r of members) r.sign_in = id;
+        lead.sign_in_steps = leads.length + extra.size;
+        records.push({ id, host, get_it_at: lead.get_it_at, lead: lead.id, rows: members.map((r) => r.id) });
+    }
+    return records;
+}
+
 /** The newest audit row's id, or null when it cannot be read (then nothing asked now is kept). */
 async function auditMark(db) {
     try {
@@ -570,6 +635,10 @@ async function changedSince(db, after) {
 
 /** Whether trying a service again can help: it did not answer, was slow or failed, not "it has no settings". */
 const canRetry = (a) => !!a.slow || !Number(a.status) || Number(a.status) >= 500;
+
+/** A saved value's version for the page: changes with the value (its digest) or the time it was set, says neither. */
+const VERSION_KEY = crypto.randomBytes(32);
+const versionOf = (digest, setAt) => crypto.createHmac('sha256', VERSION_KEY).update(`${digest || ''}|${setAt || ''}`).digest('hex').slice(0, 24);
 
 /** One key row from a field with x-owner-input. */
 function keyRow(service, ns, key, prop, tests) {
@@ -616,6 +685,10 @@ function keyRow(service, ns, key, prop, tests) {
     const digest = set ? triedDigest(service, ns.namespace, key, value, marker) : null;
     const tried = set ? triedNow(service, ns, key, value, marker) : null;
     Object.defineProperty(row, 'digest', { value: digest, enumerable: false });
+    // Which saved value this is, for the page's check before a queued change is written (12-28 review: the hint and the
+    // day cannot tell a key rotated the same day to one with the same last characters). Opaque: a keyed digest under a
+    // key this process makes and never sends, so it is neither the value, its marker nor anything to guess a secret from.
+    row.version = set ? versionOf(digest, marker && marker.set_at) : null;
     Object.defineProperty(row, 'tested', { value: !!(test && test.outcome === 'passed' && test.tried && test.tried === tried), enumerable: false });
     return row;
 }
@@ -855,13 +928,17 @@ function createSetupRoutes(opts = {}) {
             for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key], proof[key]));
             settleDependents(rows);
             // Registrar access before the provider notes: a noted approval the registrar is deciding is its problem too.
+            // It is made before the sign-in record, from the rows as settleDependents left them: a registrar key folded
+            // under another service's sign-in is still the key access waits on, never a reason to ask the owner for it.
             const access = registrarRow(rows, registrar.get(ACCESS));
             if (access) rows.push(access);
+            // The folds first, then the notes (as settleDependents): a sign-up whose lead waits on the provider stays under it.
+            const signIns = settleSignIns(rows);
             applyProblems(rows, problems, now());
             // Which email limit applies (plan new 332), read the way the senders read it; read only, never a row to do.
             let limits = null;
             try { limits = await emailLimits.describeLimits(db); } catch { limits = null; }
-            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null, email_limits: limits });
+            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), sign_ins: signIns, services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null, email_limits: limits });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'Setup could not be read', code: 'setup.internal' });
@@ -933,30 +1010,180 @@ function createSetupRoutes(opts = {}) {
 
     // "Check all now" (plan new 31): the very check the sign-in key watch runs on its schedule, Setup's Test on every
     // sign-in app that is set up and switched on, now, with each app's answer (works, not working, or unknown). Each Test
-    // is recorded as Setup's is (health.js: a confirmed "off" hides the button, a pass brings it back); no switch, key,
-    // row state or alert changes. A second press while one runs gets the same answer, but only while the sign-in settings are the
-    // ones that check started from: a key saved or an app switched since then (the store's revision moved) starts a
-    // check of its own, so the answer is never about keys that are no longer stored.
-    let signinCheck = null;   // { revision, promise }
+    // is recorded as Setup's is (health.js: a confirmed "off" hides the button, a pass brings it back); no switch or key
+    // changes. A second press while one runs gets the same answer, but only while the sign-in settings are the ones
+    // that check started from: a key saved or an app switched since then (the store's revision moved) starts a check of
+    // its own, so the answer is never about keys that are no longer stored.
+    // Each app's answer is also that app's last test, as if Test had been pressed on its key rows (recordSigninTests),
+    // so its Setup row says Connected or Not working after the press. Once per check, however many presses share it.
+    // An app that works closes the watch's open alert for it now, not at the watch's next run, but only if the settings
+    // are still the ones it was checked with, and no watch run reported it failing after the check began. An unknown
+    // answer is no pass and closes nothing; a failing app never opens one here: that stays the watch's two-runs rule.
+    let signinCheck = null;   // { revision, startedAt, promise, closing }
+
+    /**
+     * What a Test of each set, testable sign-in key tries now, as a one-way digest, read the way Test reads it: the
+     * namespace through the settings proxy's caller, and testedDigest over all of that app's fields (a sign-in app's
+     * check reads its client id and secret together, so a later change to either makes the answer stale on both rows;
+     * Setup's GET compares it with triedNow). → Map key → { tried }, or null when it could not be read.
+     */
+    async function signinTried(req) {
+        const out = await caller.callService(req, 'network', `/internal/config/${encodeURIComponent(signinNs.NAMESPACE)}`);
+        if (out.status < 200 || out.status >= 300) return null;
+        const { summary, extra } = normaliseSummary(out.answer);
+        const props = summary && summary.schema && summary.schema.properties;
+        if (!props || typeof props !== 'object' || !summary.values || typeof summary.values !== 'object') return null;
+        const markers = secretMarkers(extra.secrets);
+        const tried = new Map();
+        for (const [key, prop] of Object.entries(props)) {
+            const owner = prop && prop['x-owner-input'];
+            if (!owner || owner.test !== true) continue;
+            const value = summary.values[key];
+            if (!isSet(value, value !== null && typeof value === 'object')) continue;
+            tried.set(key, { tried: testedDigest('network', signinNs.NAMESPACE, key, summary.values, markers) });
+        }
+        return tried;
+    }
+
+    /**
+     * Whether a Test of one of these sign-in keys that began at or after `start` (when this app's check began) was kept
+     * after `mark`: that Test is newer than the check's answer. A Test that began earlier and only finished while the
+     * check ran (often `unknown`: the check's newer answer took its place in line, internal.js testProvider) is older,
+     * so it does not stop the check's answer from being kept; latestTests orders the two by started_at the same way.
+     * A row whose start cannot be read, or a check start that cannot be read, counts as newer (nothing is overwritten).
+     */
+    async function testedSince(db, mark, keys, start) {
+        const from = Date.parse(start || '');
+        const rows = await db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test' AND id > ?").all(mark);
+        for (const r of rows) {
+            let d;
+            try { d = JSON.parse(r.details); } catch { continue; }
+            if (!d || d.service !== 'network' || d.namespace !== signinNs.NAMESPACE || !keys.includes(d.key)) continue;
+            const began = Date.parse(text(d.started_at, 40) || text(d.tested_at, 40));
+            if (!Number.isFinite(from) || !Number.isFinite(began) || began >= from) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Each checked app's answer as an ai_config_test row for each of its set, testable keys (Test's own row: names, the
+     * one-line answer, the digest of what was tried; never a value). Nothing is written when the settings moved while
+     * the check ran (the answer may be about keys no longer stored), when what was tried could not be read, for an
+     * app whose check broke before it answered, or for an app whose row got a Test begun at or after its check began
+     * (`marks`: the audit mark taken as each app's check started, `starts`: when it started; that Test's answer is the
+     * newer one and stays the row's; a Test begun earlier that finishes late is older and does not count). An app's
+     * rows are saved together or not at all. → { recorded: Set of app ids, why }
+     */
+    async function recordSigninTests(req, db, store, revision, tried, results, testedAt, marks, starts = new Map()) {
+        const recorded = new Set();
+        if (!tried) return { recorded, why: 'the stored keys could not be read' };
+        if (store.revision() !== revision) return { recorded, why: 'the sign-in settings changed while it checked' };
+        let failed = false;
+        let newer = false;
+        for (const a of results) {
+            if (a.unchecked) continue;
+            const keys = [...tried.keys()].filter((k) => k.startsWith(`${a.id}.`));
+            if (!keys.length) continue;
+            const mark = marks.get(a.id);
+            let since;
+            try { since = Number.isFinite(mark) && starts.has(a.id) ? await testedSince(db, mark, keys, starts.get(a.id)) : null; } catch (err) { since = null; log.warn(`[Setup] newer tests not read: ${err.message}`); }
+            if (since === null) { failed = true; continue; }
+            if (since) { newer = true; continue; }
+            // Test's own rule for what the answer says (plan 332): passed, failed (the provider refused it) or unverified
+            // (it ran out of time or said neither), which never makes a row Not working or Connected. started_at is
+            // when this app's check began, so a Test begun after it is the newer answer however the two finish.
+            const message = String(a.message || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+            // An answer that confirmed nothing (internal.js testProvider `unknown`: a newer Test is recorded, the
+            // settings changed while it ran, or it could not be saved) is kept as Test keeps it: unverified and
+            // unknown, so it neither fails nor passes the rows.
+            const outcome = a.unknown ? 'unverified' : testOutcome(a.ok, message);
+            const line = message || (outcome === 'passed' ? 'It works.' : outcome === 'failed' ? 'It did not work.' : 'The test could not tell whether it works.');
+            const startedAt = starts.get(a.id) || testedAt;
+            // One answer about the app's keys together: its rows are saved in one transaction, all or none, so a row
+            // that cannot be saved never leaves one key Connected and its twin Not working for the same check.
+            try {
+                await db.tx(async () => {
+                    for (const key of keys) {
+                        await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'ai_config_test', JSON.stringify({
+                            service: 'network', namespace: signinNs.NAMESPACE, key, passed: outcome === 'passed', outcome, ...(a.unknown ? { unknown: true } : {}), message: line,
+                            tried: tried.get(key).tried, revision,
+                            started_at: startedAt, tested_at: testedAt, via: 'setup_signin_check',
+                        }));
+                    }
+                });
+                recorded.add(a.id);
+            } catch (err) { failed = true; log.warn(`[Setup] test rows failed: ${err.message}`); }
+        }
+        return { recorded, why: failed ? 'a row could not be saved' : newer ? 'a Test pressed on a row while it checked answered after it, and that newer answer is kept' : null };
+    }
+
+    async function closeSigninAlerts(db, baseUrl, run, out, locals) {
+        const closed = new Set();
+        const passed = out.results.filter((x) => x.ok).map((x) => x.id);
+        if (!passed.length) return { closed, failed: false };
+        const store = await require('../auth/providers/config').forDb(db, baseUrl);
+        const ns = locals.notificationService;
+        const revise = opts.signinRevise || (ns ? (uid, id, fields) => ns.revise(id, uid, fields) : null);
+        // Each close commits with its notification's revision or not at all, so `closed` is exactly what was written
+        // (the audit row says so) and an alert whose close failed is still firing for the next press to close.
+        const result = await require('../operator/alerts').resolveNow(db, require('../auth/providers/watch').SOURCE,
+            passed.map((id) => `signin:${id}`), { revise, now: now(), seenBefore: run.startedAt, still: () => store.revision() === run.revision });
+        for (const fp of result.closed) closed.add(fp.replace(/^signin:/, ''));
+        return { closed, failed: result.failed.length > 0 };
+    }
     r.post('/sign-in-check', async (req, res) => {
         try {
             const db = dbOf(req);
             const locals = req.app.locals || {};
             const baseUrl = opts.baseUrl || String((locals.config || {}).baseUrl || 'https://openvibe.network');
             const fetchImpl = opts.signinFetch || (locals.signIn && locals.signIn.fetch) || null;
-            const revision = (await require('../auth/providers/config').forDb(db, baseUrl)).revision();
+            const store = await signinNs.forDb(db, baseUrl);
+            const revision = store.revision();
             if (!signinCheck || signinCheck.revision !== revision) {
-                const run = { revision, promise: null };
-                run.promise = require('../auth/providers/watch').checkAll({ db, baseUrl, fetch: fetchImpl, ...(opts.signinTest ? { test: opts.signinTest } : {}) })
-                    .finally(() => { if (signinCheck === run) signinCheck = null; });
+                const run = { revision, startedAt: now(), promise: null };
+                run.promise = (async () => {
+                    let tried = null;
+                    try { tried = await signinTried(req); } catch (err) { log.warn(`[Setup] sign-in keys not read: ${err && err.message ? String(err.message).slice(0, 160) : 'failed'}`); }
+                    // Each app's check notes where the audit log stood as it began: a Test on that app's row kept
+                    // after it is newer than this check's answer, which then does not overwrite it.
+                    const marks = new Map();
+                    const starts = new Map();   // app id → when its check began (the rows' started_at)
+                    const testOne = opts.signinTest || require('../auth/providers/internal').testProvider;
+                    const test = async (o) => {
+                        // auditMark (above, shared with GET) answers null when the audit cannot be read: then no
+                        // mark is noted, and nothing is saved for that app (recordSigninTests).
+                        const mark = await auditMark(db);
+                        if (mark === null) { marks.delete(o.providerId); log.warn('[Setup] audit mark not read'); } else marks.set(o.providerId, mark);
+                        starts.set(o.providerId, new Date(now()).toISOString());
+                        return testOne(o);
+                    };
+                    const checked = await require('../auth/providers/watch').checkAll({ db, baseUrl, fetch: fetchImpl, test });
+                    const testedAt = new Date(now()).toISOString();
+                    return { ...checked, tested_at: testedAt, ...(await recordSigninTests(req, db, store, revision, tried, checked.results, testedAt, marks, starts)) };
+                })().finally(() => { if (signinCheck === run) signinCheck = null; });
                 signinCheck = run;
             }
-            const out = await signinCheck.promise;
+            const run = signinCheck;
+            const out = await run.promise;
+            // Once per check: a press that joined it gets the same closed set.
+            // One that failed is tried again by the next press that joins this check.
+            if (!run.closing) run.closing = closeSigninAlerts(db, baseUrl, run, out, locals).then((r) => {
+                if (r.failed) run.closing = null;
+                return r;
+            }, (err) => {
+                run.closing = null;
+                log.warn(`[Setup] sign-in alerts not closed: ${String(err && err.message || err).split('\n')[0].slice(0, 160)}`);
+                return { closed: new Set(), failed: true };
+            });
+            const { closed, failed: closeFailed } = await run.closing;
             try {
                 await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
-                    .run(req.user.id, 'setup_signin_check', JSON.stringify({ checked: out.results.length, failing: out.results.filter((x) => !x.ok && !x.unknown).map((x) => x.id), unknown: out.results.filter((x) => x.unknown).map((x) => x.id) }));
+                    .run(req.user.id, 'setup_signin_check', JSON.stringify({ checked: out.results.length, failing: out.results.filter((x) => !x.ok && !x.unknown).map((x) => x.id), unknown: out.results.filter((x) => x.unknown).map((x) => x.id), closed: [...closed] }));
             } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
-            send(res, 200, { ok: true, checked_at: new Date(now()).toISOString(), master_on: out.master_on, apps: out.results });
+            const apps = out.results.map(({ unchecked, ...a }) => ({ ...a, recorded: out.recorded.has(a.id), alert_closed: closed.has(a.id) }));
+            const missed = apps.filter((a) => !a.recorded).length;
+            send(res, 200, { ok: true, checked_at: out.tested_at, master_on: out.master_on, apps,
+                ...(missed && out.why ? { not_recorded: out.why } : {}), ...(closeFailed ? { alerts_not_closed: true } : {}) });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'The sign-in apps could not be checked', code: 'setup.internal' });
@@ -1011,4 +1238,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, testOf, registrarRow, settleAlternatives, settleDependents, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, proofStore, registrarStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, REGISTRAR_SCHEMA, NAMESPACE, PROOF_NAMESPACE, REGISTRAR_NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, testOf, registrarRow, settleAlternatives, settleDependents, settleSignIns, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, proofStore, registrarStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, REGISTRAR_SCHEMA, NAMESPACE, PROOF_NAMESPACE, REGISTRAR_NAMESPACE, GROUPS, STATES };

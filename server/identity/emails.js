@@ -14,6 +14,14 @@ function needsFreshSignIn(req, res) {
     return res.status(401).json({ ok: false, error: 'auth.sign_in_again', detail: 'Sign in again within the last 10 minutes to change email addresses.', reauth_url: '/login?reauth=1&return=%2Fmy%23emails' });
 }
 
+/** An erased account holds no address. A release without the erasure step (one rolled back to after migrations/0177
+ *  ran) can still leave a tombstone's verified row, which the unique index would hold against everyone: every path that
+ *  marks an address verified drops such a row first, in its own transaction. */
+async function freeErased(db, email) {
+    await db.prepare(`DELETE FROM account_emails ae USING users owner WHERE owner.id = ae.user_id AND owner.deleted_at IS NOT NULL
+        AND ae.verified = 1 AND LOWER(ae.email) = LOWER(?)`).run(email);
+}
+
 async function selectedForClient(db, userId, clientId) {
     return db.prepare(`SELECT ae.id, ae.email, ae.verified_at FROM account_email_grants g
         JOIN account_emails ae ON ae.id = g.account_email_id AND ae.user_id = g.user_id
@@ -148,7 +156,8 @@ function verifiedCheckRouter(principals, { capabilityAvailable = null } = {}) {
         if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject) || email.length > 254 || !EMAIL.test(email)) {
             return res.status(200).json({ verified: false });
         }
-        const user = await req.app.locals.db.prepare('SELECT id FROM users WHERE subject_id = ?').get(subject);
+        // An erased account owns no address, even one whose rows an older release kept (migrations/0177).
+        const user = await req.app.locals.db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL').get(subject);
         const verified = user ? await req.app.locals.db.prepare('SELECT 1 AS yes FROM account_emails WHERE user_id = ? AND verified = 1 AND LOWER(email) = LOWER(?)').get(user.id, email) : null;
         res.json({ verified: !!verified });
     });
@@ -180,6 +189,7 @@ async function consume(db, row) {
             if (!await t.prepare('SELECT id FROM account_emails WHERE id = ? AND user_id = ? AND LOWER(email) = LOWER(?) FOR UPDATE').get(address.id, address.user_id, row.email)) return 'changed';
             const count = (await t.prepare('UPDATE email_verification_tokens SET used_at = ov_now() WHERE token_hash = ? AND used_at IS NULL').run(row.token_hash)).changes;
             if (!count) return false;
+            await freeErased(t, address.email);
             const claimedByOther = await t.prepare('SELECT id FROM account_emails WHERE LOWER(email) = LOWER(?) AND verified = 1 AND user_id <> ?').get(address.email, address.user_id);
             if (claimedByOther) {
                 await t.prepare('DELETE FROM account_emails WHERE id = ? AND user_id = ? AND verified = 0').run(address.id, address.user_id);
@@ -190,7 +200,7 @@ async function consume(db, row) {
             return true;
         });
     } catch (err) {
-        if (err.code !== '23505' || !String(err.constraint || err.message || '').includes('account_emails_verified_email_unique')) throw err;
+        if (err.code !== '23505' || !/account_emails_verified_email_unique|account_email_exclusive/.test(String(err.constraint || err.message || ''))) throw err;
         await db.tx(async (t) => {
             await t.prepare('UPDATE email_verification_tokens SET used_at = ov_now() WHERE token_hash = ? AND used_at IS NULL').run(row.token_hash);
             await t.prepare('DELETE FROM account_emails WHERE id = ? AND user_id = ? AND verified = 0').run(address.id, address.user_id);
@@ -202,4 +212,4 @@ async function consume(db, row) {
     return claimed ? { ok: true, state: 'verified', user: await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id), email: row.email } : { ok: false, state: 'used', error: 'This verification link was already used.' };
 }
 
-module.exports = { meRouter, verifiedCheckRouter, consume, selectedForClient };
+module.exports = { meRouter, verifiedCheckRouter, consume, selectedForClient, freeErased };

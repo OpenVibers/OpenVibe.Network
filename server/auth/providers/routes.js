@@ -103,8 +103,8 @@ async function accountForEmail(db, email) {
     if (!email) return null;
     const row = await db.prepare(`SELECT u.id FROM users u WHERE LOWER(u.email) = LOWER(?) AND u.deleted_at IS NULL
         UNION SELECT ae.user_id FROM account_emails ae WHERE LOWER(ae.email) = LOWER(?) AND ae.verified = 1 AND ae.user_id IN (SELECT id FROM users WHERE deleted_at IS NULL)
-        LIMIT 1`).get(email, email);
-    return row ? row.id : null;
+        LIMIT 2`).all(email, email);
+    return row.length > 1 ? 'shared' : row.length ? row[0].id : null;
 }
 
 /**
@@ -162,6 +162,7 @@ async function createAccount(db, providerId, identity, { ip } = {}) {
     await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(userId);
     if (linked) {
         // A verified address collision aborts account creation; do not continue in a failed transaction.
+        await require('../../identity/emails').freeErased(db, linked);
         await db.prepare('INSERT INTO account_emails (id, user_id, email, verified, verified_at, is_primary) VALUES (?, ?, ?, 1, ov_now(), 1)')
             .run(crypto.randomUUID(), userId, linked);
     }
@@ -451,7 +452,7 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
                 await audit(db, 'signin_refused', { provider: providerId, outcome: 'email_on_another_account' });
                 // Wait for the person's own decision (the page renders "sign in to your account, then link") — the
                 // email is in the page only after this provider verified it, and it is the person's own address.
-                return res.redirect(302, `${baseUrl()}/login?error=email_taken&provider=${encodeURIComponent(providerId)}&email=${encodeURIComponent(identity.email)}&return=${encodeURIComponent(safeReturn(row.return_to))}`);
+                return res.redirect(302, `${baseUrl()}/login?error=${owner === 'shared' ? 'email_shared' : 'email_taken'}&provider=${encodeURIComponent(providerId)}${owner === 'shared' ? '' : `&email=${encodeURIComponent(identity.email)}`}&return=${encodeURIComponent(safeReturn(row.return_to))}`);
             }
         }
         let user;

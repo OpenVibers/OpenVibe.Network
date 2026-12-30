@@ -6,7 +6,9 @@
 //   - invisible and the "Show my status" switch are never disclosed to anyone else;
 //   - online under 2 minutes after a heartbeat, away after 10 minutes without input, offline after 3
 //     minutes without a heartbeat (a fake clock, and an idle heartbeat leaves last_active_at alone);
-//   - a Live stream makes live true (Live's public list over loopback, cached);
+//   - a Live stream makes live true (Live's public list over loopback, cached 30 s, also after an error, one
+//     read shared by callers at the same moment);
+//   - a block between two people, whoever made it, hides each from the other;
 //   - network.presence.changed is a real change, debounced 30 s, public view only;
 //   - PUT validates state, status line, one emoji and show_status; GET /internal/presence needs
 //     network.presence.read and answers for one person.
@@ -186,7 +188,12 @@ const serviceToken = (cap = 'network.presence.read') => {
     await friend(CAT, DAN); await friend(DAN, CAT);
     await db.prepare(`INSERT INTO user_blocks (blocker_subject, blocked_subject, active) VALUES (?, ?, 1)`).run(CAT, DAN);
     assert.deepStrictEqual((await get(4, [CAT])).body.presence, [], 'a friendship row left beside a block shows nothing');
-    assert.strictEqual(bySubject((await get(3, [DAN])).body)[DAN].state, 'online', 'the block is one way: Cat still sees her friend Dan');
+    assert.deepStrictEqual((await get(3, [DAN])).body.presence, [], 'Cat blocked Dan: she does not see him either, friendship row or not');
+    r = await call('GET', `/internal/presence?for=${CAT}&subjects=${DAN}`, { headers: { authorization: `Bearer ${serviceToken()}` } });
+    assert.deepStrictEqual(r.body.presence, [], 'nor does Chat on her behalf');
+    await follow(DAN, CAT);
+    assert.deepStrictEqual((await get(3, [DAN])).body.presence, [], 'Dan follows the person who blocked him: she still does not see him');
+    await db.prepare(`UPDATE user_follows SET active = 0 WHERE follower_subject = ? AND target_type = 'channel' AND target_id = ?`).run(DAN, CAT);
     await db.prepare(`DELETE FROM user_blocks WHERE blocker_subject = ? AND blocked_subject = ?`).run(CAT, DAN);
     await friend(CAT, DAN, 0); await friend(DAN, CAT, 0);
     await blocks.setBlock(db, BOB, ANN, false);
@@ -291,6 +298,58 @@ const serviceToken = (cap = 'network.presence.read') => {
     assert.strictEqual(r.status, 400);
     r = await call('GET', `/api/v1/presence?subjects=${Array.from({ length: 101 }, (_, i) => BOB.replace(/.$/, String.fromCharCode(65 + (i % 26)))).join(',')}`, { headers: await as(1) });
     assert.strictEqual(r.status, 400);
+
+    // ── While Live is down, its list is asked at most once in 30 s, and callers at the same moment share one read ──
+    {
+        let liveCalls = 0;
+        let answer = 'ok';
+        let release = null;
+        const stubFetch = async () => {
+            liveCalls++;
+            if (release) await new Promise((r) => { const go = release; release = null; go(r); });
+            if (answer === 'throw') throw new Error('connect ECONNREFUSED');
+            if (answer === 'error') return { ok: false, status: 502, json: async () => ({}) };
+            return { ok: true, status: 200, json: async () => ({ streams: answer === 'ok' ? [{ user_id: 2, is_live: 1 }] : [] }) };
+        };
+        let clock = T0;
+        const source = createPresence({ db, requireAuth, guard: principals.guard, config, fetchImpl: stubFetch, now: () => clock }).streamingSubjects;
+        assert.ok((await source()).has(BOB), 'Live answers: Bob is live');
+        assert.strictEqual(liveCalls, 1);
+        assert.ok((await source()).has(BOB));
+        assert.strictEqual(liveCalls, 1, 'inside 30 s the cached list answers');
+
+        clock += 31 * 1000; answer = 'error';
+        assert.ok((await source()).has(BOB), 'Live answers an error: the last list stays');
+        assert.strictEqual(liveCalls, 2);
+        clock += 1000;
+        assert.ok((await source()).has(BOB));
+        assert.strictEqual(liveCalls, 2, 'after an error Live is not asked again within 30 s');
+
+        clock += 31 * 1000; answer = 'throw';
+        const many = await Promise.all([source(), source(), source()]);
+        assert.ok(many.every((set) => set.has(BOB)), 'Live does not answer: the last list stays');
+        assert.strictEqual(liveCalls, 3, 'three callers at once share one read');
+        clock += 1000;
+        await source();
+        assert.strictEqual(liveCalls, 3, 'after no answer Live is not asked again within 30 s');
+
+        // A read that waits: callers who come while it is under way get its answer, not one of their own.
+        clock += 31 * 1000; answer = 'none';
+        let opened;
+        const gate = new Promise((r) => { opened = r; });
+        release = (r) => gate.then(r);
+        const first = source();
+        const second = source();
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(liveCalls, 4, 'one read under way');
+        opened();
+        const [a, b] = await Promise.all([first, second]);
+        assert.strictEqual(liveCalls, 4, 'the second caller waited for the same read');
+        assert.ok(!a.has(BOB) && !b.has(BOB), 'Live answers again: the new list is used');
+        clock += 31 * 1000; answer = 'ok';
+        assert.ok((await source()).has(BOB), 'after 30 s Live is asked again');
+        assert.strictEqual(liveCalls, 5);
+    }
 
     console.log('presence: all checks passed');
 })().finally(async () => {
