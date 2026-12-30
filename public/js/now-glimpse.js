@@ -26,7 +26,10 @@
       if (++tries < 20) setTimeout(pick, 50); else location.href = 'https://openvibe.community/pulse';
     })();
   }
-  function draw() {
+  // Folded far below the first screen (server/home/render.js FOLD_FIRST), the section is filled when it opens: the script
+  // may come first, the glimpse waits for its block.
+  var draw = window.OVFold ? window.OVFold.later(section, 'glimpse', glimpse) : glimpse;
+  function glimpse() {
     var H = window.OpenVibeHome;
     if (on || !H || typeof H.feed !== 'function' || H.glimpse !== true) return;
     on = true;

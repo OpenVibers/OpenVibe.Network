@@ -49,10 +49,9 @@ const abs = (base, u) => { if (u == null || String(u).trim() === '') return null
 const onHost = (u, host) => { try { const x = new URL(String(u || '')); return x.protocol === 'https:' && x.hostname === host ? x.href : null; } catch { return null; } };
 
 // The front door is the network's most public page, so it is stricter than the services it quotes: an item whose words
-// read as adult content is left out, and AI words that describe a person (looks, clothing, a guessed gender) are never
-// repeated here (the owner's rule for public AI text). Such an item still lives on its own site; it is just not featured.
+// read as adult content is left out. Such an item still lives on its own site; it is just not featured. (AI words that
+// describe a person were left out too, under the owner's rule for public AI text; that rule ended on 2026-10-31.)
 const ADULT = /(^|[^\w])18\s*\+|\b(adults?[- ]only|adult[- ](industry|content|work|entertainment)|nsfw|xxx|porn\w*|onlyfans|escorts?|webcam (models?|creators?|girls?)|cam ?girls?|sugar (daddy|baby)|nude\w*|sexy)\b/i;
-const LOOKS = /\b(man|woman|men|women|girl|boy|guy|lady|ladies|gentleman|blond(e|es)?|brunette|redhead|beard(ed)?|hair\w*|wearing|dressed|outfit|shirtless|bikini|lingerie|cleavage|his|her|he|she)\b/i;
 
 async function getJson(url, fetchImpl) {
     try {
@@ -113,7 +112,7 @@ function recordings(body) {
         const title = clip(v.title || '', 80);
         if (!title || ADULT.test(title)) continue;
         seen.add(v.username);
-        // What happens in it (Live's AI overview), one line, only when it names nobody's looks (public AI text).
+        // What happens in it (Live's AI overview), one line.
         const about = clip(String(v.ai_overview || '').split(/(?<=[.!?])\s/)[0] || '', 120);
         out.push({
             title,
@@ -126,7 +125,7 @@ function recordings(body) {
             avatar: onHost(v.avatar_url, 'openvibe.media'),
             views: sourceView(v.view_count),
             at: Date.parse(v.created_at) || null,
-            about: about && !LOOKS.test(about) && !ADULT.test(about) ? about : '',
+            about: about && !ADULT.test(about) ? about : '',
             // A recording opens on OpenVibe.Video, whose player records it as media:vod:<id>; the card shows the same
             // public number and records its own impression under the front door's site (network).
             viewRef: /^\d{1,15}$/.test(String(v.id ?? '')) ? `media:vod:${v.id}` : null,
@@ -140,12 +139,11 @@ function publicPastes(body) {
     const rows = body && Array.isArray(body.pastes) ? body.pastes : [];
     return rows
         .filter((p) => p && p.visibility === 'public' && !p.is_nsfw && !p.burn_after_read && p.slug)
-        .filter((p) => !ADULT.test(`${p.title || ''} ${p.ai_summary || ''}`) && !LOOKS.test(p.title || ''))
+        .filter((p) => !ADULT.test(`${p.title || ''} ${p.ai_summary || ''}`))
         .map((p) => {
             const shot = p.type === 'screenshot';
-            // A screenshot's summary is an AI description of a picture, so it can describe a person: only a text or code
-            // paste's summary is quoted, and only when it names nobody's looks.
-            const summary = shot || LOOKS.test(p.ai_summary || '') ? '' : clip(p.ai_summary || '', 110);
+            // A screenshot's card is its picture: only a text or code paste's summary is quoted.
+            const summary = shot ? '' : clip(p.ai_summary || '', 110);
             return {
                 title: clip(p.title || 'Untitled paste', 70),
                 url: `${PUBLIC.community}/p/${encodeURIComponent(p.slug)}`,
@@ -336,7 +334,7 @@ function peek() {
 }
 
 module.exports = {
-    peek, refresh, liveNow, liveStreams, withPictures, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
+    peek, refresh, liveNow, liveStreams, withPictures, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, attachPublicViews, sourceView,
     /** server/index.js: Network's own numbers, read on each refresh ({ accounts: async () => n, services: () => ({ up, live }),
      *  popularity: async () => ({ siteId: visits this week }), picture: (url) => an address this page may show }). */
     configure(r) { readers = { ...readers, ...(r || {}) }; },

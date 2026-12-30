@@ -189,7 +189,7 @@ function belt() {
     const half = Math.ceil(sites.length / 2);
     const row = (list, dir) => `<div class="belt-row belt-${dir}"><div class="belt-track">${list.map(tile).join('')}</div></div>`;
     const names = [...new Set([...sites.map(appIcon), ...INTENTS.map(([id]) => intentIcon(id))])];
-    return `${ovIcons.sprite(names)}<div class="belt"><button class="belt-toggle" type="button" aria-controls="home-site-belt" hidden>Pause motion</button><div class="belt-window" id="home-site-belt" role="region" aria-label="Every OpenVibe site" tabindex="0"><div class="belt-lanes">${row(sites.slice(0, half), 'l')}${row(sites.slice(half), 'r')}</div></div></div><script id="home-site-belt-script">${BELT_SCRIPT}</script>`;
+    return `${ovIcons.sprite(names)}<div class="belt" data-ov-fold="belt"><button class="belt-toggle" type="button" aria-controls="home-site-belt" hidden>Pause motion</button><div class="belt-window" id="home-site-belt" role="region" aria-label="Every OpenVibe site" tabindex="0"><div class="belt-lanes">${row(sites.slice(0, half), 'l')}${row(sites.slice(half), 'r')}</div></div></div><script id="home-site-belt-script">${BELT_SCRIPT}</script>`;
 }
 
 const fmtViewers = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
@@ -259,7 +259,7 @@ function rightNow(a) {
         col(a.codes || [], 'Fresh coupon codes', (c) => `<li><a href="${esc(c.url)}">${c.code ? `<code class="now-code">${esc(c.code)}</code>` : ''}<b>${esc(c.title)}</b></a></li>`, 'https://openvibe.coupons/', 'OpenVibe.Coupons'),
         col(a.places || [], 'Places to review', (p) => `<li><a href="${esc(p.url)}"><b>${esc(p.title)}</b><small>${[p.kind ? p.kind[0].toUpperCase() + p.kind.slice(1) : '', p.summary].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.reviews/', 'OpenVibe.Reviews'),
     ].filter(Boolean);
-    return `<section class="sc-sec now" aria-labelledby="h-now"><h2 id="h-now" class="now-title"><span class="now-dot" aria-hidden="true"></span>Right now on OpenVibe</h2>
+    return `<section class="sc-sec now" data-ov-fold="now" aria-labelledby="h-now"><h2 id="h-now" class="now-title"><span class="now-dot" aria-hidden="true"></span>Right now on OpenVibe</h2>
 <p class="sc-lede now-lede">Live streams, new recordings and posts from across OpenVibe, updated every minute.</p>
 ${live.length ? rail('Live now', 'https://openvibe.live/', 'All channels on OpenVibe.Live', live, 'now-live', 'All channels', MARK.live) : quiet}
 ${nowParts([
@@ -290,7 +290,7 @@ function moreParts(parts) {
     const shown = parts.filter(([, , html]) => html);
     if (shown.length < 2) return shown.map(([, , html]) => html).join('\n');
     const items = shown.map(([id, label, html]) => ({ id, label, html: html.replace(/^<section class="([^"]*)" id="([^"]*)"/, '<section class="$1" id="$2" data-more-part') }));
-    return `<div class="more"><h2 class="more-pick-h">${sectionIcon('grid')}More about OpenVibe</h2>\n${showcase.parts({ name: 'more', front: true, label: 'More about OpenVibe', items })}</div>`;
+    return `<div class="more" data-ov-fold="more"><h2 class="more-pick-h">${sectionIcon('grid')}More about OpenVibe</h2>\n${showcase.parts({ name: 'more', front: true, label: 'More about OpenVibe', items })}</div>`;
 }
 
 // The five things people do now (plan L43; designed by Opus 2026-11-11): a ranked list, each row its place, the site's
@@ -322,7 +322,7 @@ function popularNow() {
     const row = (it, i) => `<li><a class="pop-row" href="${esc(it.url)}"><span class="pop-rank" aria-hidden="true">${i + 1}</span>`
         + `<span class="pop-ic" aria-hidden="true">${SITE_BY_ID.get(it.id) ? tileOf(SITE_BY_ID.get(it.id), 36) : icon(it.icon || it.id, 20)}</span>`
         + `<span class="pop-t"><b>${esc(it.name)}</b><small>${esc(it.reason)}</small></span>${popFigure(it)}</a></li>`;
-    return `<section class="sc-sec pop" id="popular" data-source="${esc(p.source)}" aria-labelledby="h-popular"><h2 id="h-popular" class="ovk-titled">${sectionIcon('grid')}Five things people do now</h2><p class="sc-lede">${esc(lede)}</p><ol class="pop-list">${items.map(row).join('')}</ol></section>`;
+    return `<section class="sc-sec pop" id="popular" data-source="${esc(p.source)}" data-ov-fold="popular" aria-labelledby="h-popular"><h2 id="h-popular" class="ovk-titled">${sectionIcon('grid')}Five things people do now</h2><p class="sc-lede">${esc(lede)}</p><ol class="pop-list">${items.map(row).join('')}</ol></section>`;
 }
 
 // The hero's numbers: only what Network read itself within the last minute (server/home/activity.js); a number it
@@ -616,7 +616,7 @@ ${chips(SOON.map((site) => [`https://${site.host}/`, site.tagline, site.icon, si
     return `<style>${CSS}</style>
 ${rightNow(act)}
 ${popularNow()}
-${foldSites(sites)}
+${foldSites(sites).replace(/^(<section [^>]*?id="network")/, '$1 data-ov-fold="network"')}
 ${moreParts([['tools', 'Tools', tools], ['account', 'Your account', account], ['soon', 'Opening next', soon], ['faq', 'Questions', faq], ['developers', 'Developers', dev]])}`;
 }
 
@@ -631,6 +631,13 @@ function summaryOf(catalog) {
         updated: catalog.tools.length ? String(catalog.updated).slice(0, 10) : undefined,
     });
 }
+
+// What is far below the first screen is drawn when the reader gets near it (openvibe-shared ov-fold-first.js, its
+// docs/fold.md). 12-29, openvibe.network at 390 px with the processor 4x slower: 3.8 s of style work in the first 8 s,
+// 1.1 s of it the belt of sites two screens down, 0.4 s the sections under the hero. The belt and those sections are
+// blocks (data-ov-fold) of the page's root (public/index.html); the HTML stays whole for crawlers and readers without
+// scripts, and what is on the first screen opens before it is painted. A Shared without the part folds nothing.
+const FOLD_FIRST = (() => { try { require.resolve('openvibe-shared/ov-fold-first'); return require('openvibe-shared/serve').url('ov-fold-first.js'); } catch { return ''; } })();
 
 let pageCache = { key: '', html: '', etag: '' };
 // releaseId: the served release (server/index.js release.release), the boost marker; it keys the cache so a deploy changes the ETag.
@@ -664,7 +671,7 @@ function render({ releaseId = '', paymentsOpen = false } = {}) {
     // its last cascade position without duplicating that block in every page.
     const appCss = ovIcons.APP_CSS || '', fullCss = ovIcons.CSS || '';
     const iconCss = (appCss && fullCss.startsWith(appCss) ? fullCss.slice(appCss.length) : fullCss) + appCss;
-    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'), { iconSizes: false })).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity, paymentsOpen)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replace('<!--OV:REST-->', () => `<script id="home-rest-script">${REST_SCRIPT}</script>`).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${iconCss}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${summary.head}\n${boost.meta(releaseId)}\n</head>`);
+    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'), { iconSizes: false })).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity, paymentsOpen)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replace('<!--OV:REST-->', () => `<script id="home-rest-script">${REST_SCRIPT}</script>`).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${iconCss}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${FOLD_FIRST ? `<script src="${FOLD_FIRST}"></script>\n` : ''}${summary.head}\n${boost.meta(releaseId)}\n</head>`);
     pageCache = { key, html, etag: '"' + crypto.createHash('sha1').update(html).digest('base64url').slice(0, 20) + '"' };
     return pageCache;
 }
@@ -797,4 +804,4 @@ function llmsFullTxt({ baseUrl = 'https://openvibe.network', pageText = LLMS_PAG
     return first >= 0 ? full.slice(0, first + 1) + block + full.slice(first + 1) : block + full;
 }
 
-module.exports = { SAME_AS, withSameAs, sendHome, render, llmsTxt, llmsFullTxt, commandLineBlock, LLMS_FULL_MAX_BYTES, INTENTS };
+module.exports = { FOLD_FIRST, SAME_AS, withSameAs, sendHome, render, llmsTxt, llmsFullTxt, commandLineBlock, LLMS_FULL_MAX_BYTES, INTENTS };
