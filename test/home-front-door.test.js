@@ -83,16 +83,17 @@ const remoteJob = (location, remote) => ({ visibility: 'public', title: 'Nurse',
 assert.deepStrictEqual(activity.jobs({ results: [remoteJob('remote', true), remoteJob('Remote (US)', true), remoteJob('Berlin', true), remoteJob('Berlin', false), remoteJob('', true)] }).map((j) => j.where),
     ['Remote', 'Remote (US)', 'Remote · Berlin', 'Berlin'], 'the place says remote once');
 
-// The front door features no adult items and repeats no AI words about a person's looks.
+// The front door features no adult items. Words about a person are quoted (the owner's rule for public AI text, which
+// left them out, ended on 2026-10-31).
 const flagged = activity.publicPastes({ pastes: [
     { slug: 'a', title: 'Cam creator opportunity | 18+', visibility: 'public' },
     { slug: 'b', title: 'A man on a sofa', visibility: 'public', type: 'screenshot' },
     { slug: 'c', title: 'Game lobby', visibility: 'public', type: 'screenshot', ai_summary: 'A streamer sits in front of his screen' },
     { slug: 'd', title: 'Sort helper', visibility: 'public', type: 'code', language: 'js', ai_summary: 'Sorts an array by key' },
 ] });
-assert.deepStrictEqual(flagged.map((p) => p.url), ['https://openvibe.community/p/c', 'https://openvibe.community/p/d'], 'no adult or looks titles');
-assert.strictEqual(flagged[0].summary, '', "a screenshot's AI description is never quoted");
-assert.strictEqual(flagged[1].summary, 'Sorts an array by key', "a code paste's summary is");
+assert.deepStrictEqual(flagged.map((p) => p.url), ['https://openvibe.community/p/b', 'https://openvibe.community/p/c', 'https://openvibe.community/p/d'], 'no adult titles; a title about a person is listed');
+assert.strictEqual(flagged[1].summary, '', "a screenshot's card is its picture, with no summary");
+assert.strictEqual(flagged[2].summary, 'Sorts an array by key', "a code paste's summary is");
 
 // Jobs and coupon codes come from OpenVibe.Search, only public ones on their own site.
 const job = activity.jobs({ results: [

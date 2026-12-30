@@ -36,7 +36,7 @@ assert.match(updates, /\[data-ov-shipped\] \.ov-shipped-kinds\{margin-top:24px\}
 
 const home = require('../server/home/render').render().html;
 // The heading's words (since openvibe-shared 4.160.0 an icon tile sits before them: <span class="sc-h-ic">…</span><span>words</span>).
-const heading = home.match(/<section class="sc-sec[^"]*" id="network" aria-labelledby="([^"]+)"><h2 id="\1">(?:<span class="sc-h-ic"[^>]*>[\s\S]*?<\/svg><\/span>)?(?:<span>)?([^<]*)(?:<\/span>)?<\/h2>/)[2];
+const heading = home.match(/<section class="sc-sec[^"]*" id="network"[^>]* aria-labelledby="([^"]+)"[^>]*><h2 id="\1">(?:<span class="sc-h-ic"[^>]*>[\s\S]*?<\/svg><\/span>)?(?:<span>)?([^<]*)(?:<\/span>)?<\/h2>/)[2];
 assert.ok(home.includes(`"@type":"ItemList","name":${JSON.stringify(heading)}`), `the ItemList is named "${heading}"`);
 console.log('page checks: login, updates filter and home JSON-LD ok');
 process.exit(0);

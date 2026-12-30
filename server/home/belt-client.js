@@ -13,18 +13,21 @@
     const reduce = matchMedia('(prefers-reduced-motion: reduce)');
     const key = 'ov-home-belt-paused';
     let paused = false, copies = [], keyboard = false;
+    // Folded far below the first screen (render.js FOLD_FIRST), the belt is laid out and set moving when it opens: the
+    // copies and the motion wait for it, and nothing inside it is written while it is folded.
+    const F = window.OVFold, when = (k, fn) => (F ? F.later(belt, k, fn) : fn);
     try { paused = localStorage.getItem(key) === '1'; } catch { /* optional */ }
 
-    function sync() {
+    const sync = when('sync', () => {
         const off = reduce.matches || document.documentElement.dataset.ovMotion === 'off';
         const animated = !off && !paused && !keyboard;
         toggle.hidden = off;
         toggle.textContent = paused ? 'Resume motion' : 'Pause motion';
         if (animated && !belt.classList.contains('is-animated')) viewport.scrollLeft = 0;
         belt.classList.toggle('is-animated', animated);
-    }
+    });
 
-    function layout() {
+    const layout = when('layout', () => {
         const focus = document.activeElement;
         for (const copy of copies) copy.remove();
         links.forEach((link, i) => tracks[small.matches || i < half ? 0 : 1].append(link));
@@ -42,7 +45,7 @@
         });
         if (links.includes(focus)) focus.focus({ preventScroll: true });
         sync();
-    }
+    });
 
     toggle.addEventListener('click', () => {
         paused = !paused;

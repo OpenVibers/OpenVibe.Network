@@ -193,6 +193,8 @@ const probe = `(() => {
           cssRequests=new Map(); writes=0;
           await p.send('Page.navigate',{url:origin+'/'});
           await h.eventually(async()=>assert.ok(await p.evaluate("document.querySelectorAll('.ov-appicon').length>20 && document.querySelectorAll('#account .ov-icon').length===6"),'actual home rendered'));
+          // What is far below the first screen is folded until it is near (openvibe-shared docs/fold.md): all of it is looked at here.
+          await p.evaluate('window.OVFold && window.OVFold.openAll && window.OVFold.openAll()');
           const actual=await p.evaluate(`(()=>{
             const boxes=[...document.querySelectorAll('.ov-appicon')].filter(el=>el.getBoundingClientRect().width>0);
             const rows=[...document.querySelectorAll('#account .ov-icon svg')];

@@ -96,6 +96,8 @@ const SHEETS = `(() => ({
 // A hover's transitions run to their end, so what is read is where the hover leaves things (no waiting on a clock).
 const SETTLE = 'document.getAnimations().filter((a) => a instanceof CSSTransition).forEach((a) => a.finish()), true';
 const centre = (selector, i) => `(() => { const e = document.querySelectorAll(${JSON.stringify(selector)})[${i}]; e.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = e.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`;
+// The Tools section is in a block far below the first screen (its place kept), opened as the reader gets near it.
+const NEAR_TOOLS = "new Promise((done) => { const t = document.querySelector('#tools'); (t.closest('[data-ov-fold]') || t).scrollIntoView({ block: 'start', behavior: 'instant' }); if (window.OVFold) OVFold.opened(t).then(() => done(true)); else done(true); })";
 const frame = (p) => p.evaluate('new Promise((r) => requestAnimationFrame(() => r(true)))');
 
 // Painted: each Tools ring in view (and not under the bar), shot with its glyph and again with the glyphs hidden, must
@@ -177,6 +179,9 @@ async function phone(b, base, token, mode) {
             assert.deepEqual(s.pending, [], `${mode}: no stylesheet still loading`);
             assert.equal(s.mode, mode, `${mode}: the page is in the ${mode} theme`);
         }, { timeout: 15000 });
+        // The Tools section is far below the first screen: folded on a fresh visit (server/home/render.js FOLD_FIRST) until
+        // the reader gets near it, as a reader does here (its block keeps its place folded).
+        await p.evaluate(NEAR_TOOLS);
         let r = await p.evaluate(INSIDE);
         assert.equal(r.chips, CHIPS, `${mode}: a ring for every popular tool`);
         assert.deepEqual(r.bad, [], `${mode}, once the late styles are in: every Tools ring is a real glyph with nothing inside transformed`);
@@ -238,6 +243,7 @@ async function desktop(b, base, token) {
             assert.ok(s.signedIn && LATE.every((f) => s.have.includes(f)) && !s.pending.length, 'desktop: signed in with every late stylesheet applied');
         }, { timeout: 15000 });
         assert.equal(await d.evaluate("matchMedia('(hover: hover)').matches"), true, 'desktop: a mouse that hovers');
+        await d.evaluate(NEAR_TOOLS);
         const m = await d.evaluate(centre('#tools .home-chips .ov-icon', 1));
         await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: m.x, y: m.y });
         await h.eventually(async () => {
