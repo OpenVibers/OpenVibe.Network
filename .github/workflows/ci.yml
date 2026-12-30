@@ -10,6 +10,8 @@ jobs:
     uses: OpenVibers/OpenVibe.Shared/.github/workflows/test.yml@66b76f868ea8228aad7811309eafef3726b036f3
     with:
       contracts-service: network
+      # The Ubuntu runner has Google Chrome: a browser check that finds none there fails instead of skipping green.
+      test: OV_REQUIRE_BROWSER=1 npm test
       # Contracts version drift across the network's services: a report, never a failure.
       extra: node scripts/contracts-drift.js --package all || echo "::warning::contracts version drift report failed"
   # Secret scan (gitleaks) and dependency audit, shared by every OpenVibers repo.
