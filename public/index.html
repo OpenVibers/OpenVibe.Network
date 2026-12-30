@@ -448,6 +448,9 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
 }
 </style>
 <script src="/shared/theme-loader.js" defer></script>
+<!-- The first paint waits until the whole hero has arrived (the belt of sites is the first thing after it): painted while the page was still
+     being read, the showcase dropped by 160 px under the reader (layout shift 0.03 at 1280 px, 12-29; OpenVibe.Live has the same line). -->
+<link rel="expect" href="#home-site-belt" blocking="render">
 </head>
 <body>
 
