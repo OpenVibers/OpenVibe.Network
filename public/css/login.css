@@ -16,6 +16,7 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .bg-canvas{position:fixed;inset:0;z-index:0}
 .bg-canvas .orb{
     position:absolute;border-radius:50%;filter:blur(100px);opacity:0.15;
+    will-change:transform;   /* keeps the page from restyling for every frame while they drift (public/index.html .bg-orbs) */
     animation:orb-drift 20s var(--ov-ease-in-out, ease-in-out) infinite alternate;
 }
 .bg-canvas .orb:nth-child(1){width:400px;height:400px;background:#8b5cf6;top:-100px;left:-100px;animation-delay:0s}
