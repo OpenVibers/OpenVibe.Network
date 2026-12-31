@@ -74,7 +74,7 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
     if (emailService.isEnabled === false) return { sent: 0, skipped: 0 };
 
     const rows = await db.prepare(`
-        SELECT n.id, n.user_id, n.type, n.category, n.priority, n.title, n.message, n.service, n.url, n.created_at,
+        SELECT n.id, n.user_id, n.type, n.category, n.sender_id, n.priority, n.title, n.message, n.service, n.url, n.created_at,
                u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at,
                p.digest AS digest_period, p.digest_tz, p.email AS email_choice,
                q.enabled AS quiet_enabled, q.start_min AS quiet_start, q.end_min AS quiet_end, q.tz AS quiet_tz,
@@ -189,6 +189,17 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
                     const before = entry.lastSent.get(period) ?? null;
                     const mine = stamp(nowMs);
                     if (!(await claim(user.user_id, period, before, mine))) { skipped++; continue; }   // another run has it
+                    // The last read before the send, after quiet hours, the claim and the theme: a block either way made
+                    // since an item was written, for every item in one query (one at a time missed a block made between
+                    // two lookups). Those items are done with and stay in the bell; the digest is drawn again from the
+                    // rest, list and total. Blocks that cannot be read hold the whole digest and put the claim back.
+                    let stopped = [];
+                    const lastCheck = notificationService.emailBlockedIds ? async () => {
+                        const blocked = await notificationService.emailBlockedIds(keep);
+                        stopped = keep.filter((item) => blocked.has(String(item.id)));
+                        keep = keep.filter((item) => !blocked.has(String(item.id)));
+                        return keep.length ? { items: keep.slice(0, LIST_LIMIT), total: keep.length } : null;
+                    } : null;
                     let ok = false;
                     try {
                         ok = await emailService.sendDigestEmail({
@@ -198,13 +209,18 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
                             period,
                             items: keep.slice(0, LIST_LIMIT),
                             total: keep.length,
+                            lastCheck,
                         });
                     } finally {
                         if (!ok) await release(user.user_id, period, before, mine);
                     }
-                    if (!ok) { skipped++; continue; }
+                    if (!ok) {
+                        // Nothing went (every item blocked, held or a failed send): the blocked items are still done with.
+                        for (const item of stopped) await markEmailed.run(item.id);
+                        skipped++; continue;
+                    }
                     await db.tx(async () => {
-                        for (const item of keep) await markEmailed.run(item.id);
+                        for (const item of [...keep, ...stopped]) await markEmailed.run(item.id);
                         await upsertRun.run(user.user_id, period, stamp(nowMs));
                     });
                     sent++;
