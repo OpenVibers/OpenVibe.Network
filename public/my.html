@@ -159,7 +159,8 @@
         <div id="account-emails-list" aria-live="polite" role="status">Loading your email addresses…</div>
         <form id="account-email-add" class="ovk-form my-email-add">
             <label for="account-email-new">Add an email address</label>
-            <div class="my-email-row"><input id="account-email-new" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com" required><button type="submit" class="ovk-btn ovk-btn--primary">Add address</button></div>
+            <div class="my-email-row"><input id="account-email-new" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com" required aria-describedby="account-email-check"><button type="submit" class="ovk-btn ovk-btn--primary">Add address</button></div>
+            <p class="email-check" id="account-email-check" role="status" aria-live="polite" hidden></p>
         </form>
         <p id="account-emails-message" role="status" aria-live="polite"></p>
     </div>
@@ -269,9 +270,10 @@
                     <textarea id="pf-bio" maxlength="500" placeholder="Tell us about yourself..."></textarea>
                 </div>
                 <div class="form-field">
-                    <label>Email</label>
-                    <input type="email" id="pf-email" placeholder="your@email.com">
-                    <div class="hint">Used for password resets and any notification emails you enable below.</div>
+                    <label for="pf-email">Email (optional)</label>
+                    <input type="email" id="pf-email" placeholder="your@email.com" autocomplete="email" inputmode="email" maxlength="254" aria-describedby="pf-email-check pf-email-hint">
+                    <p class="email-check" id="pf-email-check" role="status" aria-live="polite" hidden></p>
+                    <div class="hint" id="pf-email-hint">Only for getting back in and for alerts you turn on. You can leave it empty.</div>
                 </div>
                 <div class="form-field">
                     <label>Profile Color</label>
@@ -808,6 +810,7 @@
 <script src="/js/my/access.js" defer></script>
 <script src="/js/my/themes.js" defer></script>
 <script src="/js/my/export-status.js" defer></script>
+<script src="/js/email-check.js" defer></script>
 <script src="/js/my/profile.js" defer></script>
 <script src="/js/my/username.js" defer></script>
 <script src="/js/my/standing.js" defer></script>

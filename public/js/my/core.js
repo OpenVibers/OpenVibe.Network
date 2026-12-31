@@ -19,7 +19,7 @@ let myPageAccount = null;
 let myPageReads = null;
 let availableThemes = [];
 let activeThemeId = 'vibe';
-const DEFAULT_EMAIL_HINT = 'Used for password resets and any notification emails you enable below.';
+const DEFAULT_EMAIL_HINT = 'Only for getting back in and for alerts you turn on. You can leave it empty.';
 
 const LOCAL_THEME_MAP = {
     '--bg': '--bg-primary',
@@ -324,7 +324,7 @@ function applyAnonModeUI(user) {
     document.getElementById('pf-email').value = '';
     document.getElementById('pf-bio').placeholder = 'Anonymous mode does not store bios.';
     document.getElementById('pf-email').placeholder = 'Anonymous mode does not use email addresses';
-    const emailHint = document.querySelector('#sec-profile .hint');
+    const emailHint = document.getElementById('pf-email-hint');
     if (emailHint) emailHint.textContent = 'Sign in with a full account to choose a username and edit your profile.';
     const saveButton = document.querySelector('#profile-form .btn-primary');
     if (saveButton) saveButton.hidden = true;

@@ -8,6 +8,7 @@ const TTL_MINUTES = 60;
 const hash = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 const clean = (email) => String(email || '').trim().toLowerCase();
 const { isFreshSignIn } = require('./reauth');
+const addressCheck = require('../auth/address-check');
 
 function needsFreshSignIn(req, res) {
     if (isFreshSignIn(req.tokenClaims)) return false;
@@ -69,7 +70,10 @@ function meRouter({ requireAuth }) {
     router.post('/', requireAuth, ownerOnly, async (req, res) => {
         const db = req.app.locals.db;
         const email = clean(req.body?.email);
-        if (email.length > 254 || !EMAIL.test(email)) return res.status(400).json({ ok: false, error: 'Enter a valid email address.' });
+        // The same check as signup and the profile (server/auth/address-check.js); a near miss is added as typed.
+        const checked = await addressCheck.check(email);
+        if (!checked.ok) return res.status(400).json({ ok: false, code: checked.code, error: checked.error });
+        const said = { ok: true, message: 'If this address can be added, a verification email will arrive shortly.', ...(checked.suggestion ? { suggestion: checked.suggestion } : {}) };
         await list(db, req.user.id);
         const id = crypto.randomUUID();
         try {
@@ -86,14 +90,14 @@ function meRouter({ requireAuth }) {
             });
             if (result === 'total') return res.status(400).json({ ok: false, error: 'You can keep up to 11 email addresses on your account.' });
             if (result === 'pending') return res.status(400).json({ ok: false, error: 'Verify or remove a pending address before adding another.' });
-            if (result === 'duplicate') return res.status(202).json({ ok: true, message: 'If this address can be added, a verification email will arrive shortly.' });
+            if (result === 'duplicate') return res.status(202).json(said);
         } catch (err) {
-            if (err.code === '23505' || /unique/i.test(err.message || '')) return res.status(202).json({ ok: true, message: 'If this address can be added, a verification email will arrive shortly.' });
+            if (err.code === '23505' || /unique/i.test(err.message || '')) return res.status(202).json(said);
             throw err;
         }
         await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'email_address_added', JSON.stringify({ email }));
         await issue(req, { id, email, user_id: req.user.id });
-        res.status(202).json({ ok: true, message: 'If this address can be added, a verification email will arrive shortly.' });
+        res.status(202).json(said);
     });
 
     router.post('/:id/verify', requireAuth, ownerOnly, async (req, res) => {
