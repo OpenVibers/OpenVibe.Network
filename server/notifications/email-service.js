@@ -429,6 +429,14 @@ class EmailService {
                     try { quiet = await notifService.inQuietHours(notif.user_id); } catch { /* unreadable: hold */ }
                     if (quiet) { skipped++; continue; }
                 }
+                // Last before the send: a block either way made since the notice was written (a go-live held for quiet
+                // hours or a cap) ends its email; the notice stays in the bell. Blocks that cannot be read hold this one
+                // email for a later pass, which reads them again.
+                if (notifService.emailBlocked) {
+                    let blocked = true;
+                    try { blocked = await notifService.emailBlocked(notif); } catch { skipped++; continue; }
+                    if (blocked) { await notifService.markEmailed(notif.id); continue; }
+                }
                 const subject = notif.type === 'STREAM_LIVE'
                     ? `🔴 ${notif.sender_name || 'A streamer you follow'} is live${notif.message ? ': ' + String(notif.message).slice(0, 80) : ''}`
                     : `🔥 OpenVibe — ${notif.title}`;

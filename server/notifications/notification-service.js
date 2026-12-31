@@ -231,6 +231,15 @@ class NotificationService {
             SELECT 1 FROM user_blocks b JOIN users r ON r.subject_id = b.blocker_subject JOIN users s ON s.subject_id = b.blocked_subject
             WHERE r.id = ? AND s.id = ? AND b.active = 1 LIMIT 1
         `);
+        // A block either way between the recipient (r) and the notice's sender (s, a Network user id), read again right
+        // before an email of the notice is sent (emailBlocked).
+        this._blockedEitherWayById = db.prepare(`
+            SELECT 1 FROM users r JOIN users s ON s.id = ?
+              JOIN user_blocks b ON b.active = 1
+               AND ((b.blocker_subject = r.subject_id AND b.blocked_subject = s.subject_id)
+                 OR (b.blocker_subject = s.subject_id AND b.blocked_subject = r.subject_id))
+             WHERE r.id = ? LIMIT 1
+        `);
 
         this._recipient = db.prepare('SELECT subject_id, is_anon FROM users WHERE id = ?');
 
@@ -827,6 +836,19 @@ class NotificationService {
         if (notification.priority === PRIORITY.CRITICAL) return false;
         const pref = await this._getPrefByCategory.get(notification.user_id, notification.category);
         return !!(pref && Number(pref.enabled) !== 0 && DIGEST_PERIODS.has(pref.digest));
+    }
+
+    /**
+     * Whether a notice's email must not go because of a block either way between its recipient and its sender, read
+     * now: a go-live written before the block and held (quiet hours, caps, a slow queue) is checked again right before
+     * its email. Staff notices (moderation, system, admin) are never stopped by a block. Throws when the blocks cannot
+     * be read: the caller holds the email for a later pass, never "no block".
+     */
+    async emailBlocked(notification) {
+        if (BLOCK_EXEMPT_CATEGORIES.has(notification.category)) return false;
+        const sender = Number(notification.sender_id);
+        if (!Number.isSafeInteger(sender) || sender <= 0 || sender === Number(notification.user_id)) return false;
+        return !!await this._blockedEitherWayById.get(sender, notification.user_id);
     }
 
     /**
