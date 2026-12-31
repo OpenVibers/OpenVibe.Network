@@ -1419,6 +1419,10 @@ function registeredRetry(username, email, password) {
     return kept.data;
 }
 
+// The email field says at once whether mail can arrive there (email-check.js); a refused save says it there too.
+const registerEmailCheck = typeof OpenVibeEmailCheck !== 'undefined'
+    ? OpenVibeEmailCheck.attach(document.getElementById('register-email'), document.getElementById('register-email-check')) : { show() {} };
+
 async function handleRegister(e) {
     e.preventDefault();
     const btn = document.getElementById('register-submit');
@@ -1453,6 +1457,11 @@ async function handleRegister(e) {
                 }),
             });
             data = await res.json();
+            if (!res.ok && /^email\./.test(data.code || '')) {
+                registerEmailCheck.show(data);
+                document.getElementById('register-email')?.focus();
+                throw Object.assign(new Error(data.error), { underField: true });
+            }
             if (!res.ok) throw new Error(data.error || 'Registration failed');
 
             localStorage.setItem('ov_token', data.token);
@@ -1484,7 +1493,7 @@ async function handleRegister(e) {
             setTimeout(() => window.location.href = viaFanout(getReturnUrl()), 800);
         }
     } catch (err) {
-        showMsg('register-msg', err.message, 'error');
+        if (!err.underField) showMsg('register-msg', err.message, 'error');
         btn.innerHTML = 'Create Account <span class="ov-mark" data-size="16" data-static="1"></span>';
         btn.classList.remove('loading');
     } finally {
