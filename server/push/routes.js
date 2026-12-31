@@ -67,18 +67,28 @@ router.get('/status', async (req, res) => {
     });
 });
 
-/** PUT /api/push/live-preferences — toggle live notification mode */
+/**
+ * PUT /api/push/live-preferences — every go-live on or off ({ stream_live_all: true|false }).
+ * The value goes to setPreference as sent, so it is read by the same rule as PUT /api/notifications/preferences:
+ * true/false (1/0 and their strings) or null (off); anything else is a 400. It was `!!value`, so "false" (or "off",
+ * or {}) turned every go-live ON. A save that fails answers 503, never ok: the choice was not kept.
+ */
 router.put('/live-preferences', async (req, res) => {
-    const { stream_live_all } = req.body;
+    const { stream_live_all } = req.body || {};
     const notifService = req.app.locals.notificationService;
     if (!notifService) return res.status(503).json({ error: 'Notification service unavailable' });
 
     if (stream_live_all !== undefined) {
-        await notifService.setPreference(req.user.id, 'stream_live_all', {
-            enabled: !!stream_live_all,
-            sound: 1,
-            toasts: 1,
-        });
+        try {
+            await notifService.setPreference(req.user.id, 'stream_live_all', {
+                enabled: stream_live_all,
+                sound: 1,
+                toasts: 1,
+            });
+        } catch (err) {
+            if (err && err.status === 400) return res.status(400).json({ error: 'stream_live_all must be true or false' });
+            return res.status(503).json({ error: 'Could not save the go-live choice' });
+        }
     }
 
     res.json({ ok: true });
