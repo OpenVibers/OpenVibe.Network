@@ -251,7 +251,7 @@ class NotificationService {
      * Create a notification. Returns the created notification object.
      * @param {Object} data - { user_id, type, title, message, sender_id, sender_name, sender_avatar, service, url, rich_content, expires_at }
      */
-    async create(data, { securityNotice = false } = {}) {
+    async create(data, { securityNotice = false, noEmail = false } = {}) {
         const db = this.db;
         const typeDef = TYPES[data.type] || {};
         const id = uuidv4();
@@ -286,6 +286,9 @@ class NotificationService {
                 data.service || null, data.url || null, richContent,
                 normalizeExpires(data.expires_at || null),
             );
+            // A bell-only notice (noEmail, service-owned like securityNotice) is written as emailed: no queue pass,
+            // digest or email preference ever mails it.
+            if (noEmail) await this._markEmailed.run(id);
             announced = await this._announce({ id, userId: data.user_id, type: data.type, category, priority, service: data.service, createdAt });
         });
         // Wake the relay after the commit (the outbox row committed with the notification).

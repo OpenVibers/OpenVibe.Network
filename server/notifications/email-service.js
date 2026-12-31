@@ -688,4 +688,4 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
     }
 }
 
-module.exports = { EmailService };
+module.exports = { EmailService, refusalReason };

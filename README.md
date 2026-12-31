@@ -570,6 +570,14 @@ no more mail, and `/my` tells its owner first on the page: "Mail does not arrive
 it out." An empty Email field in Profile takes the address out (off Email addresses too); a confirmed address that
 still works needs a fresh sign-in to go, and hears that it was taken out.
 
+Failing mail tells the staff (`server/notifications/email-watch.js`, every 10 minutes beside the queue): more than
+20 failures in the last hour, or one email failing for over an hour (three times or more, its first and last
+failure more than an hour apart), sends one notice a day (UTC) to the bell of the owner and the admins. It says how
+many failed, to how many addresses, the provider's most frequent reason with every address taken out, and links to
+Admin, Email. It is never emailed and names no address. The day is kept in `email_failure_notices` and taken in the
+notices' own transaction, so a restart or a second process says nothing more that day. An outage that ends within
+the hour under the line says nothing.
+
 ## Provider secrets
 
 Each provider secret has an environment variable, read first; the `site_settings` row is only a
@@ -1030,6 +1038,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `mesh_names` | The name a person proposes for one of their paired machines under a domain they proved (`<machine>.<domain>`), stored only and never published (plan 167; same switch) |
 | `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
 | `mesh_domains` | Domains a person proved with a TXT record at `_openvibe.<domain>`, for a private network on their own domain (plan 167; `NETWORK_MESH_DOMAINS`, off by default; nothing uses them yet; looked up again daily; the proof ends when the record has been gone for `NETWORK_MESH_DOMAIN_LAPSE_DAYS` days, 7 by default) |
+| `email_failure_notices` | The UTC days a failing-mail notice went to the staff's bell, with the count of failures and addresses (no address); kept 30 days |
 
 ---
 
