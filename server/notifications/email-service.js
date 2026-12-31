@@ -411,6 +411,13 @@ class EmailService {
                 // An address nobody can be mailed at (a username typed as one, 12-31: the same notice tried every two minutes,
                 // 713 times a day): the notice stays in the bell, its email is done with, nothing is sent.
                 if (!mailable(notif.email)) { await notifService.markEmailed(notif.id); refused++; continue; }
+                // A block made since the go-live, either way, ends its email (the notice stays in the bell). A block
+                // that cannot be read holds this one email for a later pass, never "no block".
+                if (notifService.goLiveBlocked) {
+                    let blocked = true;
+                    try { blocked = await notifService.goLiveBlocked(notif); } catch { skipped++; continue; }
+                    if (blocked) { await notifService.markEmailed(notif.id); continue; }
+                }
                 // The guard first: a go-live that is stale or already emailed is marked done even inside quiet hours, so
                 // held rows that will never send do not stay at the front of the queue.
                 const why = notifService.emailGuard ? await notifService.emailGuard(notif) : null;

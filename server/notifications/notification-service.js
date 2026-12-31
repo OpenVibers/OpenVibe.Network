@@ -231,6 +231,13 @@ class NotificationService {
             SELECT 1 FROM user_blocks b JOIN users r ON r.subject_id = b.blocker_subject JOIN users s ON s.subject_id = b.blocked_subject
             WHERE r.id = ? AND s.id = ? AND b.active = 1 LIMIT 1
         `);
+        // A block either way between a go-live's recipient and its streamer (sender_id), as at the go-live itself.
+        this._blockedEitherWayById = db.prepare(`
+            SELECT 1 AS blocked FROM users r JOIN users s ON s.id = ? JOIN user_blocks b ON b.active = 1
+               AND ((b.blocker_subject = r.subject_id AND b.blocked_subject = s.subject_id)
+                 OR (b.blocker_subject = s.subject_id AND b.blocked_subject = r.subject_id))
+             WHERE r.id = ? LIMIT 1
+        `);
 
         this._recipient = db.prepare('SELECT subject_id, is_anon FROM users WHERE id = ?');
 
@@ -793,6 +800,18 @@ class NotificationService {
         const row = await this._pendingEmailNow.get(id);
         if (!row || Number(row.is_emailed) || Number(row.is_dismissed) || !row.email) return null;
         return row;
+    }
+
+    /**
+     * Whether a go-live's email must not go out because the recipient and the streamer blocked each other, either way,
+     * since the notice was made: the queue and the digest ask this right before each send. Only STREAM_LIVE with a
+     * sender; a read that fails throws, so the caller holds the email instead of reading "no block".
+     */
+    async goLiveBlocked(notification) {
+        if (!notification || notification.type !== 'STREAM_LIVE') return false;
+        const sender = Number(notification.sender_id);
+        if (!Number.isInteger(sender) || sender < 1 || sender === Number(notification.user_id)) return false;
+        return !!(await this._blockedEitherWayById.get(sender, notification.user_id));
     }
 
     /**

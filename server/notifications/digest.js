@@ -74,7 +74,7 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
     if (emailService.isEnabled === false) return { sent: 0, skipped: 0 };
 
     const rows = await db.prepare(`
-        SELECT n.id, n.user_id, n.type, n.category, n.priority, n.title, n.message, n.service, n.url, n.created_at,
+        SELECT n.id, n.user_id, n.type, n.category, n.priority, n.title, n.message, n.service, n.url, n.created_at, n.sender_id,
                u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at,
                p.digest AS digest_period, p.digest_tz, p.email AS email_choice,
                q.enabled AS quiet_enabled, q.start_min AS quiet_start, q.end_min AS quiet_end, q.tz AS quiet_tz,
@@ -184,6 +184,14 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
                     if (!account || !account.email || account.email_bounced_at || !Number(account.email_verified)) { skipped++; continue; }
                     const waiting = new Set((await waitingNow.all(user.user_id)).map((r) => String(r.id)));
                     keep = keep.filter((item) => waiting.has(String(item.id)));
+                    // A go-live whose streamer and reader blocked each other since: left out and done with. A block
+                    // that cannot be read throws, and the whole digest waits for the next run.
+                    if (notificationService.goLiveBlocked) {
+                        const blocked = [];
+                        for (const item of keep) if (await notificationService.goLiveBlocked(item)) blocked.push(item);
+                        for (const item of blocked) await markEmailed.run(item.id);
+                        keep = keep.filter((item) => !blocked.includes(item));
+                    }
                     if (!keep.length) { skipped++; continue; }
                     if (notificationService.inQuietHours && await notificationService.inQuietHours(user.user_id, nowMs)) { skipped++; continue; }
                     const before = entry.lastSent.get(period) ?? null;
