@@ -128,8 +128,10 @@
                     <small class="panel-note" id="register-username-rule">Use letters, digits and underscores. You can edit capitalization later.</small>
                 </div>
                 <div class="field">
-                    <label>Email <span style="color:var(--text-dim)">(optional)</span></label>
-                    <input type="email" name="email" placeholder="your@email.com" autocomplete="email">
+                    <label for="register-email">Email <span style="color:var(--text-dim)">(optional)</span></label>
+                    <input id="register-email" type="email" name="email" placeholder="your@email.com" autocomplete="email" inputmode="email" maxlength="254" aria-describedby="register-email-rule register-email-check">
+                    <p class="email-check" id="register-email-check" role="status" aria-live="polite" hidden></p>
+                    <small class="panel-note" id="register-email-rule">Only for getting back in and for alerts you turn on. Leave it empty if you like.</small>
                 </div>
                 <div class="field">
                     <label>Password</label>
@@ -209,6 +211,7 @@
 
 <script src="/js/passkeys.js" defer></script>
 <script src="/js/username-input.js" defer></script>
+<script src="/js/email-check.js" defer></script>
 <script src="/js/login.js" defer></script>
   <script src="/js/account-safety.js" defer></script>
   <script src="/shared/ov-mark.js" async></script>

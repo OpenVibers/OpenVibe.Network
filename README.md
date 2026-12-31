@@ -534,6 +534,17 @@ Configure email at runtime via the admin panel (the API key only when `RESEND_AP
 - `PUT /api/admin/email` — update API key, default from address, and per-service from addresses
 - `POST /api/admin/email/test` — send a test email
 
+### Address check
+
+An account's email is optional. Before an address is saved (signup, the profile's Email, `POST /api/v1/me/emails`),
+`server/auth/address-check.js` checks it: the form (`name@site.tld`, at most 254 characters); names kept for
+examples and tests (`example.com/.org/.net`, `.test`, `.invalid`, `.localhost`, `.example`) are refused; a domain
+that takes no mail (no MX and no A/AAAA, or a null MX) is refused. DNS gets 2 s and its answer is kept a day per
+domain. If DNS does not answer, the address is let through. A common slip at a big provider (`gmial.com`, `hotmial.com`,
+`yaho.com` …) is saved as typed and the answer carries `email_suggestion` / `suggestion`. `POST /api/auth/email-check`
+answers the same for the page before anything is saved (30 a minute per IP). A throwaway address that takes mail
+is fine. An address already saved is not checked again.
+
 ### Delivery status
 
 A `sent` row in `email_delivery_log` only means Resend accepted the email; the admin panel shows it as

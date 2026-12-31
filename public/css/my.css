@@ -1098,3 +1098,10 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 .topic-signin-go{margin-top:12px}
 .topic-count,.topic-status{margin-top:8px;font-size:13px}
 .topic-status:empty{display:none}
+
+/* Under an email field (js/email-check.js): a refusal in the danger colour, a suggestion with its one-press button. */
+.email-check{margin:6px 0 4px;font-size:12px;line-height:1.5;color:var(--text-muted);overflow-wrap:anywhere}
+.email-check[hidden]{display:none}
+.email-check[data-state="error"]{color:var(--danger-text,var(--danger))}
+.email-check-use{font:inherit;font-weight:600;color:var(--accent);background:none;border:1px solid var(--border);border-radius:6px;padding:2px 10px;margin-left:4px;cursor:pointer}
+@media (pointer:coarse){.email-check-use{min-height:44px;padding:0 14px}}

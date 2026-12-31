@@ -301,7 +301,7 @@ function renderProfile(user) {
         document.getElementById('pf-bio').disabled = false;
         document.getElementById('pf-email').disabled = false;
         document.getElementById('pf-color').disabled = false;
-        const emailHint = document.querySelector('#sec-profile .hint');
+        const emailHint = document.getElementById('pf-email-hint');
         if (emailHint) emailHint.textContent = DEFAULT_EMAIL_HINT;
         const saveButton = document.querySelector('#profile-form .btn-primary');
         if (saveButton) saveButton.textContent = 'Save Changes';
@@ -499,6 +499,10 @@ function renderAccountId(user) {
     document.addEventListener('ov:account-ready', paint); setTimeout(paint, 1500);
 })();
 
+// The Email field says at once whether mail can arrive there (js/email-check.js); a refused save says it there too.
+const profileEmailCheck = typeof OpenVibeEmailCheck !== 'undefined' ? OpenVibeEmailCheck.attach(document.getElementById('pf-email'), document.getElementById('pf-email-check'),
+    (email) => apiFetch('/api/auth/email-check', { method: 'POST', body: JSON.stringify({ email }) })) : { show() {} };
+
 document.getElementById('profile-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
@@ -518,8 +522,12 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
         })});
         mergeProfileResponse(data.user);
         renderHeader(currentUser);
+        if (data.email_suggestion) profileEmailCheck.show({ ok: true, suggestion: data.email_suggestion });
         alert('Profile updated!');
-    } catch (err) { alert('Error: ' + err.message); }
+    } catch (err) {
+        if (/^email\./.test(err.code || '')) { profileEmailCheck.show(err.data); document.getElementById('pf-email').focus(); return; }
+        alert('Error: ' + err.message);
+    }
 });
 
 // Featured video (plan 196): your own public videos and clips to pin first on your page. Hidden while it is off.
