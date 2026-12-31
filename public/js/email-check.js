@@ -3,7 +3,9 @@
 // /api/auth/email-check, server/auth/address-check.js), and the usual spelling of a big provider, taken with one press.
 // No answer says nothing: the save checks again, and an empty field is always fine.
 window.OpenVibeEmailCheck = (() => {
-    function show(box, input, answer) {
+    // forEmail: the address the answer is about. "Use it" takes the suggestion only while the field still holds that
+    // address: once it was edited (or refilled, as after another account's profile is shown) the hint is stale.
+    function show(box, input, answer, forEmail) {
         box.replaceChildren();
         const quiet = !answer || (answer.ok && !answer.suggestion);
         box.hidden = quiet;
@@ -14,7 +16,10 @@ window.OpenVibeEmailCheck = (() => {
         use.type = 'button';
         use.className = 'email-check-use';
         use.textContent = 'Use it';
-        use.addEventListener('click', () => { input.value = answer.suggestion; show(box, input, null); input.focus(); });
+        use.addEventListener('click', () => {
+            if (input.value.trim() === forEmail) input.value = answer.suggestion;
+            show(box, input, null); input.focus();
+        });
         box.append(`Did you mean ${answer.suggestion}? `, use);
     }
     // The page's own way to ask (the account page may run on openvibe.my and asks openvibe.network through apiFetch).
@@ -33,13 +38,13 @@ window.OpenVibeEmailCheck = (() => {
             if (!email) return show(box, input, null);
             try {
                 const answer = await ask(email);
-                if (answer && input.value.trim() === email) show(box, input, answer);
+                if (answer && input.value.trim() === email) show(box, input, answer, email);
             } catch { /* the save checks again */ }
         };
         input.addEventListener('change', run);
         input.addEventListener('blur', run);
-        input.addEventListener('input', () => { if (box.dataset.state === 'error') { asked = null; show(box, input, null); } });
-        return { show: (answer) => { asked = input.value.trim(); show(box, input, answer); } };
+        input.addEventListener('input', () => { if (!box.hidden) { asked = null; show(box, input, null); } });
+        return { show: (answer) => { asked = input.value.trim(); show(box, input, answer, asked); } };
     }
     return { attach };
 })();

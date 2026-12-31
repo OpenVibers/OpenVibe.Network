@@ -30,7 +30,8 @@ let domains = fresh();
 let resolver = process.env.NODE_ENV === 'test' ? null : new dns.Resolver({ timeout: LIMIT_MS, tries: 1 });
 const useResolver = (standIn) => { resolver = standIn; domains = fresh(); };
 
-const NO_SUCH = new Set(['ENOTFOUND', 'ENODATA', 'ENODOMAIN', 'NXDOMAIN']);
+// EBADNAME: DNS cannot even ask about the name (an empty or over-long label), so no mail can arrive there either.
+const NO_SUCH = new Set(['ENOTFOUND', 'ENODATA', 'ENODOMAIN', 'NXDOMAIN', 'EBADNAME']);
 /** true: the domain takes mail; false: it cannot; undefined: DNS did not say in time (kept for nobody). */
 async function ask(domain) {
     if (!resolver) return undefined;
@@ -57,6 +58,8 @@ async function check(raw) {
     if (email.length > 254 || !FORM.test(email)) return { ok: false, code: 'email.form', error: 'That email address does not look valid.' };
     const at = email.lastIndexOf('@');
     const domain = email.slice(at + 1).toLowerCase().replace(/\.$/, '');
+    // A host is labels of 1 to 63 characters (RFC 1035): gmail..com or .gmail.com is a slip DNS refuses to ask about.
+    if (domain.length > 253 || !domain.split('.').every((label) => label.length >= 1 && label.length <= 63)) return { ok: false, code: 'email.form', error: 'That email address does not look valid.' };
     if (RESERVED.test(domain) || domain === 'localhost') return { ok: false, code: 'email.reserved', error: `No mail arrives at ${domain}: it is a name kept for examples.` };
     if (MEANT[domain]) return { ok: true, email, suggestion: `${email.slice(0, at)}@${MEANT[domain]}` };
     if (await takesMail(domain) === false) return { ok: false, code: 'email.no_mail', error: `No mail can arrive at ${domain}. Check the spelling.` };

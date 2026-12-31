@@ -88,6 +88,19 @@ const standIn = {
     assert.deepStrictEqual(asked, []);
     // 4. A throwaway address that takes mail is fine: no refusal, no mark.
     assert.deepStrictEqual(await addressCheck.check('nobody-knows-me@throwaway-box.net'), { ok: true, email: 'nobody-knows-me@throwaway-box.net' });
+
+    // A host with an empty or over-long label takes no mail. Node's own resolver refuses to ask about it (EBADNAME, at once:
+    // nothing leaves the machine), and that is no "DNS did not answer": the address is refused by its form.
+    const realResolver = new (require('dns').promises.Resolver)({ timeout: 500, tries: 1 });
+    realResolver.setServers(['127.0.0.1:9']);
+    addressCheck.useResolver(realResolver);
+    for (const bad of ['ann@gmail..com', 'ann@.gmail.com', 'ann@site.test..', `ann@${'a'.repeat(64)}.com`]) {
+        assert.strictEqual(await code(bad), 'email.form', `${bad.slice(0, 24)} has an empty or over-long label`);
+    }
+    // A name DNS answers EBADNAME for cannot take mail either: it is refused, not let through as "no answer".
+    addressCheck.useResolver({ resolveMx: () => fail('EBADNAME'), resolve4: () => fail('EBADNAME'), resolve6: () => fail('EBADNAME') });
+    assert.strictEqual(await code('ann@odd-name.net'), 'email.no_mail', 'EBADNAME is no answer that lets an address through');
+    addressCheck.useResolver(standIn);
     console.log('✓ address check: form, examples, MX/A/AAAA/null MX, kept a day, no answer lets through, near misses');
 
     // 2. The three places that save an address ask it.
@@ -171,6 +184,20 @@ const standIn = {
     assert.strictEqual(box.kids[0], 'Did you mean ann@gmail.com? ');
     box.kids[1].listeners.click();
     assert.deepStrictEqual([input.value, box.hidden, input.focused], ['ann@gmail.com', true, true], 'one press takes the suggestion');
+    // A suggestion belongs to the address it was made for. Edited since: the hint goes. Refilled without an edit (another
+    // account's profile shown): "Use it" never writes the old suggestion over the address now in the field.
+    input.value = 'bob@gmial.com';
+    await input.listeners.blur();
+    assert.strictEqual(box.kids[0], 'Did you mean bob@gmail.com? ');
+    input.value = 'cy@takes-mail.net';
+    input.listeners.input();
+    assert.strictEqual(box.hidden, true, 'an edit takes the stale suggestion away');
+    input.value = 'dee@gmial.com';
+    await input.listeners.blur();
+    const staleUse = box.kids[1];
+    input.value = 'eve@takes-mail.net';
+    staleUse.listeners.click();
+    assert.deepStrictEqual([input.value, box.hidden], ['eve@takes-mail.net', true], 'a stale "Use it" leaves the field as it is');
     console.log('✓ the pages say email is optional, and "Did you mean …?" is taken with one press');
     process.exit(0);
 })().catch((e) => { process.stderr.write(`${e.stack}\n`); process.exit(1); });
