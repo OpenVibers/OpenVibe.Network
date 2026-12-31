@@ -4,6 +4,9 @@
     const form = document.getElementById('account-email-add');
     const message = document.getElementById('account-emails-message');
     if (!list || !form) return;
+    // Whether mail can arrive at the address typed, said at once under the field (js/email-check.js).
+    const check = typeof OpenVibeEmailCheck !== 'undefined' ? OpenVibeEmailCheck.attach(document.getElementById('account-email-new'), document.getElementById('account-email-check'),
+        (email) => apiFetch('/api/auth/email-check', { method: 'POST', body: JSON.stringify({ email }) })) : { show() {} };
     const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     async function refresh() {
         try {
@@ -37,9 +40,13 @@
         try {
             await apiFetch('/api/v1/me/emails', { method: 'POST', body: JSON.stringify({ email: input.value }) });
             input.value = '';
+            check.show(null);
             message.textContent = 'If this address can be added, a verification email will arrive shortly.';
             await refresh();
-        } catch (error) { message.textContent = error.message || 'Could not add this email address.'; }
+        } catch (error) {
+            if (/^email\./.test(error.code || '')) { message.textContent = ''; check.show(error.data); input.focus(); return; }
+            message.textContent = error.message || 'Could not add this email address.';
+        }
     });
     refresh();
 })();

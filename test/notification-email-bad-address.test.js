@@ -58,7 +58,7 @@ const { EmailService } = require('../server/notifications/email-service');
 
     const routes = fs.readFileSync(path.join(__dirname, '../server/auth/routes.js'), 'utf8');
     const register = routes.slice(routes.indexOf("'Registration is currently closed'"), routes.indexOf('INSERT INTO users (username, email'));
-    assert.ok(/does not look valid/.test(register) && register.indexOf('does not look valid') < register.indexOf('Email already in use'), 'signing up checks the address first');
+    assert.ok(/addressCheck\.check\(email\)/.test(register) && register.indexOf('addressCheck.check(email)') < register.indexOf('Email already in use'), 'signing up checks the address first (test/address-check.test.js)');
     console.log('✓ a bad address ends its email; an outage does not');
     process.exit(0);
 })().catch((e) => { process.stderr.write(`${e.stack}\n`); process.exit(1); });
