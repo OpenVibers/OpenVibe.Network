@@ -36,13 +36,19 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * The provider's words for one failed row, as staff may read them: the row's own recipient taken out wherever it stands
- * as a word (an address typed as a username has no @), then every address (refusalReason). null when there are none.
+ * as a word (an address typed as a username has no @), also written with %40 for its @, and its mailbox name alone
+ * (a mail server's "550 5.1.1 nora... User unknown"; three characters or more, so an "a" or "jo" in the words stays),
+ * then every address (refusalReason). null when there are none.
  */
 function plainReason(raw, recipient) {
     let text = String(raw || '').trim();
     if (!text) return null;
     const who = String(recipient || '').trim();
-    if (who) text = text.replace(new RegExp(`(^|[^\\w.@+-])${escape(who)}(?![\\w@+-]|\\.\\w)`, 'gi'), '$1the address');
+    const mailbox = who.includes('@') ? who.slice(0, who.lastIndexOf('@')) : '';
+    const forms = [who, who.replace(/@/g, '%40'), mailbox.length >= 3 ? mailbox : ''].filter(Boolean);
+    for (const form of new Set(forms)) {
+        text = text.replace(new RegExp(`(^|[^\\w.@+%-])${escape(form)}(?![\\w@+%-]|\\.\\w)`, 'gi'), '$1the address');
+    }
     return refusalReason({ message: text });
 }
 
@@ -117,6 +123,9 @@ function createEmailWatch({ db, notifications, baseUrl = 'https://openvibe.netwo
                 .run(day, found.failed, found.addresses);
             if (!took.changes) return false;
             for (const uid of staff) {
+                // Read again right before each notice: an admin banned, demoted or deleted since the list above (or
+                // while the notices before theirs were written) is told nothing.
+                if (!(await staffIds(db, env)).includes(uid)) continue;
                 const n = await notifications.create({
                     user_id: uid, type: 'OPERATOR_ALERT', category: 'admin', service: 'network', priority: 'high',
                     title: 'Emails are failing', message: words(found, url), url,

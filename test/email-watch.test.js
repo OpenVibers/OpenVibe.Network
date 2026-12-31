@@ -1,8 +1,9 @@
 'use strict';
 // Failed mail rings the bell (the owner, 12-31: 713 failures a day of one notice went unnoticed for weeks). With a moved
 // clock: the line at 20 failures in an hour, one notice failing three times over more than an hour, the second notice
-// of a day, a restart, two processes at once, an address in the provider's words, and an outage that ends within the
-// hour under the line, which says nothing. The notice reaches the bell of the owner and the admins, never their email.
+// of a day, a restart, two processes at once, an address in the provider's words (also its mailbox name alone), an admin
+// banned while the notices are written, and an outage that ends within the hour under the line, which says nothing. The
+// notice reaches the bell of the owner and the admins, never their email.
 //   node --import ./test/helpers/pg-preload.mjs test/email-watch.test.js
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
@@ -37,6 +38,12 @@ const at = (text) => Date.parse(text.replace(' ', 'T') + 'Z');
     assert.strictEqual(plainReason(REFUSED('RiotOnly'), 'riotonly'), plainReason(REFUSED('x@y.test'), 'x@y.test'));
     assert.strictEqual(plainReason('Riotous mail to RiotOnly.', 'RiotOnly'), 'Riotous mail to the address.', 'only the whole word goes');
     assert.strictEqual(plainReason('   ', 'a@b.test'), null);
+    // The mailbox name alone, as a mail server says it, and the address with its @ written %40, go too; a short one
+    // (an "a" in the words) stays.
+    assert.strictEqual(plainReason('550 5.1.1 nora... User unknown', 'nora@dead.test'), '550 5.1.1 the address... User unknown');
+    assert.strictEqual(plainReason('Mailbox John.Smith1987 is full', 'john.smith1987@dead.test'), 'Mailbox the address is full');
+    assert.strictEqual(plainReason('Got nora%40dead.test', 'nora@dead.test'), 'Got the address');
+    assert.strictEqual(plainReason('Not a mailbox here', 'a@dead.test'), 'Not a mailbox here');
 
     // 1. An outage that ends by itself within the hour, under the line: 15 failures, each notice tried again every two
     //    minutes (three to five times), says nothing, then or later.
@@ -106,6 +113,19 @@ const at = (text) => Date.parse(text.replace(' ', 'T') + 'Z');
     await db.prepare("INSERT INTO email_failure_notices (day, failed, addresses) VALUES ('2026-11-01', 1, 1)").run();
     await watch.check();
     assert.deepStrictEqual((await db.prepare('SELECT day FROM email_failure_notices ORDER BY day').all()).map((r) => r.day), ['2026-12-27', '2026-12-29', '2026-12-31']);
+    // 6. An admin banned while the pass writes (here: as the owner's notice is written, after the list was read) is
+    //    told nothing; the owner still is.
+    clock = at('2027-01-02 12:00:00');
+    for (let i = 0; i < 25; i++) await fail(`2027-01-02 11:${String(10 + i).padStart(2, '0')}:00`, { to: `s${i}@later.test` });
+    const banning = { create: async (data, opts) => {
+        if (data.user_id === 1) await db.prepare('UPDATE users SET is_banned = 1 WHERE id = 2').run();
+        return notifications.create(data, opts);
+    } };
+    const count = async (uid) => (await bell()).filter((r) => r.user_id === uid).length;
+    const [owner, ada] = [await count(1), await count(2)];
+    const banned = createEmailWatch({ db, notifications: banning, env, now: () => clock });
+    assert.deepStrictEqual(await banned.check(), { trouble: true, noticed: true, day: '2027-01-02', sent: 1 });
+    assert.deepStrictEqual([await count(1) - owner, await count(2) - ada], [1, 0], 'the owner is told, the banned admin is not');
     console.log('email-watch: ok');
     process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });
