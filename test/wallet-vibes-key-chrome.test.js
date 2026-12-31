@@ -176,7 +176,52 @@ const server = http.createServer((req, res) => {
         assert.deepStrictEqual(billing.bought, [{ sub: ANA, vibes: 1000 }, { sub: ANA, vibes: 1000 }], 'a purchase known to be made ends its key');
         assert.notStrictEqual(billing.keys[0].key, billing.keys[1].key, 'the next purchase has a new key');
 
+        // 6. Lost, then the page reloaded (the person presses F5 on "couldn't confirm"): the same key goes again from
+        // this tab's sessionStorage, and Billing replays it. Another account after the reload neither gets nor drops it.
+        const reload = async () => {
+            await p.goto(`${base}/wallet`, { maxMs: 8000 });
+            await h.eventually(async () => assert.ok(await p.evaluate(`!!window.OVWalletSheets && !!window.OVWallet`)), { timeout: 6000 });
+        };
+        const stored = (sub) => p.evaluate(`sessionStorage.getItem(${JSON.stringify(`ov_wallet_vibes_key:${sub}`)})`);
+        reset();
+        await openSheet();
+        billing.lose = true;
+        await buy(1000);
+        billing.lose = false;
+        assert.strictEqual(await stored(ANA), billing.keys[0].key, 'the open key is kept in this tab');
+        await reload();
+        await signIn(BEN);
+        await openSheet();
+        await buy(500);
+        await signIn(ANA);
+        await openSheet();
+        assert.match(await buy(1000), /1,000 Vibes added/, 'the retry after a reload answers as added');
+        assert.deepStrictEqual(billing.bought, [{ sub: ANA, vibes: 1000 }, { sub: BEN, vibes: 500 }], `bought once across the reload: ${JSON.stringify(billing.keys)}`);
+        assert.strictEqual(billing.keys[2].key, billing.keys[0].key, 'the retry after a reload is under the first key');
+        assert.notStrictEqual(billing.keys[1].key, billing.keys[0].key, 'Ben never gets Ana\'s key');
+        assert.strictEqual(await stored(ANA), null, 'a purchase known to be made ends the stored key');
+        assert.strictEqual(await stored(BEN), null, 'Ben\'s made purchase ends his');
+
+        // 7. A stored value Network would refuse (left by anything else) is never sent: a new key, and it is bought.
+        reset();
+        await p.evaluate(`sessionStorage.setItem('ov_wallet_vibes_key:${ANA}', 'bad key!')`);
+        await reload();
+        await openSheet();
+        assert.match(await buy(1000), /1,000 Vibes added/);
+        assert.match(billing.keys[0].key, /^[A-Za-z0-9._:-]{8,128}$/, 'a key Network takes');
+
+        // 8. The storage can't be read or written (private mode): the key is kept in memory, as before.
+        reset();
+        await p.evaluate(`void Object.defineProperty(window, 'sessionStorage', { configurable: true, get() { throw new Error('denied'); } })`);
+        await openSheet();
+        billing.lose = true;
+        await buy(1000);
+        billing.lose = false;
+        assert.match(await buy(1000), /1,000 Vibes added/);
+        assert.deepStrictEqual(billing.bought, [{ sub: ANA, vibes: 1000 }], 'bought once without storage');
+        assert.strictEqual(billing.keys[0].key, billing.keys[1].key);
+
         await p.close();
-        console.log('wallet-vibes-key-chrome: one key per account until a purchase is known to be made; refusals, closed payments and another account never buy twice');
+        console.log('wallet-vibes-key-chrome: one key per account until a purchase is known to be made; refusals, closed payments, a reload and another account never buy twice');
     } finally { await browser.close(); server.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
 })().catch((e) => { console.error(e); process.exit(1); });

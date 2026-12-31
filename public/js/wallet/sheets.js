@@ -23,6 +23,26 @@
     // too small) before it looks at the key, so a refusal never proves the lost buy was not made. Kept per account
     // (the token's subject), so another account signed in meanwhile neither gets nor drops it.
     const pending = new Map();
+    // The key is also kept in this tab's sessionStorage under the account's subject, so a reload after a lost reply
+    // sends the same key again. Memory stays the fallback when the storage can't be read or written (private mode).
+    // A stored value Network would refuse (not 8-128 of its key letters) is never sent: a new key takes its place.
+    // An account that is no JWT subject (the token itself) is kept in memory only: no token is written anywhere new.
+    const STORE = 'ov_wallet_vibes_key:';
+    const KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
+    const storable = (who) => who != null && who !== W.token();
+    function keyFor(who) {
+        let kept = null;
+        if (storable(who)) { try { kept = root.sessionStorage.getItem(STORE + who); } catch { kept = null; } }
+        if (!(typeof kept === 'string' && KEY_RE.test(kept))) kept = pending.get(who) || randomKey();
+        pending.set(who, kept);
+        if (storable(who)) { try { root.sessionStorage.setItem(STORE + who, kept); } catch { /* memory only */ } }
+        return kept;
+    }
+    function dropKey(who, key) {
+        if (pending.get(who) === key) pending.delete(who);
+        if (!storable(who)) return;
+        try { if (root.sessionStorage.getItem(STORE + who) === key) root.sessionStorage.removeItem(STORE + who); } catch { /* memory only */ }
+    }
 
     function dollarsCents(cents) {
         const c = Math.max(0, Math.trunc(Number(cents) || 0));
@@ -211,9 +231,8 @@
         // The account's key goes again until a purchase under it is known to be made, whatever the amount now: Billing
         // replays the one it made (and refuses another amount under it), so a retry never buys twice.
         const who = W.account();
-        if (!pending.has(who)) pending.set(who, randomKey());
-        const key = pending.get(who);
-        const made = () => { if (pending.get(who) === key) pending.delete(who); };
+        const key = keyFor(who);
+        const made = () => dropKey(who, key);
         const here = () => ctx === mine && sheet.open;
         try {
             const out = await W.api('/api/wallet/vibes/from-balance', { method: 'POST', body: { vibes: c.vibes, idempotency_key: key } });
