@@ -664,11 +664,13 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
             const raw = String(req.body?.email ?? '').trim();
             // Allow clearing an address, but anything non-empty must look like an email.
             const email = raw === '' ? null : raw;
-            if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
-                return res.status(400).json({ ok: false, error: 'That does not look like a valid email address' });
-            }
+            // The length first: the pattern walks back over a long dotted string for minutes, on the thread that
+            // answers every sign-in (test/admin-user-email-length-first.test.js).
             if (email && email.length > 254) {
                 return res.status(400).json({ ok: false, error: 'Email address is too long' });
+            }
+            if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+                return res.status(400).json({ ok: false, error: 'That does not look like a valid email address' });
             }
 
             const target = await db.prepare('SELECT id, username, email FROM users WHERE id = ?').get(userId);

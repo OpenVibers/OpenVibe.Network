@@ -156,6 +156,10 @@ class NotificationService {
         this._dismiss = db.prepare('UPDATE notifications SET is_dismissed = 1 WHERE id = ? AND user_id = ?');
         this._dismissAll = db.prepare('UPDATE notifications SET is_dismissed = 1 WHERE user_id = ?');
         this._markEmailed = db.prepare('UPDATE notifications SET is_emailed = 1 WHERE id = ?');
+        // Give up on an email only while the account still has the address that could not be mailed: one changed
+        // while the send was out keeps the notice for the next pass, which mails the new address.
+        this._giveUpEmail = db.prepare(`UPDATE notifications SET is_emailed = 1 WHERE id = ? AND is_emailed = 0
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id = notifications.user_id AND u.email = ?)`);
 
         this._deleteExpired = db.prepare("DELETE FROM notifications WHERE expires_at IS NOT NULL AND expires_at < datetime('now')");
         // Keyed rows age by last activity (01:40): a frequently refreshed alert's creation
@@ -653,6 +657,11 @@ class NotificationService {
 
     async markEmailed(id) {
         return (await this._markEmailed.run(id)).changes > 0;
+    }
+
+    /** End a notice's email because `address` cannot be mailed, only if it is still the account's address. */
+    async giveUpEmail(id, address) {
+        return (await this._giveUpEmail.run(id, address)).changes > 0;
     }
 
     // ─── Preferences ──────────────────────────────────────────
