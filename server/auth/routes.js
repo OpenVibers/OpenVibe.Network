@@ -13,6 +13,7 @@ const { v4: uuidv4 } = require('uuid');
 const subjects = require('../identity/subjects');
 const usernames = require('../identity/usernames');
 const usernameRoutes = require('../identity/username-routes');
+const addressCheck = require('./address-check');
 const { staffClaims } = require('./staff-claims');
 const revocation = require('./revocation');
 const router = express.Router();
@@ -144,10 +145,11 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
     if (typeof password !== 'string' || password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
     if (await usernames.problemWith(db, username, null, usernamePolicy)) return res.status(409).json({ error: 'Username already taken' });
 
+    let emailSuggestion;
     if (email) {
-        // The length first: the pattern takes minutes on a long string, and this route is open to anyone.
-        if (email.length > 254) return res.status(400).json({ error: 'Email address too long' });
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return res.status(400).json({ error: 'That email address does not look valid' });
+        const checked = await addressCheck.check(email);
+        if (!checked.ok) return res.status(400).json({ error: checked.error, code: checked.code });
+        emailSuggestion = checked.suggestion;
         const emailExists = await db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(email);
         if (emailExists) return res.status(409).json({ error: 'Email already in use' });
     }
@@ -191,7 +193,19 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
         }
     } catch { /* non-critical */ }
 
-    res.status(201).json({ token, user: sanitizeUser(user) });
+    res.status(201).json({ token, user: sanitizeUser(user), ...(emailSuggestion ? { email_suggestion: emailSuggestion } : {}) });
+});
+
+// The same check before anything is saved, so the page can say so under the field at once (address-check.js). It
+// answers for the address typed only: nothing about who holds it.
+const emailCheckLimit = require('express-rate-limit')({ windowMs: 60_000, max: 30, standardHeaders: true, legacyHeaders: false,
+    message: { error: 'Too many checks. Try again in a minute.' } });
+router.post('/email-check', emailCheckLimit, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const email = String(req.body?.email || '').trim();
+    if (!email) return res.json({ ok: true });
+    const checked = await addressCheck.check(email);
+    res.json(checked.ok ? { ok: true, ...(checked.suggestion ? { suggestion: checked.suggestion } : {}) } : { ok: false, code: checked.code, error: checked.error });
 });
 
 // ── Login ────────────────────────────────────────────────────
@@ -534,12 +548,14 @@ router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.
         updates.push('avatar_url = ?'); params.push(n.url);
     }
     let emailChanged = false;
+    let emailSuggestion;
     if (email !== undefined) {
         const next = (email || '').trim() || null;
-        // The length first, as on sign-up: the pattern takes minutes on a long string.
-        if (next && next.length > 254) return res.status(400).json({ error: 'Email address too long' });
-        if (next && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(next)) return res.status(400).json({ error: 'That email address does not look valid' });
         emailChanged = (next || '').toLowerCase() !== String(req.user.email || '').toLowerCase();
+        // The address kept as it is is not asked about again: only a new one is checked.
+        const checked = next && emailChanged ? await addressCheck.check(next) : { ok: true };
+        if (!checked.ok) return res.status(400).json({ error: checked.error, code: checked.code });
+        emailSuggestion = checked.suggestion;
         updates.push('email = ?'); params.push(next);
     }
     if (profile_color !== undefined) { updates.push('profile_color = ?'); params.push(profile_color); }
@@ -632,7 +648,7 @@ router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.
             req.app.locals.publicPageIndexNow?.pingSoon(`https://openvibe.network/@${encodeURIComponent(user.username)}`);
         }
     }
-    res.json({ user: sanitizeUser(user) });
+    res.json({ user: sanitizeUser(user), ...(emailSuggestion ? { email_suggestion: emailSuggestion } : {}) });
 });
 
 // ── Change Password ──────────────────────────────────────────

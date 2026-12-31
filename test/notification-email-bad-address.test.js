@@ -7,9 +7,12 @@
 //   - an address longer than 254 characters (a row from before sign-up capped it) is no address either;
 //   - (review) a refusal that answers after the account changed its address does not end the email: the next pass
 //     mails the new address;
-//   - (review) the digest and password-reset lines do not name the address either.
+//   - (review) the digest and password-reset lines do not name the address either;
+//   - signing up checks the address before it looks the address up.
 //   node --import ./test/helpers/pg-preload.mjs test/notification-email-bad-address.test.js
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const https = require('https');
 const { EventEmitter } = require('events');
 const { getDb } = require('../server/db/database');
@@ -68,6 +71,9 @@ const { EmailService } = require('../server/notifications/email-service');
         assert.ok(!said.some((l) => /RiotOnly|refused\.test|fixed\.test|cleo@|bbbbbbbb/.test(l)), 'no address is written to the log');
     } finally { https.request = real; console.log = log; console.error = err; }
 
+    const routes = fs.readFileSync(path.join(__dirname, '../server/auth/routes.js'), 'utf8');
+    const register = routes.slice(routes.indexOf("'Registration is currently closed'"), routes.indexOf('INSERT INTO users (username, email'));
+    assert.ok(/addressCheck\.check\(email\)/.test(register) && register.indexOf('addressCheck.check(email)') < register.indexOf('Email already in use'), 'signing up checks the address first (test/address-check.test.js)');
     // Signing up with what is no address, against the real route: test/register-email-shape.test.js.
     console.log('✓ a bad address ends its email; an outage does not');
     process.exit(0);

@@ -120,7 +120,7 @@ function harness({ confirm, onAsk }) {
         const h = harness({ confirm: () => (++n === 1 ? [500, { error: 'server_error', error_description: 'Try again' }] : [200, { redirect: 'https://app.example/cb?code=c4' }]) });
         const first = { username: 'newbie', email: 'typo@exmaple.com', password: 'pw-long-enough', password_confirm: 'pw-long-enough' };
         await h.press(first);
-        await h.press({ ...first, email: 'me@example.com' });
+        await h.press({ ...first, email: 'me@mail.openvibe.network' });
         assert.strictEqual(h.left(), null, 'a corrected email does not go on as the account made with the typo');
         assert.match(h.msgs[h.msgs.length - 1], /@newbie was made a moment ago with the email and password you typed first/);
         await h.press({ ...first, password: 'another-password', password_confirm: 'another-password' });
