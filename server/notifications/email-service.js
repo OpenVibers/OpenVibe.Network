@@ -27,6 +27,9 @@ const mailable = (address) => {
 };
 /** Resend's no to the address itself. It is the same tomorrow; every other error (a limit, an outage) may pass. */
 const addressRefused = (err) => /^Resend API 4(?:00|22): Invalid `to` field/i.test(String(err && err.message || ''));
+/** The provider's words for a refusal, as its owner and the staff may read them: no status prefix, no address in it. */
+const refusalReason = (err) => String(err && err.message || '').replace(/^Resend API \d+:\s*/i, '')
+    .replace(/[^\s<>@`'"]+@[^\s<>`'"]+/g, (m) => (/@example\.(?:com|org|net)$/i.test(m) ? m : 'the address')).slice(0, 200) || 'refused';
 
 /**
  * Send an email via the Resend REST API.
@@ -187,9 +190,27 @@ class EmailService {
             JOIN themes t ON (t.id = p.theme_id OR t.slug = p.theme_id) AND ${seen} WHERE p.user_id = ?`, userId, userId));
     }
 
-    async _sendEmail({ to, subject, htmlBody, textBody, emailType = 'generic', userId = null, notificationId = null, metadata = null, fromEmail = null, report = null }) {
+    /**
+     * `lastCheck`, when given, is the last read before the mail is handed to Resend, after everything else is ready
+     * (the theme, the sender, the config): falsy stops this mail (report.blocked), an object replaces its subject,
+     * htmlBody, textBody and metadata, and a throw holds it for a later pass (report.held). A stopped or held mail is
+     * not an attempt: nothing is recorded.
+     */
+    async _sendEmail({ to, subject, htmlBody, textBody, emailType = 'generic', userId = null, notificationId = null, metadata = null, fromEmail = null, report = null, lastCheck = null }) {
         if (!to) return false;
         await this.ready;
+
+        if (lastCheck) {
+            let last;
+            try { last = await lastCheck(); } catch { if (report) report.held = true; return false; }
+            if (!last) { if (report) report.blocked = true; return false; }
+            if (typeof last === 'object') {
+                if (last.subject != null) subject = last.subject;
+                if (last.htmlBody != null) htmlBody = last.htmlBody;
+                if (last.textBody != null) textBody = last.textBody;
+                if (last.metadata != null) metadata = last.metadata;
+            }
+        }
 
         if (!this.isEnabled) {
             const reason = (await this.diagnose()) || 'Email service is disabled or not configured';
@@ -240,7 +261,10 @@ class EmailService {
                 notificationId,
                 metadata,
             });
-            if (report && addressRefused(err)) report.refused = true;
+            if (addressRefused(err)) {
+                if (report) report.refused = true;
+                await this._markRefused(to, userId, refusalReason(err));
+            }
             console.error(`[Email] Send failed (${emailType}):`, err.message);
             return false;
         }
@@ -251,7 +275,7 @@ class EmailService {
      * @param {Object} opts - { to, username, subject, notification }
      * @returns {Promise<boolean>} true on success
      */
-    async sendNotificationEmail({ to, username, subject, notification, report = null }) {
+    async sendNotificationEmail({ to, username, subject, notification, report = null, lastCheck = null }) {
         const theme = await this._themeOf(notification.user_id, notification.service);
         const { html: htmlBody, text: textBody } = notificationMail({ notification, theme });
         const fromEmail = await this.getFromEmail(notification.service);
@@ -265,6 +289,7 @@ class EmailService {
             notificationId: notification.id || null,
             fromEmail,
             report,
+            lastCheck,
             metadata: {
                 category: notification.category || null,
                 priority: notification.priority || null,
@@ -279,23 +304,33 @@ class EmailService {
 
     /**
      * Send one digest email (hourly/daily/weekly summary).
-     * @param {Object} opts - { to, username, userId, period, items, total }
+     * `lastCheck`, when given, is read after the theme, right before the send: { items, total } to send instead (the
+     * mail is drawn again from them), null to send nothing (report.blocked), a throw to hold it (report.held).
+     * @param {Object} opts - { to, username, userId, period, items, total, report, lastCheck }
      * @returns {Promise<boolean>} true on success
      */
-    async sendDigestEmail({ to, username, userId = null, period = 'daily', items = [], total = items.length }) {
-        const subject = `Your OpenVibe digest: ${total} new`;
+    async sendDigestEmail({ to, username, userId = null, period = 'daily', items = [], total = items.length, report = null, lastCheck = null }) {
         const theme = await this._themeOf(userId, null);
-        const { html: htmlBody, text: textBody } = digestMail({ items, total, theme });
+        const draw = (list, count) => {
+            const { html, text } = digestMail({ items: list, total: count, theme });
+            return { subject: `Your OpenVibe digest: ${count} new`, htmlBody: html, textBody: text, metadata: { period, count } };
+        };
+        const first = draw(items, total);
+        let count = total;
         const sent = await this._sendEmail({
             to,
-            subject,
-            htmlBody,
-            textBody,
+            ...first,
             emailType: `notification_digest:${period}`,
             userId,
-            metadata: { period, count: total },
+            report,
+            lastCheck: lastCheck && (async () => {
+                const now = await lastCheck();
+                if (!now || !now.items || !now.items.length || !(Number(now.total) > 0)) return null;
+                count = Number(now.total);
+                return draw(now.items, count);
+            }),
         });
-        if (sent) console.log(`[Email] Sent ${period} digest: ${total} new`);
+        if (sent) console.log(`[Email] Sent ${period} digest: ${count} new`);
         return sent;
     }
 
@@ -439,7 +474,6 @@ class EmailService {
                 const subject = notif.type === 'STREAM_LIVE'
                     ? `🔴 ${notif.sender_name || 'A streamer you follow'} is live${notif.message ? ': ' + String(notif.message).slice(0, 80) : ''}`
                     : `🔥 OpenVibe — ${notif.title}`;
-                tried++;
                 const report = {};
                 const sent = await this.sendNotificationEmail({
                     report,
@@ -447,9 +481,18 @@ class EmailService {
                     username: notif.display_name || notif.username,
                     subject,
                     notification: notif,
+                    // The last read before the send, once the theme and the sender are ready: a block either way made
+                    // since the notice was written (a go-live held for quiet hours, a cap or a slow lookup) ends its
+                    // email; the notice stays in the bell. Blocks that cannot be read hold this one email for a later
+                    // pass, which reads them again.
+                    lastCheck: notifService.emailBlocked ? async () => !(await notifService.emailBlocked(notif)) : null,
                 });
-                if (sent) await notifService.markEmailed(notif.id);
-                else if (report.refused && await giveUp(notif)) refused++;
+                if (report.held) { skipped++; continue; }
+                if (sent || report.blocked) await notifService.markEmailed(notif.id);
+                if (report.blocked) continue;
+                tried++;
+                // A refusal gives up only on the address that was tried: one changed while the send was out keeps it.
+                if (!sent && report.refused && await giveUp(notif)) refused++;
                 if (tried >= EMAIL_PAGE) { stop = true; break; }
             }
             if (pending.length < EMAIL_PAGE) break;
@@ -609,6 +652,26 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
             await reconcileReport(this.db, fields.providerId);
         } catch (err) {
             console.warn('[Email] Early delivery report not applied yet (the sweep retries it):', err.message);
+        }
+    }
+
+    /**
+     * The provider said no to the address itself (addressRefused), for any kind of mail: the account that still holds
+     * that address as its own is marked, so no more mail is tried there and /my tells its owner (my/security.js). An
+     * address changed or taken out since the send is not marked. With a person (a notice, a digest) only their own
+     * account; without one (a link, a reset), the account whose address it is: written exactly so, else the one account
+     * that holds it in another case (users.email is unique only as written), never two.
+     */
+    async _markRefused(to, userId, reason) {
+        const address = String(Array.isArray(to) ? to[0] : to || '').trim();
+        if (!address) return;
+        try {
+            const set = 'UPDATE users SET email_bounced_at = ov_now(), email_bounce_reason = ? WHERE email_bounced_at IS NULL AND';
+            if (userId != null) { await this.db.prepare(`${set} id = ? AND LOWER(email) = LOWER(?)`).run(reason, userId, address); return; }
+            await this.db.prepare(`${set} (email = ? OR (LOWER(email) = LOWER(?)
+                AND (SELECT COUNT(*) FROM users o WHERE LOWER(o.email) = LOWER(?)) = 1))`).run(reason, address, address, address);
+        } catch (err) {
+            console.warn('[Email] Failed to mark a refused address:', err.message);
         }
     }
 

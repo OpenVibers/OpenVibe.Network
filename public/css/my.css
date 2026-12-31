@@ -1105,3 +1105,15 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 .email-check[data-state="error"]{color:var(--danger-text,var(--danger))}
 .email-check-use{font:inherit;font-weight:600;color:var(--accent);background:none;border:1px solid var(--border);border-radius:6px;padding:2px 10px;margin-left:4px;cursor:pointer}
 @media (pointer:coarse){.email-check-use{min-height:44px;padding:0 14px}}
+
+/* A dead address (my/security.js, paintDeadAddress): first on the page, for its owner only. Theme tokens only. */
+.mail-dead{display:grid;gap:10px;margin:0 0 20px;padding:16px 18px;border-radius:16px;background:var(--bg-card);color:var(--text);border:1px solid color-mix(in srgb,var(--danger) 45%,var(--border));overflow-wrap:anywhere}
+.mail-dead[hidden]{display:none}
+.mail-dead p{margin:0;font-size:14px;line-height:1.5}
+.mail-dead strong{color:var(--danger-text,var(--danger))}
+.mail-dead-why{color:var(--text-muted);font-size:12.5px}
+.mail-dead-why[hidden]{display:none}
+.mail-dead-do{display:flex;flex-wrap:wrap;gap:8px}
+.mail-dead-do .ovk-btn{min-height:44px;flex:1 1 140px;max-width:220px}
+.mail-dead-said:empty{display:none}
+@media (max-width:480px){.mail-dead-do .ovk-btn{max-width:none}}

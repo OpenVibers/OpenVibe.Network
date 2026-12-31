@@ -549,6 +549,7 @@ router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.
     }
     let emailChanged = false;
     let emailSuggestion;
+    let emailRemoved = null;
     if (email !== undefined) {
         const next = (email || '').trim() || null;
         emailChanged = (next || '').toLowerCase() !== String(req.user.email || '').toLowerCase();
@@ -556,6 +557,17 @@ router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.
         const checked = next && emailChanged ? await addressCheck.check(next) : { ok: true };
         if (!checked.ok) return res.status(400).json({ error: checked.error, code: checked.code });
         emailSuggestion = checked.suggestion;
+        if (!next && emailChanged) {
+            // An empty field takes the address out (email is optional). One that is confirmed and still gets mail is how
+            // the account gets back in: taking it out needs a fresh sign-in, as on the Email addresses card. A dead or
+            // unconfirmed one goes at once.
+            const was = await db.prepare('SELECT email_verified, email_bounced_at FROM users WHERE id = ?').get(req.user.id);
+            emailRemoved = { working: !!(was && Number(was.email_verified) && !was.email_bounced_at), address: req.user.email };
+            if (emailRemoved.working && !require('../identity/reauth').isFreshSignIn(req.tokenClaims)) {
+                return res.status(401).json({ error: 'auth.sign_in_again', code: 'auth.sign_in_again', detail: 'Sign in again to take out an address that works.',
+                    reauth_url: '/login?reauth=1&return=%2Fmy%23profile' });
+            }
+        }
         updates.push('email = ?'); params.push(next);
     }
     if (profile_color !== undefined) { updates.push('profile_color = ?'); params.push(profile_color); }
@@ -632,6 +644,13 @@ router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.
     if (online_listed !== undefined) require('../frame/seen').choicesChanged();
     // A new address is unverified until confirmed; kick off the confirmation email.
     if (emailChanged) { try { await require('./email-verify').onEmailChanged(req, req.user.id); } catch { /* */ } }
+    if (emailRemoved) {
+        try { await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'email_address_removed', JSON.stringify({ email: emailRemoved.address, from: 'profile' })); } catch { /* */ }
+        // The address that worked hears that it is no longer on the account; a dead one is not tried again.
+        if (emailRemoved.working) {
+            try { await req.app.locals.emailService?.sendAccountSecurityNotice?.({ to: emailRemoved.address, username: req.user.display_name || req.user.username, message: 'This address was taken out of your OpenVibe account.' }); } catch { /* best effort */ }
+        }
+    }
 
     const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
     if (beforePage && publicPageTouched) {
