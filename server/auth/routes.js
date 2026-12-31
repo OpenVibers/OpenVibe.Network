@@ -145,6 +145,7 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
     if (await usernames.problemWith(db, username, null, usernamePolicy)) return res.status(409).json({ error: 'Username already taken' });
 
     if (email) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return res.status(400).json({ error: 'That email address does not look valid' });
         const emailExists = await db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(email);
         if (emailExists) return res.status(409).json({ error: 'Email already in use' });
     }

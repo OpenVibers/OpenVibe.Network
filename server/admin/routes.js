@@ -200,6 +200,8 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
             failed: (await db.prepare(`SELECT COUNT(*) AS count FROM email_delivery_log WHERE ${FAILED}`).get()).count,
             sent_24h: (await db.prepare(`SELECT COUNT(*) AS count FROM email_delivery_log WHERE ${ACCEPTED} AND created_at >= datetime('now', '-1 day')`).get()).count,
             failed_24h: (await db.prepare(`SELECT COUNT(*) AS count FROM email_delivery_log WHERE ${FAILED} AND ${FAILED_AT} >= datetime('now', '-1 day')`).get()).count,
+            // One address tried again and again is one person's trouble, not hundreds (12-31: 713 of 728 were one).
+            failed_24h_people: (await db.prepare(`SELECT COUNT(DISTINCT LOWER(recipient)) AS count FROM email_delivery_log WHERE ${FAILED} AND ${FAILED_AT} >= datetime('now', '-1 day')`).get()).count,
             password_resets_24h: (await db.prepare("SELECT COUNT(*) AS count FROM email_delivery_log WHERE email_type = 'password_reset' AND created_at >= datetime('now', '-1 day')").get()).count,
             notifications_24h: (await db.prepare("SELECT COUNT(*) AS count FROM email_delivery_log WHERE email_type LIKE 'notification:%' AND created_at >= datetime('now', '-1 day')").get()).count,
             tests_24h: (await db.prepare("SELECT COUNT(*) AS count FROM email_delivery_log WHERE email_type = 'test' AND created_at >= datetime('now', '-1 day')").get()).count,
