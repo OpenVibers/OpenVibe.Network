@@ -19,6 +19,11 @@ const QUEUE_PAGES = 10;
 // A Resend call that has not answered by then has failed: the row stays pending for the next pass.
 const RESEND_TIMEOUT_MS = 30_000;
 
+/** Whether an address can be mailed at all: one @, a name before it, a host with a dot after it. */
+const mailable = (address) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(address || '').trim());
+/** Resend's no to the address itself. It is the same tomorrow; every other error (a limit, an outage) may pass. */
+const addressRefused = (err) => /^Resend API 4(?:00|22): Invalid `to` field/i.test(String(err && err.message || ''));
+
 /**
  * Send an email via the Resend REST API.
  * @param {string} apiKey - Resend API key (re_xxxx)
@@ -178,7 +183,7 @@ class EmailService {
             JOIN themes t ON (t.id = p.theme_id OR t.slug = p.theme_id) AND ${seen} WHERE p.user_id = ?`, userId, userId));
     }
 
-    async _sendEmail({ to, subject, htmlBody, textBody, emailType = 'generic', userId = null, notificationId = null, metadata = null, fromEmail = null }) {
+    async _sendEmail({ to, subject, htmlBody, textBody, emailType = 'generic', userId = null, notificationId = null, metadata = null, fromEmail = null, report = null }) {
         if (!to) return false;
         await this.ready;
 
@@ -231,7 +236,8 @@ class EmailService {
                 notificationId,
                 metadata,
             });
-            console.error(`[Email] Send failed (to: ${to}):`, err.message);
+            if (report && addressRefused(err)) report.refused = true;
+            console.error(`[Email] Send failed (${emailType}):`, err.message);
             return false;
         }
     }
@@ -241,7 +247,7 @@ class EmailService {
      * @param {Object} opts - { to, username, subject, notification }
      * @returns {Promise<boolean>} true on success
      */
-    async sendNotificationEmail({ to, username, subject, notification }) {
+    async sendNotificationEmail({ to, username, subject, notification, report = null }) {
         const theme = await this._themeOf(notification.user_id, notification.service);
         const { html: htmlBody, text: textBody } = notificationMail({ notification, theme });
         const fromEmail = await this.getFromEmail(notification.service);
@@ -254,6 +260,7 @@ class EmailService {
             userId: notification.user_id || null,
             notificationId: notification.id || null,
             fromEmail,
+            report,
             metadata: {
                 category: notification.category || null,
                 priority: notification.priority || null,
@@ -261,7 +268,7 @@ class EmailService {
             },
         });
         if (sent) {
-            console.log(`[Email] Sent to ${to}: ${subject || notification.title || 'Notification'}`);
+            console.log(`[Email] Sent (notification:${notification.type || 'GENERIC'})`);
         }
         return sent;
     }
@@ -378,6 +385,7 @@ class EmailService {
         let after = null;
         let tried = 0;
         let skipped = 0;
+        let refused = 0;
         let stop = false;
         for (let page = 0; page < QUEUE_PAGES && !stop; page++) {
             const pending = await notifService.getPendingEmails(after);
@@ -400,6 +408,9 @@ class EmailService {
                     if (!digest) await notifService.markEmailed(notif.id);
                     continue;
                 }
+                // An address nobody can be mailed at (a username typed as one, 12-31: the same notice tried every two minutes,
+                // 713 times a day): the notice stays in the bell, its email is done with, nothing is sent.
+                if (!mailable(notif.email)) { await notifService.markEmailed(notif.id); refused++; continue; }
                 // The guard first: a go-live that is stale or already emailed is marked done even inside quiet hours, so
                 // held rows that will never send do not stay at the front of the queue.
                 const why = notifService.emailGuard ? await notifService.emailGuard(notif) : null;
@@ -422,18 +433,22 @@ class EmailService {
                     ? `🔴 ${notif.sender_name || 'A streamer you follow'} is live${notif.message ? ': ' + String(notif.message).slice(0, 80) : ''}`
                     : `🔥 OpenVibe — ${notif.title}`;
                 tried++;
+                const report = {};
                 const sent = await this.sendNotificationEmail({
+                    report,
                     to: notif.email,
                     username: notif.display_name || notif.username,
                     subject,
                     notification: notif,
                 });
-                if (sent) await notifService.markEmailed(notif.id);
+                if (sent || report.refused) await notifService.markEmailed(notif.id);
+                if (report.refused) refused++;
                 if (tried >= EMAIL_PAGE) { stop = true; break; }
             }
             if (pending.length < EMAIL_PAGE) break;
             after = pending[pending.length - 1];
         }
+        if (refused) console.log(`[Email] ${refused} notification email(s) given up: the account's address cannot be mailed`);
         if (skipped) console.log(`[Email] ${skipped} notification email(s) held back (quiet hours/stale/dup/caps)`);
     }
 
