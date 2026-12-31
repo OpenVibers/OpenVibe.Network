@@ -38,6 +38,10 @@ const H = 'usr_01JZ0000000000000000000HHH';
             { subject_id: A, slug: 'adult-paste', title: 'Grown-up note', visibility: 'public', is_nsfw: 1 },
             { subject_id: A, slug: 'burn-paste', title: 'Read once', visibility: 'public', burn_after_read: true },
         ] });
+        if (u.pathname === `/api/v1/people/${A}/spaces`) return json(200, { spaces: [
+            { id: 'spc_' + '0'.repeat(26), slug: 'fixture-space', name: 'Fixture Space' },
+            { slug: 'old-space', name: 'Old Space' },
+        ] });
         return json(404, { code: 'unknown' });
     };
     const profiles = createPublicProfiles({ db, fetchImpl, liveUrl: 'http://x.test', communityUrl: 'http://x.test', spaceUrl: 'http://x.test', inventoryUrl: 'http://x.test', questUrl: 'http://x.test', playUrl: 'http://x.test', now: () => Date.parse('2026-12-26T12:00:00Z'), log: { warn() {} } });
@@ -69,8 +73,12 @@ const H = 'usr_01JZ0000000000000000000HHH';
         assert.deepStrictEqual(card('A public note'), { title: 'A public note', ref: 'community:paste:first-paste', site: 'network', count: true }, 'a paste carries community:paste:<slug> and the count place');
         assert.ok(!card('Followers only'), 'a followers-only item is not on the public page');
         for (const t of ['Grown-up note', 'Read once']) assert.deepStrictEqual(card(t), { title: t, ref: null, site: null, count: false }, `${t}: an adults-only or burn-after-reading paste is not counted and says nothing`);
-        assert.strictEqual(doc.querySelectorAll('[data-ov-view]').length, 3, 'only the three countable cards are tracked');
-        assert.strictEqual(doc.querySelectorAll('[data-ov-view-count]').length, 4, 'the profile and the three cards show a number');
+        assert.deepStrictEqual(card('Fixture Space'), { title: 'Fixture Space', ref: 'space:space:spc_' + '0'.repeat(26), site: 'network', count: true }, 'a Space card carries its immutable gallery ref and count place');
+        assert.deepStrictEqual(card('Old Space'), { title: 'Old Space', ref: null, site: null, count: false }, 'an older row without an id is still a card');
+        const again = cardsOf(await get('/@ana')).find(c => c.title === 'Fixture Space');
+        assert.deepStrictEqual([again.ref, again.site, again.count], ['space:space:spc_' + '0'.repeat(26), 'network', true], 'a second render uses the same cached display ref');
+        assert.strictEqual(doc.querySelectorAll('[data-ov-view]').length, 4, 'only the four countable cards are tracked');
+        assert.strictEqual(doc.querySelectorAll('[data-ov-view-count]').length, 5, 'the profile and the four cards show a number');
 
         // DNT or GPC: nothing is counted, so no card carries a ref and nothing says a number.
         for (const [header, value] of [['DNT', '1'], ['Sec-GPC', '1']]) {
