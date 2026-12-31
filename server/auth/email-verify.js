@@ -146,6 +146,8 @@ async function onEmailChanged(req, userId) {
     await db.prepare('UPDATE users SET email_verified = 0, email_verified_at = NULL, email_bounced_at = NULL, email_bounce_reason = NULL WHERE id = ?').run(userId);
     const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     if (user?.email) await db.prepare('UPDATE account_emails SET email = ?, verified = 0, verified_at = NULL WHERE user_id = ? AND is_primary = 1').run(user.email, userId);
+    // Taken out (an empty Email field): the main address leaves the Email addresses card too, so nothing still names it.
+    else if (user) await db.prepare('DELETE FROM account_emails WHERE user_id = ? AND is_primary = 1').run(userId);
     if (user?.email) sendVerification(req, user).catch(() => {});
 }
 

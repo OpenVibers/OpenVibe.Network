@@ -562,6 +562,14 @@ failed, once, in the admin panel and the open stats; in the admin summary a fail
 by when Network received the report (`outcome_received_at`), and every time there is read as UTC. Without the
 webhook secret, rows stay **Accepted**: delivery is unknown, and nothing is sent again.
 
+When Resend refuses the address itself at send time (`Invalid \`to\` field`), for any kind of mail, the account that
+still holds that address gets `email_bounced_at` and `email_bounce_reason` (the provider's words, any address in them
+replaced): with a person, only their own account; without one, the account whose address it is as written, else the
+one account holding it in another case. An address changed since, or an outage, marks nothing. A marked address gets
+no more mail, and `/my` tells its owner first on the page: "Mail does not arrive at this address. Change it or take
+it out." An empty Email field in Profile takes the address out (off Email addresses too); a confirmed address that
+still works needs a fresh sign-in to go, and hears that it was taken out.
+
 ## Provider secrets
 
 Each provider secret has an environment variable, read first; the `site_settings` row is only a

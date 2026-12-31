@@ -511,10 +511,13 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
         // refuses it if another tab has switched this browser to someone else since.
         if (!myPageAccount) return alert('Your account is still loading. Try again in a moment.');
         // Bio and privacy edits never write an identity, even when an older tab saves last.
+        // Email goes only when it was changed here: emptied, it takes the address out (email is optional; an empty field
+        // used to keep the old one), and a field this page never touched leaves an address added elsewhere alone.
+        const typed = document.getElementById('pf-email').value.trim();
         const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({
             expect_user_id: myPageAccount.userId,
             bio: document.getElementById('pf-bio').value,
-            email: document.getElementById('pf-email').value || undefined,
+            email: typed === String(currentUser?.email || '') ? undefined : typed,
             profile_color: document.getElementById('pf-color').value,
             profile_public: document.getElementById('pf-public').checked,
             // undefined (a page from before the switch) leaves the choice as it is.
@@ -522,10 +525,12 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
         })});
         mergeProfileResponse(data.user);
         renderHeader(currentUser);
+        if (typeof loadEmailStatus === 'function') loadEmailStatus();
         if (data.email_suggestion) profileEmailCheck.show({ ok: true, suggestion: data.email_suggestion });
         alert('Profile updated!');
     } catch (err) {
         if (/^email\./.test(err.code || '')) { profileEmailCheck.show(err.data); document.getElementById('pf-email').focus(); return; }
+        if (err.code === 'auth.sign_in_again' && window.OpenVibeReauth) { if (confirm(err.message + ' Sign in now?')) window.OpenVibeReauth.go('/my#profile'); return; }
         alert('Error: ' + err.message);
     }
 });
