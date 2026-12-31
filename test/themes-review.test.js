@@ -157,11 +157,14 @@ const token = async (id) => signToken(await db.prepare('SELECT * FROM users WHER
 
     // ── Seasons: what stands in for the default theme when, for apps and the SDK ──
     r = await call('GET', '/api/themes/seasons?date=2026-10-25');
-    assert.deepStrictEqual(r.body.seasons.map((x) => [x.id, x.theme, x.from, x.to]), [['halloween', 'halloween', '10-01', '10-31'], ['winter', 'frost', '12-01', '12-31']]);
+    // openvibe-shared 4.588: New Year (12-31 → 01-01) wears winter's Frost and is listed beside the themes' seasons.
+    assert.deepStrictEqual(r.body.seasons.map((x) => [x.id, x.theme, x.from, x.to]), [['halloween', 'halloween', '10-01', '10-31'], ['winter', 'frost', '12-01', '12-31'], ['new-year', 'frost', '12-31', '01-01']]);
     // openvibe-shared 4.12: a season names its light half too (Midnight Pumpkin ↔ Hayride).
     assert.deepStrictEqual(r.body.now, { id: 'halloween', name: 'Halloween', theme: 'halloween', light: 'hayride' });
     assert.strictEqual((await call('GET', '/api/themes/seasons?date=2026-11-05')).body.now, null);
     assert.strictEqual((await call('GET', '/api/themes/seasons?date=2026-12-24')).body.now.id, 'winter');
+    assert.deepStrictEqual((await call('GET', '/api/themes/seasons?date=2026-12-31')).body.now, { id: 'new-year', name: 'New Year', theme: 'frost', light: 'snowfall' }, 'where winter and New Year meet, the later start wins');
+    assert.strictEqual((await call('GET', '/api/themes/seasons?date=2027-01-01')).body.now.id, 'new-year', 'and it runs over New Year');
     const cat = (await call('GET', '/api/themes')).body.themes;
     const pumpkin = cat.find((t) => t.id === 'halloween');
     assert.ok(!pumpkin || (pumpkin.season && pumpkin.season.id === 'halloween'), 'a seasonal theme in the catalog says its season');
