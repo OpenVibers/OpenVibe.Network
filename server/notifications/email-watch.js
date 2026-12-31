@@ -63,16 +63,18 @@ async function staffIds(db, env) {
 
 /** What the log says now: { trouble, failed, addresses, reason, hour, repeated } — trouble false says nothing. */
 async function read(db, t) {
-    const rows = await db.prepare(`SELECT email_type, recipient, notification_id, ${FAILED_AT} AS failed_at,
+    const rows = await db.prepare(`SELECT recipient, notification_id, ${FAILED_AT} AS failed_at,
             CASE WHEN status = 'failed' THEN error_message ELSE outcome_reason END AS reason
           FROM email_delivery_log WHERE ${FAILED} AND ${FAILED_AT} >= ? AND ${FAILED_AT} <= ?
          ORDER BY failed_at DESC LIMIT 20000`).all(stamp(t - DAY_MS), stamp(t));
     const hour = rows.filter((r) => String(r.failed_at) >= stamp(t - HOUR_MS));
     const groups = new Map();
+    // "One email again and again" is one notice tried again: only a row that names its notice says so. Three answers from
+    // Help to one person are three emails; they count toward the hour's line and must not use up the day's notice.
     for (const r of rows) {
-        const key = r.notification_id ? `n:${r.notification_id}` : `${r.email_type}|${String(r.recipient || '').trim().toLowerCase()}`;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(r);
+        if (!r.notification_id) continue;
+        if (!groups.has(r.notification_id)) groups.set(r.notification_id, []);
+        groups.get(r.notification_id).push(r);
     }
     const span = (g) => { const ts = g.map((r) => parse(r.failed_at)); return Math.max(...ts) - Math.min(...ts); };
     const repeated = [...groups.values()].filter((g) => g.length >= REPEAT && span(g) > HOUR_MS);

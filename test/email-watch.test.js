@@ -100,6 +100,12 @@ const at = (text) => Date.parse(text.replace(' ', 'T') + 'Z');
         + 'The provider said: "Invalid `to` field. The email address needs to follow the `email@example.com` format. Got the address". '
         + 'See Admin, Email: https://openvibe.network/admin#email. This notice comes at most once a day.');
 
+    // Three different emails to one person over more than an hour (Help's answers name no notice) are not one email failing
+    // again: nothing rings, and the day stays free for a real outage.
+    clock = at('2026-12-30 12:00:00');
+    for (const t of ['10:00', '10:40', '11:20']) await fail(`2026-12-30 ${t}:00`, { to: 'guest@later.test', type: 'help_answer' });
+    assert.deepStrictEqual(await restarted.check(), { trouble: false, noticed: false, day: '2026-12-30', sent: 0 });
+
     // 5. Two processes at once on a new day: one notice for each person, not two.
     clock = at('2026-12-31 12:00:00');
     for (let i = 0; i < 25; i++) await fail(`2026-12-31 11:${String(10 + i).padStart(2, '0')}:00`, { to: `q${i}@later.test` });
