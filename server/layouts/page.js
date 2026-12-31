@@ -15,11 +15,12 @@ const kit = require('openvibe-shared/kit');
 const shell = require('openvibe-shared/shell');
 const esc = require('openvibe-shared/seo').esc;
 const { SURFACE_RE, DEVICES } = require('./index');
+const { previewPartNames, partName } = require('./part-names');
 
 const DEVICE_NAMES = { phone: 'Phone', tablet: 'Tablet', computer: 'Computer' };
 const DOCK_NAMES = { left: 'left edge', right: 'right edge', top: 'top edge', bottom: 'bottom edge' };
 
-/** "drive_stick" → "Drive stick"; the catalog's own names live with the product, the layout names its parts by id. */
+/** Humanize a surface identifier only; part names come from the saved catalog. */
 const words = (id) => { const s = String(id || '').replace(/[._-]+/g, ' ').trim(); return s ? s[0].toUpperCase() + s.slice(1) : ''; };
 /** "bot.controls" → "Bot controls". */
 const surfaceName = (surface) => words(String(surface || '').split('.').join(' '));
@@ -40,19 +41,21 @@ const PAGE_CSS = `<style>
 /** The grid places as boxes; docked parts and hidden ones are named in the list under it. */
 function preview(layout) {
     const parts = Array.isArray(layout.parts) ? layout.parts : [];
+    const names = previewPartNames(layout.partNames, layout);
+    const label = p => partName(p, names);
     const placed = parts.filter((p) => p.visible && p.place && Number.isInteger(p.place.x));
     const cols = Math.min(24, Math.max(1, ...placed.map((p) => p.place.x + p.place.w)));   // the widest row of the grid
     const boxes = placed.map((p) => {
         const { x, y, w, h } = p.place;
-        return `<span class="lyt-part" style="grid-column:${x + 1} / span ${w};grid-row:${y + 1} / span ${h}"><span>${esc(words(p.id))}</span></span>`;
+        return `<span class="lyt-part" style="grid-column:${x + 1} / span ${w};grid-row:${y + 1} / span ${h}"><span>${esc(label(p))}</span></span>`;
     }).join('');
     const map = placed.length
-        ? `<div class="lyt-map" style="--lyt-cols:${cols}" role="img" aria-label="${esc(`Preview: ${placed.map((p) => words(p.id)).join(', ')}`)}">${boxes}</div>`
+        ? `<div class="lyt-map" style="--lyt-cols:${cols}" role="img" aria-label="${esc(`Preview: ${placed.map((p) => label(p)).join(', ')}`)}">${boxes}</div>`
         : '';
     const items = parts.map((p) => {
-        if (!p.visible) return `<li>${esc(words(p.id))}: hidden</li>`;
-        if (p.place && p.place.dock) return `<li>${esc(words(p.id))}: ${esc(DOCK_NAMES[p.place.dock] || 'an edge')}</li>`;
-        return `<li>${esc(words(p.id))}</li>`;
+        if (!p.visible) return `<li>${esc(label(p))}: hidden</li>`;
+        if (p.place && p.place.dock) return `<li>${esc(label(p))}: ${esc(DOCK_NAMES[p.place.dock] || 'an edge')}</li>`;
+        return `<li>${esc(label(p))}</li>`;
     }).join('');
     return `${map}<ul class="lyt-parts" aria-label="Parts">${items}</ul>`;
 }
@@ -138,7 +141,7 @@ function pages({ layouts, baseUrl = '', log = console }) {
             return send(res, 400, renderProblem({ status: 400, title: 'Not a gallery we have', text: 'Pick a device from the gallery instead.', baseUrl: base }));
         }
         let list;
-        try { list = await layouts.gallery({ surface, device }); } catch (err) {
+        try { list = await layouts.gallery({ surface, device, previewNames: true }); } catch (err) {
             log.error('[Layouts] gallery page:', err.message);
             return send(res, 503, renderProblem({ status: 503, title: 'The gallery did not load', text: 'Try again in a minute.', baseUrl: base }));
         }
@@ -146,7 +149,7 @@ function pages({ layouts, baseUrl = '', log = console }) {
     });
     r.get('/layouts/s/:token', async (req, res) => {
         let layout;
-        try { layout = await layouts.shared(req.params.token); } catch (err) {
+        try { layout = await layouts.shared(req.params.token, { previewNames: true }); } catch (err) {
             log.error('[Layouts] shared page:', err.message);
             return send(res, 503, renderProblem({ status: 503, title: 'This layout did not load', text: 'Try the link again in a minute.', baseUrl: base }));
         }
