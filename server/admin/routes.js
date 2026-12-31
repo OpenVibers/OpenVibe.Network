@@ -188,12 +188,11 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
 
     async function getEmailMetrics() {
         // Each row counts once: a send Resend accepted and later reported bounced, complained, failed or suppressed is
-        // a failure, not "accepted"; its effective status is the reported outcome when there is one.
-        const FAILED = "(status = 'failed' OR COALESCE(outcome, '') IN ('bounced', 'complained', 'failed', 'suppressed'))";
+        // a failure, not "accepted"; its effective status is the reported outcome when there is one. When it failed: a
+        // send Resend refused failed when its row was written; a later report when Network received it. The same two
+        // the failed-mail watch reads (server/notifications/email-watch.js).
+        const { FAILED, FAILED_AT } = require('../notifications/email-watch');
         const ACCEPTED = `(status = 'sent' AND NOT ${FAILED})`;
-        // When it failed: a send Resend refused failed when its row was written; a later bounce, complaint, failure or
-        // suppression failed when Network received that report, days after the send perhaps. Same UTC text as created_at.
-        const FAILED_AT = "(CASE WHEN status = 'failed' THEN created_at ELSE COALESCE(outcome_received_at, created_at) END)";
         const summary = {
             total: (await db.prepare('SELECT COUNT(*) AS count FROM email_delivery_log').get()).count,
             sent: (await db.prepare(`SELECT COUNT(*) AS count FROM email_delivery_log WHERE ${ACCEPTED}`).get()).count,

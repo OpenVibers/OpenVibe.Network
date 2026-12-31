@@ -1643,6 +1643,10 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
 
     // Process email queue every 2 minutes
     timers.push(setInterval(() => emailService.processQueue(notificationService).catch((e) => console.warn('[Email] queue failed:', e.message)), 2 * 60 * 1000));
+    // Failed mail rings the bell (server/notifications/email-watch.js): more than 20 failures in an hour, or one email
+    // failing for over an hour, sends the owner and the admins one bell notice a day, never an email.
+    const emailWatch = require('./notifications/email-watch').createEmailWatch({ db, notifications: notificationService, baseUrl: config.baseUrl });
+    timers.push(setInterval(() => emailWatch.check().catch((e) => console.warn('[Email] failure watch failed:', e.message)), 10 * 60 * 1000));
     // Finish any delivery-report merge a crash or a failed statement left undone (a send's row beside its waiting
     // report or stand-in row), so each email counts once without waiting for another report.
     const sweepEmailReports = () => require('./notifications/resend-webhook').reconcilePending(db).catch((e) => console.warn('[Email] report sweep failed:', e.message));
