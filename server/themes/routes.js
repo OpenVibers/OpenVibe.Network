@@ -103,7 +103,8 @@ router.get('/', async (req, res) => {
 // given, else today in UTC). Anyone on the default theme who has not turned seasonal themes off (display `seasonal`) sees
 // the season's theme, and every OpenVibe mark wears the season (theme-loader.js, ov-mark.js).
 function seasonList() { return (require('openvibe-shared/builtin-themes').SEASONS || []).map((s) => ({ id: s.id, name: s.name, theme: s.theme, ...(s.light ? { light: s.light } : {}), from: s.from, to: s.to })); }
-function seasonOn(md, list) { return list.find((s) => (s.from <= s.to ? md >= s.from && md <= s.to : md >= s.from || md <= s.to)) || null; }
+// Where two meet (12-31: winter and New Year) the one that starts later wins, as openvibe-shared's seasonOn (list is in `from` order).
+function seasonOn(md, list) { return list.filter((s) => (s.from <= s.to ? md >= s.from && md <= s.to : md >= s.from || md <= s.to)).pop() || null; }
 router.get('/seasons', (req, res) => {
     const list = seasonList();
     const asked = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(req.query.date || ''));
