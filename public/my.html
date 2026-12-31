@@ -79,6 +79,18 @@
         </div>
     </header>
 
+    <!-- A dead address (the provider refused it, or it bounced): only its owner sees this, from GET /api/auth/email/status
+         (my/security.js). Change it opens the Email field; Take it out empties it. -->
+    <section class="mail-dead" id="mail-dead" hidden role="alert" aria-labelledby="mail-dead-t">
+        <p id="mail-dead-t"><strong>Mail does not arrive at this address.</strong> Change it or take it out.</p>
+        <p class="mail-dead-why" id="mail-dead-why" hidden></p>
+        <div class="mail-dead-do">
+            <button type="button" class="ovk-btn ovk-btn--primary" id="mail-dead-change">Change it</button>
+            <button type="button" class="ovk-btn ovk-btn--quiet" id="mail-dead-remove">Take it out</button>
+        </div>
+        <p class="mail-dead-said" id="mail-dead-said" role="status" aria-live="polite"></p>
+    </section>
+
     <section class="ny" id="needs-you" hidden aria-labelledby="needs-you-h">
         <div class="ny-h">
             <h2 id="needs-you-h"><span class="ny-dot" aria-hidden="true"></span>Needs you</h2>

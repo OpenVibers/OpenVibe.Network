@@ -5,12 +5,46 @@
    my/boot.js (loaded last), which starts the page. No ES modules.
    ═══════════════════════════════════════════════════════════════ */
 // ── Email verification status (gates opt-in email like go-live alerts) ──
+// A dead address (the provider refused it, or it bounced): the owner is told first on the page, with both ways out.
+function paintDeadAddress(st) {
+    const box = document.getElementById('mail-dead');
+    if (!box) return;
+    box.hidden = !(st && st.email && st.bounced);
+    const why = document.getElementById('mail-dead-why');
+    if (why) { why.textContent = st && st.bounce_reason ? `What the mail service said: ${st.bounce_reason}` : ''; why.hidden = !why.textContent; }
+}
+function changeDeadAddress() {
+    showSection('profile');
+    const field = document.getElementById('pf-email');
+    if (field) { field.scrollIntoView({ block: 'center' }); field.focus(); field.select(); }
+}
+async function removeDeadAddress(btn) {
+    const said = document.getElementById('mail-dead-said');
+    if (typeof myPageAccount === 'undefined' || !myPageAccount) { if (said) said.textContent = 'Your account is still loading. Try again in a moment.'; return; }
+    btn.disabled = true;
+    try {
+        const data = await apiFetch('/api/auth/profile', { method: 'PUT', token: myPageAccount.token, body: JSON.stringify({ expect_user_id: myPageAccount.userId, email: '' }) });
+        if (typeof mergeProfileResponse === 'function') mergeProfileResponse(data.user);
+        const field = document.getElementById('pf-email');
+        if (field) field.value = '';
+        document.getElementById('mail-dead').hidden = true;
+        toast('The address is out of your account. You can add one any time in Profile.', 'success');
+        loadEmailStatus();
+    } catch (e) {
+        if (e.code === 'auth.sign_in_again' && window.OpenVibeReauth) return window.OpenVibeReauth.go('/my#profile');
+        if (said) said.textContent = e.message || 'That did not work. Try again.';
+    } finally { btn.disabled = false; }
+}
+document.getElementById('mail-dead-change')?.addEventListener('click', changeDeadAddress);
+document.getElementById('mail-dead-remove')?.addEventListener('click', (e) => removeDeadAddress(e.currentTarget));
+
 async function loadEmailStatus() {
     if (isAnonSession()) return;
     const card = document.getElementById('notif-verify-card'), body = document.getElementById('notif-verify-body');
-    if (!card || !body) return;
     try {
         const st = await apiFetch('/api/auth/email/status');
+        paintDeadAddress(st);
+        if (!card || !body) return;
         card.style.display = '';
         const listed = !st.email && Array.isArray(st.addresses) ? st.addresses : [];
         if (listed.length) {
@@ -22,7 +56,7 @@ async function loadEmailStatus() {
         } else if (!st.email) {
             body.innerHTML = `<p>No email address on your account, so you can't receive go-live emails. Add one in <a href="#" onclick="showSection('profile');return false">Profile</a> — we'll send a confirmation link.</p>`;
         } else if (st.bounced) {
-            body.innerHTML = `<p><span style="color:var(--danger-text, var(--danger,#ef4444))"><i class="fa-solid fa-triangle-exclamation"></i> Mail to <strong>${esc(st.email)}</strong> is bouncing</span>${st.bounce_reason ? ` (${esc(st.bounce_reason)})` : ''}. Emails are paused until you update the address in <a href="#" onclick="showSection('profile');return false">Profile</a> and confirm it.</p>`;
+            body.innerHTML = `<p><span style="color:var(--danger-text, var(--danger,#ef4444))"><i class="fa-solid fa-triangle-exclamation"></i> Mail does not arrive at <strong>${esc(st.email)}</strong>.</span> No email is sent there. Change it or take it out in <a href="#" onclick="changeDeadAddress();return false">Profile</a>.</p>`;
         } else if (st.verified) {
             body.innerHTML = `<p><span style="color:var(--success-text, var(--success,#22c55e))"><i class="fa-solid fa-circle-check"></i> <strong>${esc(st.email)}</strong> is verified.</span> You'll get an email when a streamer you follow goes live (turn this off under Streams, then Email below).</p>`;
         } else {
@@ -30,7 +64,7 @@ async function loadEmailStatus() {
                 <button class="btn btn-primary" id="notif-verify-btn" onclick="resendVerification(this)" ${st.can_resend && st.email_enabled ? '' : 'disabled'}><i class="fa-solid fa-paper-plane"></i> ${st.email_enabled ? 'Send verification email' : 'Email delivery not configured'}</button>
                 ${!st.can_resend && st.email_enabled ? '<div class="muted" style="font-size:12px;margin-top:6px">A link was sent moments ago — check your inbox and spam folder.</div>' : ''}`;
         }
-    } catch (e) { card.style.display = 'none'; }
+    } catch (e) { if (card) card.style.display = 'none'; }
 }
 async function resendVerification(btn) {
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="ov-mark" data-state="busy" data-size="16" data-tone="ink" aria-hidden="true"></span> Sending…'; }

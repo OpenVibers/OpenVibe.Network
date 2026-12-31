@@ -23,6 +23,9 @@ const RESEND_TIMEOUT_MS = 30_000;
 const mailable = (address) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(address || '').trim());
 /** Resend's no to the address itself. It is the same tomorrow; every other error (a limit, an outage) may pass. */
 const addressRefused = (err) => /^Resend API 4(?:00|22): Invalid `to` field/i.test(String(err && err.message || ''));
+/** The provider's words for a refusal, as its owner and the staff may read them: no status prefix, no address in it. */
+const refusalReason = (err) => String(err && err.message || '').replace(/^Resend API \d+:\s*/i, '')
+    .replace(/[^\s<>@`'"]+@[^\s<>`'"]+/g, (m) => (/@example\.(?:com|org|net)$/i.test(m) ? m : 'the address')).slice(0, 200) || 'refused';
 
 /**
  * Send an email via the Resend REST API.
@@ -236,7 +239,10 @@ class EmailService {
                 notificationId,
                 metadata,
             });
-            if (report && addressRefused(err)) report.refused = true;
+            if (addressRefused(err)) {
+                if (report) report.refused = true;
+                await this._markRefused(to, userId, refusalReason(err));
+            }
             console.error(`[Email] Send failed (${emailType}):`, err.message);
             return false;
         }
@@ -602,6 +608,26 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
             await reconcileReport(this.db, fields.providerId);
         } catch (err) {
             console.warn('[Email] Early delivery report not applied yet (the sweep retries it):', err.message);
+        }
+    }
+
+    /**
+     * The provider said no to the address itself (addressRefused), for any kind of mail: the account that still holds
+     * that address as its own is marked, so no more mail is tried there and /my tells its owner (my/security.js). An
+     * address changed or taken out since the send is not marked. With a person (a notice, a digest) only their own
+     * account; without one (a link, a reset), the account whose address it is: written exactly so, else the one account
+     * that holds it in another case (users.email is unique only as written), never two.
+     */
+    async _markRefused(to, userId, reason) {
+        const address = String(Array.isArray(to) ? to[0] : to || '').trim();
+        if (!address) return;
+        try {
+            const set = 'UPDATE users SET email_bounced_at = ov_now(), email_bounce_reason = ? WHERE email_bounced_at IS NULL AND';
+            if (userId != null) { await this.db.prepare(`${set} id = ? AND LOWER(email) = LOWER(?)`).run(reason, userId, address); return; }
+            await this.db.prepare(`${set} (email = ? OR (LOWER(email) = LOWER(?)
+                AND (SELECT COUNT(*) FROM users o WHERE LOWER(o.email) = LOWER(?)) = 1))`).run(reason, address, address, address);
+        } catch (err) {
+            console.warn('[Email] Failed to mark a refused address:', err.message);
         }
     }
 
