@@ -19,8 +19,12 @@ const QUEUE_PAGES = 10;
 // A Resend call that has not answered by then has failed: the row stays pending for the next pass.
 const RESEND_TIMEOUT_MS = 30_000;
 
-/** Whether an address can be mailed at all: one @, a name before it, a host with a dot after it. */
-const mailable = (address) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(address || '').trim());
+/** Whether an address can be mailed at all: at most 254 characters (checked first: the pattern is slow on a long
+ * string), one @, a name before it, a host with a dot after it. */
+const mailable = (address) => {
+    const text = String(address || '').trim();
+    return text.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text);
+};
 /** Resend's no to the address itself. It is the same tomorrow; every other error (a limit, an outage) may pass. */
 const addressRefused = (err) => /^Resend API 4(?:00|22): Invalid `to` field/i.test(String(err && err.message || ''));
 
@@ -291,7 +295,7 @@ class EmailService {
             userId,
             metadata: { period, count: total },
         });
-        if (sent) console.log(`[Email] Sent ${period} digest to ${to}: ${total} new`);
+        if (sent) console.log(`[Email] Sent ${period} digest: ${total} new`);
         return sent;
     }
 
@@ -359,7 +363,7 @@ class EmailService {
             metadata: { expiresMinutes },
         });
         if (sent) {
-            console.log(`[Email] Password reset email sent to ${to}`);
+            console.log('[Email] Password reset email sent');
         }
         return sent;
     }
@@ -387,6 +391,9 @@ class EmailService {
         let skipped = 0;
         let refused = 0;
         let stop = false;
+        // The address may have changed while the send was out: give up only on the one that was tried.
+        const giveUp = (notif) => (notifService.giveUpEmail
+            ? notifService.giveUpEmail(notif.id, notif.email) : notifService.markEmailed(notif.id));
         for (let page = 0; page < QUEUE_PAGES && !stop; page++) {
             const pending = await notifService.getPendingEmails(after);
             if (!pending.length) break;
@@ -410,7 +417,7 @@ class EmailService {
                 }
                 // An address nobody can be mailed at (a username typed as one, 12-31: the same notice tried every two minutes,
                 // 713 times a day): the notice stays in the bell, its email is done with, nothing is sent.
-                if (!mailable(notif.email)) { await notifService.markEmailed(notif.id); refused++; continue; }
+                if (!mailable(notif.email)) { if (await giveUp(notif)) refused++; continue; }
                 // The guard first: a go-live that is stale or already emailed is marked done even inside quiet hours, so
                 // held rows that will never send do not stay at the front of the queue.
                 const why = notifService.emailGuard ? await notifService.emailGuard(notif) : null;
@@ -441,8 +448,8 @@ class EmailService {
                     subject,
                     notification: notif,
                 });
-                if (sent || report.refused) await notifService.markEmailed(notif.id);
-                if (report.refused) refused++;
+                if (sent) await notifService.markEmailed(notif.id);
+                else if (report.refused && await giveUp(notif)) refused++;
                 if (tried >= EMAIL_PAGE) { stop = true; break; }
             }
             if (pending.length < EMAIL_PAGE) break;

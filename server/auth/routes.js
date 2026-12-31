@@ -145,6 +145,8 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
     if (await usernames.problemWith(db, username, null, usernamePolicy)) return res.status(409).json({ error: 'Username already taken' });
 
     if (email) {
+        // The length first: the pattern takes minutes on a long string, and this route is open to anyone.
+        if (email.length > 254) return res.status(400).json({ error: 'Email address too long' });
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return res.status(400).json({ error: 'That email address does not look valid' });
         const emailExists = await db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(email);
         if (emailExists) return res.status(409).json({ error: 'Email already in use' });
@@ -534,8 +536,9 @@ router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.
     let emailChanged = false;
     if (email !== undefined) {
         const next = (email || '').trim() || null;
-        if (next && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(next)) return res.status(400).json({ error: 'That email address does not look valid' });
+        // The length first, as on sign-up: the pattern takes minutes on a long string.
         if (next && next.length > 254) return res.status(400).json({ error: 'Email address too long' });
+        if (next && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(next)) return res.status(400).json({ error: 'That email address does not look valid' });
         emailChanged = (next || '').toLowerCase() !== String(req.user.email || '').toLowerCase();
         updates.push('email = ?'); params.push(next);
     }
