@@ -50,17 +50,20 @@
     }
 
     // Billing not answering: the buy form stays closed and says so in plain words (never Billing's words typed here).
+    // The Add Vibes sheet shows the shared notice's own words for it instead; these are for when that script is missing.
     const PLAIN = Object.freeze({ title: "Adding Vibes isn't open right now", message: 'Your Vibes still work for everything here. Try again later.' });
 
     /**
      * Whether Billing takes money now: null only when its answer says payments are open (Billing's `payments` in
-     * /api/v1/rates, as Network relays it). Closed, Billing's own title and message; no answer or no words, PLAIN.
+     * /api/v1/rates, as Network relays it). Closed, Billing's own title and message (and its small print, `note`, when
+     * it sends one); no answer or no words, PLAIN.
      */
     function closedWords(p) {
         if (p && p.open === true) return null;
         const title = p && typeof p.title === 'string' ? p.title.trim() : '';
         const message = p && typeof p.message === 'string' ? p.message.trim() : '';
-        return title && message ? { title, message } : PLAIN;
+        const note = p && typeof p.note === 'string' ? p.note.trim() : '';
+        return title && message ? { title, message, ...(note ? { note } : {}) } : PLAIN;
     }
     const paymentsClosed = (rates) => closedWords(rates && rates.payments);
 
@@ -124,6 +127,7 @@
                     <p class="w-sheet-note" id="w-vibes-state" role="status" aria-live="polite"></p>
                 </section>
                 <section class="w-closed" id="w-closed" role="status" hidden>
+                    <div id="w-closed-note" hidden></div>
                     <h3 class="w-closed-title" id="w-closed-title"></h3>
                     <p class="w-closed-message" id="w-closed-message"></p>
                     <button type="button" class="ovk-btn ovk-btn--primary w-sheet-go" id="w-closed-ok">Got it</button>
@@ -168,12 +172,28 @@
         return sheet;
     }
 
-    /** While payments are closed, Billing's two sentences stand in place of the whole buy form, with one button. */
+    /**
+     * While payments are closed, the network's one payments notice (openvibe-shared/ov-payments-note, Billing's words, or
+     * its own when nobody could check) stands in place of the whole buy form, with one button. Without that script (it
+     * did not load), Billing's two sentences, or PLAIN, as plain text.
+     */
     function showClosed(words, withBalance) {
         const closed = !!words;
+        const P = root.OVPayments;
+        let note = null;
+        // A notice that cannot be drawn is the plain sentences, never a sheet that does not open.
+        if (closed && P && typeof P.note === 'function' && typeof P.closed === 'function') {
+            try { note = P.note(P.closed(words === PLAIN ? null : { open: false, ...words }), { heading: 'h3' }); } catch { note = null; }
+        }
+        const slot = sheet.querySelector('#w-closed-note');
+        slot.replaceChildren(...(note ? [note] : []));
+        slot.hidden = !note;
         sheet.querySelector('#w-closed').hidden = !closed;
-        sheet.querySelector('#w-closed-title').textContent = closed ? words.title : '';
-        sheet.querySelector('#w-closed-message').textContent = closed ? words.message : '';
+        sheet.querySelector('#w-closed').classList.toggle('is-note', !!note);
+        sheet.querySelector('#w-closed-title').hidden = !!note;
+        sheet.querySelector('#w-closed-message').hidden = !!note;
+        sheet.querySelector('#w-closed-title').textContent = closed && !note ? words.title : '';
+        sheet.querySelector('#w-closed-message').textContent = closed && !note ? words.message : '';
         sheet.querySelector('.w-sheet-lede').hidden = closed;
         sheet.querySelector('.w-sheet-cancel').hidden = closed;
         sheet.querySelector('.w-tabs').hidden = closed || withBalance === false;
