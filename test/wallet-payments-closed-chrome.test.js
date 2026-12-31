@@ -7,6 +7,8 @@
 // In the same tab, with no reload (the review of 286c0942): each open reads payments again, so Billing back after an
 // outage brings the form back, and Billing's own refusal stays until a fresh read says open (Add Vibes and Add money).
 // A purchase whose reply was lost goes again under its own key, so Billing replays it instead of buying twice.
+// The notice is the network's one (openvibe-shared/ov-payments-note, Shared #1012): Billing's words with its look, links
+// and small print; with no answer, the shared words for it; without that script, the plain sentences as before.
 // In real Chrome at 390 and 1280 px, dark and light, with the real page and scripts and a stand-in /api/wallet.
 const assert = require('assert');
 const fs = require('fs');
@@ -23,15 +25,19 @@ const root = path.join(__dirname, '..');
 const shared = path.dirname(require.resolve('openvibe-shared/package.json'));
 const TITLE = 'We\u2019re not taking your money yet';
 const MESSAGE = 'OpenVibe is open source and still being built. We\u2019ll turn payments on when it\u2019s worth paying for.';
+const SMALL = 'Your Vibes and Balance stay as they are.';
+const UNKNOWN = require('openvibe-shared/ov-payments-note').UNKNOWN;
 const PACKS = { bits_per_usd: 100, min_purchase_bits: 100, packages: [{ bits: 500, price_cents: 500 }, { bits: 1000, price_cents: 1000 }] };
 const RATES = {
-    closed: { ...PACKS, providers: { stripe: false }, payments: { open: false, title: TITLE, message: MESSAGE } },
+    closed: { ...PACKS, providers: { stripe: false }, payments: { open: false, title: TITLE, message: MESSAGE, note: SMALL } },
     open: { ...PACKS, providers: { stripe: true }, payments: { open: true } },
     none: null,
 };
 const now = new Date().toISOString();
 let mode = 'closed';
 let balanceOpen = false;
+// The shared notice's script answers 404 (an old or broken /shared): the sheet falls back to its plain sentences.
+let noNote = false;
 // The Vibes purchase at Billing: 'closed' refuses it as closed; 'lost' makes it and loses the reply; 'ok' answers it.
 let buyMode = 'closed';
 const keys = [];
@@ -70,6 +76,7 @@ const server = http.createServer((req, res) => {
     if (u === '/api/wallet/topups') return refusal();
     if (u.startsWith('/api/')) return sendJson({});
     let f = null;
+    if (noNote && u === '/shared/ov-payments-note.js') { res.writeHead(404); return res.end(); }
     if (u.startsWith('/shared/')) f = path.join(shared, u.slice(8));
     else if (u.startsWith('/js/') || u.startsWith('/css/')) f = path.join(root, 'public', u);
     if (f && fs.existsSync(f) && fs.statSync(f).isFile()) { res.writeHead(200, { 'content-type': type(f) }); return res.end(fs.readFileSync(f)); }
@@ -82,17 +89,27 @@ const SHEET = `JSON.stringify((() => {
     const shown = (sel) => { const e = s.querySelector(sel); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
     const ok = s.querySelector('#w-closed-ok').getBoundingClientRect();
     const box = s.getBoundingClientRect();
+    const note = s.querySelector('#w-closed .ov-paynote');
+    const titleEl = shown('#w-closed .ov-paynote-title') ? s.querySelector('#w-closed .ov-paynote-title') : s.querySelector('#w-closed-title');
+    const messageEl = shown('#w-closed .ov-paynote p') ? s.querySelector('#w-closed .ov-paynote p') : s.querySelector('#w-closed-message');
     return {
         open: s.open,
         closed: shown('#w-closed'),
-        title: s.querySelector('#w-closed-title').textContent,
-        message: s.querySelector('#w-closed-message').textContent,
+        note: !!note && shown('#w-closed .ov-paynote'),
+        notes: s.querySelectorAll('.ov-paynote').length,
+        plain: shown('#w-closed-title') || shown('#w-closed-message'),
+        title: shown('#w-closed') ? titleEl.textContent : '',
+        message: shown('#w-closed') ? messageEl.textContent : '',
+        small: note && note.querySelector('small') ? note.querySelector('small').textContent : null,
+        off: note ? [...note.querySelectorAll('.ov-paynote-off li')].map((li) => li.textContent.trim()) : [],
+        badge: note && note.querySelector('.ov-paynote-badge') ? note.querySelector('.ov-paynote-badge').getBoundingClientRect().width : 0,
+        links: note ? [...note.querySelectorAll('a')].map((a) => ({ text: a.textContent.trim(), href: a.href, h: a.getBoundingClientRect().height })) : [],
         packs: shown('#w-packs'), cardGo: shown('#w-card-go'), tabs: shown('.w-tabs'), balance: shown('#w-panel-balance'),
         input: shown('#w-vibes-input'), cancel: shown('.w-sheet-cancel'),
         buttons: [...s.querySelectorAll('button, a')].filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).map((b) => b.textContent.trim()),
         okHeight: ok.height, inside: box.left >= 0 && box.right <= innerWidth + 0.5,
         text: s.innerText,
-        titleColor: getComputedStyle(s.querySelector('#w-closed-title')).color,
+        titleColor: getComputedStyle(titleEl).color,
         sheetBg: getComputedStyle(s).backgroundColor,
         sw: document.documentElement.scrollWidth,
     };
@@ -137,7 +154,13 @@ const SHEET = `JSON.stringify((() => {
                 assert.strictEqual(s.title, TITLE, `${at}: Billing's title as it is`);
                 assert.strictEqual(s.message, MESSAGE, `${at}: Billing's message as it is`);
                 assert.deepStrictEqual([s.packs, s.cardGo, s.tabs, s.balance, s.input, s.cancel], [false, false, false, false, false, false], `${at}: no packs, no buy form, no second button`);
-                assert.deepStrictEqual(s.buttons, ['×', 'Got it'], `${at}: close and one button`);
+                assert.ok(s.note && !s.plain, `${at}: the shared notice, not the page's own copy: ${JSON.stringify(s)}`);
+                assert.strictEqual(s.small, SMALL, `${at}: Billing's small print too`);
+                assert.deepStrictEqual(s.off, ['Cards', 'PayPal', 'Crypto'], `${at}: what is switched off`);
+                assert.strictEqual(s.badge, 64, `${at}: the notice's own look (ov-payments-note.css) loaded`);
+                assert.deepStrictEqual(s.links.map((l) => [l.text, l.href]), [['Read the code', 'https://github.com/OpenVibers'], ['Report a bug', 'https://openvibe.help/']], `${at}: the notice's two links`);
+                assert.ok(s.links.every((l) => l.h >= 44), `${at}: 44 px links: ${JSON.stringify(s.links)}`);
+                assert.deepStrictEqual(s.buttons, ['×', 'Read the code', 'Report a bug', 'Got it'], `${at}: close, the notice's links and one button`);
                 assert.ok(!/error|couldn't|could not|opening soon|\$\d/i.test(s.text), `${at}: no error and no price to pay: ${s.text}`);
                 assert.ok(s.okHeight >= 44, `${at}: a 44 px target (${s.okHeight})`);
                 assert.ok(s.inside && s.sw <= width, `${at}: no sideways scroll (${s.sw})`);
@@ -162,7 +185,9 @@ const SHEET = `JSON.stringify((() => {
                 await visit();
                 s = await addVibes();
                 assert.ok(s.closed && !s.packs && !s.input, `${at}: no answer is closed`);
-                assert.strictEqual(s.title, "Adding Vibes isn't open right now", `${at}: plain words`);
+                assert.ok(s.note && !s.plain, `${at}: the shared notice for no answer`);
+                assert.strictEqual(s.title, UNKNOWN.title, `${at}: the shared words for no answer`);
+                assert.strictEqual(s.message, UNKNOWN.message, `${at}: the shared words for no answer`);
                 assert.ok(!s.text.includes(TITLE), `${at}: never Billing's words typed here`);
                 assert.deepStrictEqual(s.buttons, ['×', 'Got it'], `${at}: one button`);
                 assert.ok(s.inside && s.sw <= width, `${at}: no sideways scroll`);
@@ -193,6 +218,7 @@ const SHEET = `JSON.stringify((() => {
                     mode = 'down';
                     s = await openSheet();
                     assert.ok(s.closed && s.title === TITLE && !s.balance && !s.input && !s.packs, `a second open after the refusal keeps Billing's words: ${JSON.stringify(s)}`);
+                    assert.strictEqual(s.notes, 1, 'drawn again, the sheet holds one notice, never two');
                     await closeSheet();
                     s = await addVibes();
                     assert.ok(s.closed && s.title === TITLE, `the page's Add Vibes keeps the refusal too: ${JSON.stringify(s.buttons)}`);
@@ -207,7 +233,7 @@ const SHEET = `JSON.stringify((() => {
                     mode = 'none';
                     await visit();
                     s = await addVibes();
-                    assert.ok(s.closed && s.title === "Adding Vibes isn't open right now", 'loaded during the outage: closed');
+                    assert.ok(s.closed && s.title === UNKNOWN.title, 'loaded during the outage: closed');
                     await closeSheet();
                     mode = 'open';
                     s = await addVibes();
@@ -268,6 +294,29 @@ const SHEET = `JSON.stringify((() => {
                     a = await addMoney();
                     assert.ok(a.amount && a.go, `a fresh read that says open brings Add money's form back: ${JSON.stringify(a)}`);
                     balanceOpen = false;
+
+                    // The shared notice's script did not load: Billing's two sentences as plain text, one button, and
+                    // with no answer the page's own plain words.
+                    noNote = true;
+                    mode = 'closed';
+                    await visit();
+                    s = await addVibes();
+                    assert.ok(s.closed && !s.note && s.plain && s.title === TITLE && s.message === MESSAGE, `no shared notice: Billing's words in plain text: ${JSON.stringify(s)}`);
+                    assert.deepStrictEqual(s.buttons, ['×', 'Got it'], 'no shared notice: close and one button');
+                    await closeSheet();
+                    mode = 'none';
+                    s = await addVibes();
+                    assert.ok(s.closed && !s.note && s.title === "Adding Vibes isn't open right now", `no shared notice, no answer: plain words: ${JSON.stringify(s)}`);
+                    await closeSheet();
+                    noNote = false;
+
+                    // The shared notice throws while it draws: the sheet still opens, with the plain sentences.
+                    mode = 'closed';
+                    await visit();
+                    await p.evaluate(`window.OVPayments.note = () => { throw new Error('broken'); }`);
+                    s = await addVibes();
+                    assert.ok(s.closed && !s.note && s.plain && s.title === TITLE, `a notice that throws: the plain sentences: ${JSON.stringify(s)}`);
+                    await closeSheet();
                 }
                 await p.close();
             }

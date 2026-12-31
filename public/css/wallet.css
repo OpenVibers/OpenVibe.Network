@@ -208,6 +208,8 @@ a { color: var(--accent, #3b82f6); }
 .w-closed-title { margin: 0; font-size: 1.05rem; line-height: 1.35; color: var(--text-primary, #e8ecf3); overflow-wrap: anywhere; }
 .w-closed-message { margin: 0 0 6px; color: var(--text-secondary, #a8b3c4); font-size: .9rem; line-height: 1.55; }
 .w-closed .w-sheet-go { min-height: 44px; }
+/* The shared notice (ov-payments-note.css) brings its own badge and layout: no second box around it. */
+.w-closed.is-note { padding: 0; border: 0; background: none; }
 
 /* ── Vibes Pay (/pay/:id): one centred card, 420 px at most ── */
 .w-pay-page { display: flex; align-items: flex-start; justify-content: center; min-height: 66vh; padding: 9vh 16px 48px; }
