@@ -183,9 +183,27 @@ class EmailService {
             JOIN themes t ON (t.id = p.theme_id OR t.slug = p.theme_id) AND ${seen} WHERE p.user_id = ?`, userId, userId));
     }
 
-    async _sendEmail({ to, subject, htmlBody, textBody, emailType = 'generic', userId = null, notificationId = null, metadata = null, fromEmail = null, report = null }) {
+    /**
+     * `lastCheck`, when given, is the last read before the mail is handed to Resend, after everything else is ready
+     * (the theme, the sender, the config): falsy stops this mail (report.blocked), an object replaces its subject,
+     * htmlBody, textBody and metadata, and a throw holds it for a later pass (report.held). A stopped or held mail is
+     * not an attempt: nothing is recorded.
+     */
+    async _sendEmail({ to, subject, htmlBody, textBody, emailType = 'generic', userId = null, notificationId = null, metadata = null, fromEmail = null, report = null, lastCheck = null }) {
         if (!to) return false;
         await this.ready;
+
+        if (lastCheck) {
+            let last;
+            try { last = await lastCheck(); } catch { if (report) report.held = true; return false; }
+            if (!last) { if (report) report.blocked = true; return false; }
+            if (typeof last === 'object') {
+                if (last.subject != null) subject = last.subject;
+                if (last.htmlBody != null) htmlBody = last.htmlBody;
+                if (last.textBody != null) textBody = last.textBody;
+                if (last.metadata != null) metadata = last.metadata;
+            }
+        }
 
         if (!this.isEnabled) {
             const reason = (await this.diagnose()) || 'Email service is disabled or not configured';
@@ -247,7 +265,7 @@ class EmailService {
      * @param {Object} opts - { to, username, subject, notification }
      * @returns {Promise<boolean>} true on success
      */
-    async sendNotificationEmail({ to, username, subject, notification, report = null }) {
+    async sendNotificationEmail({ to, username, subject, notification, report = null, lastCheck = null }) {
         const theme = await this._themeOf(notification.user_id, notification.service);
         const { html: htmlBody, text: textBody } = notificationMail({ notification, theme });
         const fromEmail = await this.getFromEmail(notification.service);
@@ -261,6 +279,7 @@ class EmailService {
             notificationId: notification.id || null,
             fromEmail,
             report,
+            lastCheck,
             metadata: {
                 category: notification.category || null,
                 priority: notification.priority || null,
@@ -275,23 +294,33 @@ class EmailService {
 
     /**
      * Send one digest email (hourly/daily/weekly summary).
-     * @param {Object} opts - { to, username, userId, period, items, total }
+     * `lastCheck`, when given, is read after the theme, right before the send: { items, total } to send instead (the
+     * mail is drawn again from them), null to send nothing (report.blocked), a throw to hold it (report.held).
+     * @param {Object} opts - { to, username, userId, period, items, total, report, lastCheck }
      * @returns {Promise<boolean>} true on success
      */
-    async sendDigestEmail({ to, username, userId = null, period = 'daily', items = [], total = items.length }) {
-        const subject = `Your OpenVibe digest: ${total} new`;
+    async sendDigestEmail({ to, username, userId = null, period = 'daily', items = [], total = items.length, report = null, lastCheck = null }) {
         const theme = await this._themeOf(userId, null);
-        const { html: htmlBody, text: textBody } = digestMail({ items, total, theme });
+        const draw = (list, count) => {
+            const { html, text } = digestMail({ items: list, total: count, theme });
+            return { subject: `Your OpenVibe digest: ${count} new`, htmlBody: html, textBody: text, metadata: { period, count } };
+        };
+        const first = draw(items, total);
+        let count = total;
         const sent = await this._sendEmail({
             to,
-            subject,
-            htmlBody,
-            textBody,
+            ...first,
             emailType: `notification_digest:${period}`,
             userId,
-            metadata: { period, count: total },
+            report,
+            lastCheck: lastCheck && (async () => {
+                const now = await lastCheck();
+                if (!now || !now.items || !now.items.length || !(Number(now.total) > 0)) return null;
+                count = Number(now.total);
+                return draw(now.items, count);
+            }),
         });
-        if (sent) console.log(`[Email] Sent ${period} digest to ${to}: ${total} new`);
+        if (sent) console.log(`[Email] Sent ${period} digest to ${to}: ${count} new`);
         return sent;
     }
 
@@ -429,18 +458,9 @@ class EmailService {
                     try { quiet = await notifService.inQuietHours(notif.user_id); } catch { /* unreadable: hold */ }
                     if (quiet) { skipped++; continue; }
                 }
-                // Last before the send: a block either way made since the notice was written (a go-live held for quiet
-                // hours or a cap) ends its email; the notice stays in the bell. Blocks that cannot be read hold this one
-                // email for a later pass, which reads them again.
-                if (notifService.emailBlocked) {
-                    let blocked = true;
-                    try { blocked = await notifService.emailBlocked(notif); } catch { skipped++; continue; }
-                    if (blocked) { await notifService.markEmailed(notif.id); continue; }
-                }
                 const subject = notif.type === 'STREAM_LIVE'
                     ? `🔴 ${notif.sender_name || 'A streamer you follow'} is live${notif.message ? ': ' + String(notif.message).slice(0, 80) : ''}`
                     : `🔥 OpenVibe — ${notif.title}`;
-                tried++;
                 const report = {};
                 const sent = await this.sendNotificationEmail({
                     report,
@@ -448,8 +468,16 @@ class EmailService {
                     username: notif.display_name || notif.username,
                     subject,
                     notification: notif,
+                    // The last read before the send, once the theme and the sender are ready: a block either way made
+                    // since the notice was written (a go-live held for quiet hours, a cap or a slow lookup) ends its
+                    // email; the notice stays in the bell. Blocks that cannot be read hold this one email for a later
+                    // pass, which reads them again.
+                    lastCheck: notifService.emailBlocked ? async () => !(await notifService.emailBlocked(notif)) : null,
                 });
-                if (sent || report.refused) await notifService.markEmailed(notif.id);
+                if (report.held) { skipped++; continue; }
+                if (sent || report.refused || report.blocked) await notifService.markEmailed(notif.id);
+                if (report.blocked) continue;
+                tried++;
                 if (report.refused) refused++;
                 if (tried >= EMAIL_PAGE) { stop = true; break; }
             }

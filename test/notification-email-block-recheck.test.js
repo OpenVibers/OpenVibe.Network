@@ -6,9 +6,15 @@
 //   - a block taken back, or no block: the email goes; a staff notice from a blocked person still goes;
 //   - blocks that cannot be read hold that one email (never "no block"), and the next pass sends it;
 //   - a digest leaves out an item from a person blocked since, and holds the whole digest while blocks cannot be read;
+//   - block-during-preparation: a block made while the queue draws the mail (theme, sender) still stops it; a block
+//     made inactive meanwhile does not;
+//   - block-during-digest: a block made while the digest is being drawn (after quiet hours and the claim) leaves that
+//     item out, list and total; with no block both items go;
 //   - every notice stays in the bell.
 //   node --import ./test/helpers/pg-preload.mjs test/notification-email-block-recheck.test.js
 const assert = require('assert');
+const https = require('https');
+const { EventEmitter } = require('events');
 const { getDb } = require('../server/db/database');
 const { NotificationService } = require('../server/notifications/notification-service');
 const { EmailService } = require('../server/notifications/email-service');
@@ -22,7 +28,7 @@ const hhmm = (min) => { const m = ((min % 1440) + 1440) % 1440; return `${String
     const log = console.log; console.log = () => {};
     process.env.RESEND_API_KEY = process.env.RESEND_API_KEY || 're_test_block_recheck';
     await db.prepare("INSERT INTO site_settings (key, value, type) VALUES ('email_enabled', 'true', 'boolean') ON CONFLICT (key) DO UPDATE SET value = 'true', type = 'boolean'").run();
-    const people = ['vic', 'sam', 'bea', 'cal', 'dee', 'eve', 'fay'];
+    const people = ['vic', 'sam', 'bea', 'cal', 'dee', 'eve', 'fay', 'gus', 'hal', 'ida', 'jo', 'kim', 'lee'];
     for (const [i, name] of people.entries()) {
         await db.prepare('INSERT INTO users (id, username, email, password_hash, email_verified, subject_id) VALUES (?, ?, ?, ?, 1, ?)')
             .run(i + 1, name, `${name}@example.test`, 'x', subject(i + 1));
@@ -32,23 +38,36 @@ const hhmm = (min) => { const m = ((min % 1440) + 1440) % 1440; return `${String
     const email = new EmailService(db);
     await email.ready;
     assert.strictEqual(email.isEnabled, true, 'the email service is enabled for the test');
+    // What reaches Resend: the real _sendEmail with the provider call stubbed (the last check runs inside it).
     const sent = [];
-    email._sendEmail = async (opts) => { sent.push(opts.to); return true; };
     const digests = [];
-    const realDigest = email.sendDigestEmail.bind(email);
-    email.sendDigestEmail = async (opts) => { digests.push({ to: opts.to, items: opts.items.map((i) => i.id) }); return realDigest(opts); };
+    const realRequest = https.request;
+    https.request = (o, cb) => {
+        const req = new EventEmitter(); let body = '';
+        Object.assign(req, { setTimeout() {}, destroy() {}, write(t) { body += t; }, end() {
+            const mail = JSON.parse(body);
+            if (String(mail.subject).startsWith('Your OpenVibe digest')) digests.push({ to: mail.to[0], subject: mail.subject, text: mail.text });
+            else sent.push(mail.to[0]);
+            const res = new EventEmitter(); res.statusCode = 200; cb(res);
+            setImmediate(() => { res.emit('data', JSON.stringify({ id: `re_${sent.length + digests.length}` })); res.emit('end'); });
+        } });
+        return req;
+    };
 
     // Blocks that cannot be read, for one person at a time.
-    const realBlocked = notifications._blockedEitherWayById;
+    const realBlocked = notifications._blocksEitherWay.bind(notifications);
     let unreadableFor = null;
-    notifications._blockedEitherWayById = { get: async (sender, userId) => {
-        if (Number(userId) === unreadableFor) throw new Error('blocks unreadable');
-        return realBlocked.get(sender, userId);
-    } };
+    let blockReads = 0;
+    notifications._blocksEitherWay = async (pairs) => {
+        blockReads++;
+        if (pairs.some(([userId]) => userId === unreadableFor)) throw new Error('blocks unreadable');
+        return realBlocked(pairs);
+    };
 
     const at = (s) => new Date(Date.now() - s * 1000).toISOString().replace('T', ' ').slice(0, 19);
-    const insert = db.prepare(`INSERT INTO notifications (id, user_id, type, category, priority, title, sender_id, sender_name, service, created_at)
-        VALUES (?, ?, ?, ?, ?, 'Sam is live', ?, 'Sam', 'live', ?)`);
+    const insertTitled = db.prepare(`INSERT INTO notifications (id, user_id, type, category, priority, title, sender_id, sender_name, service, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'Sam', 'live', ?)`);
+    const insert = { run: (id, userId, type, category, priority, sender, created) => insertTitled.run(id, userId, type, category, priority, 'Sam is live', sender, created) };
     const goLive = (id, userId, sender = SAM, s = 60) => insert.run(id, userId, 'STREAM_LIVE', 'stream', 'normal', sender, at(s));
     const block = (blocker, blocked, active = 1) => db.prepare('INSERT INTO user_blocks (blocker_subject, blocked_subject, active) VALUES (?, ?, ?) ON CONFLICT (blocker_subject, blocked_subject) DO UPDATE SET active = excluded.active')
         .run(subject(blocker), subject(blocked), active);
@@ -90,10 +109,82 @@ const hhmm = (min) => { const m = ((min % 1440) + 1440) % 1440; return `${String
     assert.deepStrictEqual([await emailed('n-eve-sam'), await emailed('n-eve-cal')], [0, 0], 'nothing is marked while held');
     unreadableFor = null;
     await runDigests(Date.now(), { db, notificationService: notifications, emailService: email });
-    assert.deepStrictEqual(digests, [{ to: 'eve@example.test', items: ['n-eve-cal'] }], 'the digest leaves out the blocked streamer\'s go-live');
+    assert.deepStrictEqual(digests.map((d) => [d.to, d.subject]), [['eve@example.test', 'Your OpenVibe digest: 1 new']], 'the digest leaves out the blocked streamer\'s go-live');
     assert.deepStrictEqual([await emailed('n-eve-sam'), await emailed('n-eve-cal')], [1, 1], 'both items are done with');
+    digests.length = 0;
 
-    assert.strictEqual(Number((await db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE is_dismissed = 0').get()).c), 7, 'every notice is still in the bell');
+    // block-during-preparation: the queue reads the blocks only once the theme and the sender are ready, so a block
+    // made while they are looked up still stops the email. gus (8) gets a go-live from kim (12): gus blocks kim while
+    // the sender address is read. hal (9) gets one from kim too: a block made and taken back meanwhile lets it go.
+    const GUS = 8; const HAL = 9; const KIM = 12; const LEE = 13;
+    await goLive('n-gus', GUS, KIM); await goLive('n-hal', HAL, KIM);
+    const realFrom = email.getFromEmail.bind(email);
+    const duringFrom = new Map([
+        ['n-gus', () => block(GUS, KIM)],
+        ['n-hal', async () => { await block(HAL, KIM); await block(HAL, KIM, 0); }],
+    ]);
+    let preparing = null;
+    const realSendOne = email.sendNotificationEmail.bind(email);
+    email.sendNotificationEmail = async (opts) => { preparing = opts.notification.id; try { return await realSendOne(opts); } finally { preparing = null; } };
+    email.getFromEmail = async (service) => {
+        const during = duringFrom.get(preparing);
+        if (during) { duringFrom.delete(preparing); await during(); }
+        return realFrom(service);
+    };
+    sent.length = 0;
+    await email.processQueue(notifications);
+    assert.deepStrictEqual(sent, ['hal@example.test'], 'block-during-preparation: a block made while the mail was drawn stops it; an inactive one does not');
+    assert.deepStrictEqual([await emailed('n-gus'), await emailed('n-hal')], [1, 1], 'gus\'s email is done with, hal\'s is sent');
+    assert.strictEqual(duringFrom.size, 0, 'both blocks were made during the preparation');
+    email.getFromEmail = realFrom;
+    email.sendNotificationEmail = realSendOne;
+
+    // block-during-digest: ida (10) has two allowed items, from kim and lee; kim blocks ida while the digest is drawn
+    // (after quiet hours and the claim): only lee's item goes, total 1. jo (11) has the same two; nobody blocks: both.
+    const IDA = 10; const JO = 11;
+    for (const who of [IDA, JO]) {
+        await db.prepare("INSERT INTO notification_preferences (user_id, category, enabled, email, digest) VALUES (?, 'stream', 1, NULL, 'hourly')").run(who);
+    }
+    await insertTitled.run('d-ida-kim', IDA, 'STREAM_LIVE', 'stream', 'normal', 'Kim went live for ida', KIM, at(40));
+    await insertTitled.run('d-ida-lee', IDA, 'STREAM_LIVE', 'stream', 'normal', 'Lee went live for ida', LEE, at(30));
+    await insertTitled.run('d-jo-kim', JO, 'STREAM_LIVE', 'stream', 'normal', 'Kim went live for jo', KIM, at(40));
+    await insertTitled.run('d-jo-lee', JO, 'STREAM_LIVE', 'stream', 'normal', 'Lee went live for jo', LEE, at(30));
+    const realTheme = email._themeOf.bind(email);
+    let drawnFor = [];
+    email._themeOf = async (userId, service) => {
+        drawnFor.push(Number(userId));
+        if (Number(userId) === IDA) await block(KIM, IDA);
+        return realTheme(userId, service);
+    };
+    blockReads = 0;
+    await runDigests(Date.now(), { db, notificationService: notifications, emailService: email });
+    email._themeOf = realTheme;
+    assert.deepStrictEqual(drawnFor.sort(), [IDA, JO], 'both digests were drawn');
+    assert.strictEqual(blockReads, 2, 'one block read per digest, for all its items at once');
+    const byTo = new Map(digests.map((d) => [d.to, d]));
+    assert.strictEqual(byTo.size, 2, 'ida and jo each get one digest');
+    assert.strictEqual(byTo.get('ida@example.test').subject, 'Your OpenVibe digest: 1 new', 'block-during-digest: the total counts only what is sent');
+    assert.ok(byTo.get('ida@example.test').text.includes('Lee went live for ida'), 'lee\'s item is listed');
+    assert.ok(!byTo.get('ida@example.test').text.includes('Kim went live'), 'kim\'s item, blocked while drawn, is not');
+    assert.strictEqual(byTo.get('jo@example.test').subject, 'Your OpenVibe digest: 2 new', 'neither blocks: both items go');
+    assert.ok(byTo.get('jo@example.test').text.includes('Kim went live for jo') && byTo.get('jo@example.test').text.includes('Lee went live for jo'), 'jo\'s digest lists both');
+    assert.deepStrictEqual([await emailed('d-ida-kim'), await emailed('d-ida-lee')], [1, 1], 'ida\'s items are both done with');
+    digests.length = 0;
+
+    // A digest whose blocks cannot be read at that last moment is held and its claim put back: the next run sends it.
+    await insertTitled.run('d-jo-late', JO, 'STREAM_LIVE', 'stream', 'normal', 'Lee went live again for jo', LEE, at(10));
+    await db.prepare("UPDATE notification_digest_runs SET last_sent_at = '2000-01-01 00:00:00' WHERE user_id = ?").run(JO);
+    unreadableFor = JO;
+    await runDigests(Date.now(), { db, notificationService: notifications, emailService: email });
+    assert.deepStrictEqual(digests, [], 'unreadable at the last read: nothing is sent');
+    assert.strictEqual(await emailed('d-jo-late'), 0, 'the item still waits');
+    assert.strictEqual((await db.prepare("SELECT last_sent_at FROM notification_digest_runs WHERE user_id = ? AND period = 'hourly'").get(JO)).last_sent_at, '2000-01-01 00:00:00', 'the claim is put back');
+    unreadableFor = null;
+    await runDigests(Date.now(), { db, notificationService: notifications, emailService: email });
+    assert.deepStrictEqual(digests.map((d) => [d.to, d.subject]), [['jo@example.test', 'Your OpenVibe digest: 1 new']], 'the next run sends it');
+
+    https.request = realRequest;
+    assert.strictEqual(Number((await db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE is_dismissed = 0').get()).c), 14, 'every notice is still in the bell');
     console.log = log;
     console.log('✓ a block made after a go-live was written also stops its email');
     process.exit(0);

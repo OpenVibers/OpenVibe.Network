@@ -231,16 +231,6 @@ class NotificationService {
             SELECT 1 FROM user_blocks b JOIN users r ON r.subject_id = b.blocker_subject JOIN users s ON s.subject_id = b.blocked_subject
             WHERE r.id = ? AND s.id = ? AND b.active = 1 LIMIT 1
         `);
-        // A block either way between the recipient (r) and the notice's sender (s, a Network user id), read again right
-        // before an email of the notice is sent (emailBlocked).
-        this._blockedEitherWayById = db.prepare(`
-            SELECT 1 FROM users r JOIN users s ON s.id = ?
-              JOIN user_blocks b ON b.active = 1
-               AND ((b.blocker_subject = r.subject_id AND b.blocked_subject = s.subject_id)
-                 OR (b.blocker_subject = s.subject_id AND b.blocked_subject = r.subject_id))
-             WHERE r.id = ? LIMIT 1
-        `);
-
         this._recipient = db.prepare('SELECT subject_id, is_anon FROM users WHERE id = ?');
 
         this._newestForUser = db.prepare(`
@@ -845,10 +835,50 @@ class NotificationService {
      * be read: the caller holds the email for a later pass, never "no block".
      */
     async emailBlocked(notification) {
-        if (BLOCK_EXEMPT_CATEGORIES.has(notification.category)) return false;
-        const sender = Number(notification.sender_id);
-        if (!Number.isSafeInteger(sender) || sender <= 0 || sender === Number(notification.user_id)) return false;
-        return !!await this._blockedEitherWayById.get(sender, notification.user_id);
+        return (await this.emailBlockedIds([notification])).has(String(notification.id));
+    }
+
+    /**
+     * The ids (as strings) of the notices among `notifications` whose email must not go because of a block either way
+     * between each one's recipient and sender, all read in one query, so a digest's items are checked at one moment
+     * (one item at a time left a block made between two lookups unseen). The same exemptions as emailBlocked; throws
+     * when the blocks cannot be read.
+     */
+    async emailBlockedIds(notifications) {
+        const list = [...(notifications || [])];
+        // The pair a block between would stop, or null: a staff notice, no sender, or one's own.
+        const pairOf = (n) => {
+            if (!n || BLOCK_EXEMPT_CATEGORIES.has(n.category)) return null;
+            const sender = Number(n.sender_id);
+            const recipient = Number(n.user_id);
+            if (!Number.isSafeInteger(sender) || sender <= 0 || !Number.isSafeInteger(recipient) || sender === recipient) return null;
+            return [recipient, sender];
+        };
+        const pairs = new Map();
+        for (const n of list) {
+            const pair = pairOf(n);
+            if (pair) pairs.set(pair.join(':'), pair);
+        }
+        const blocked = new Set();
+        if (!pairs.size) return blocked;
+        const found = new Set((await this._blocksEitherWay([...pairs.values()])).map((r) => `${Number(r.recipient)}:${Number(r.sender)}`));
+        for (const n of list) {
+            const pair = pairOf(n);
+            if (pair && found.has(pair.join(':'))) blocked.add(String(n.id));
+        }
+        return blocked;
+    }
+
+    /** One read of the active blocks either way for [recipient, sender] Network user id pairs: [{ recipient, sender }]. */
+    async _blocksEitherWay(pairs) {
+        const where = pairs.map(() => '(r.id = ? AND s.id = ?)').join(' OR ');
+        return this.db.prepare(`
+            SELECT DISTINCT r.id AS recipient, s.id AS sender FROM users r CROSS JOIN users s
+              JOIN user_blocks b ON b.active = 1
+               AND ((b.blocker_subject = r.subject_id AND b.blocked_subject = s.subject_id)
+                 OR (b.blocker_subject = s.subject_id AND b.blocked_subject = r.subject_id))
+             WHERE ${where}
+        `).all(...pairs.flat());
     }
 
     /**
