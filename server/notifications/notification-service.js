@@ -17,6 +17,9 @@ const emailLimits = require('./email-limits');
 
 // Staff and platform notices: never hidden by a block.
 const BLOCK_EXEMPT_CATEGORIES = new Set(['moderation', 'system', 'admin']);
+// A streamer's own notices to the people who follow them: the go-live and the Today schedule. Both are kept from a
+// person with a block either way when they are made (events-consumer.js), and their email checks that again (goLiveBlocked).
+const STREAMER_NOTICES = new Set(['STREAM_LIVE', 'STREAM_SCHEDULED']);
 // One page of the email queue's pending read (getPendingEmails).
 const EMAIL_PAGE = 200;
 
@@ -804,11 +807,12 @@ class NotificationService {
 
     /**
      * Whether a go-live's email must not go out because the recipient and the streamer blocked each other, either way,
-     * since the notice was made: the queue and the digest ask this right before each send. Only STREAM_LIVE with a
-     * sender; a read that fails throws, so the caller holds the email instead of reading "no block".
+     * since the notice was made: the queue and the digest ask this right before each send. A streamer's go-live or
+     * schedule (STREAMER_NOTICES) with a sender; a read that fails throws, so the caller holds the email instead of
+     * reading "no block".
      */
     async goLiveBlocked(notification) {
-        if (!notification || notification.type !== 'STREAM_LIVE') return false;
+        if (!notification || !STREAMER_NOTICES.has(notification.type)) return false;
         const sender = Number(notification.sender_id);
         if (!Number.isInteger(sender) || sender < 1 || sender === Number(notification.user_id)) return false;
         return !!(await this._blockedEitherWayById.get(sender, notification.user_id));

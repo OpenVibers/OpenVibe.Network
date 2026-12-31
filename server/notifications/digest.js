@@ -184,7 +184,7 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
                     if (!account || !account.email || account.email_bounced_at || !Number(account.email_verified)) { skipped++; continue; }
                     const waiting = new Set((await waitingNow.all(user.user_id)).map((r) => String(r.id)));
                     keep = keep.filter((item) => waiting.has(String(item.id)));
-                    // A go-live whose streamer and reader blocked each other since: left out and done with. A block
+                    // A go-live or schedule whose streamer and reader blocked each other since: left out and done with. A block
                     // that cannot be read throws, and the whole digest waits for the next run.
                     if (notificationService.goLiveBlocked) {
                         const blocked = [];

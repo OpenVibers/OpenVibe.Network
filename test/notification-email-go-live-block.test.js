@@ -3,7 +3,8 @@
 //   - the queue reads blocks again right before each send, either way, also for a block made while its page waited;
 //   - a blocked go-live's email is done with, the notice stays in the bell, everyone else still gets theirs;
 //   - a block that cannot be read holds that one email for the next pass, never "no block";
-//   - the digest leaves a blocked go-live out of its summary and is done with it.
+//   - the digest leaves a blocked go-live, or the same streamer's Today schedule, out of its summary and is done with it;
+//   - a block the digest cannot read holds that digest for the next run.
 //   node --import ./test/helpers/pg-preload.mjs test/notification-email-go-live-block.test.js
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
@@ -87,6 +88,41 @@ const DEE = 'usr_01KAAAAAAAAAAAAAAAAAAAAAA4';
     await runDigests(Date.now(), { db, notificationService: notifications, emailService: email });
     assert.strictEqual(sent.length, 1, 'ann gets one digest');
     assert.ok(/Clip ready/.test(sent[0].textBody) && !/streamer is live/.test(sent[0].textBody), 'it lists the clip and not the blocked go-live');
+
+    // The same streamer's Today schedule (low priority, so only a digest mails it) is kept from a block either way when
+    // it is made; a block made since leaves it out of the digest too.
+    const schedule = (userId) => notifications.create({ user_id: userId, type: 'STREAM_SCHEDULED', category: 'stream', priority: 'low',
+        service: 'today', title: 'streamer scheduled a stream', message: 'Late show · 21:00', sender_id: 1, sender_name: 'streamer' });
+    await db.prepare('UPDATE notifications SET is_emailed = 1').run();
+    await db.prepare('DELETE FROM user_blocks').run();
+    await db.prepare('DELETE FROM notification_digest_runs').run();
+    sent.length = 0;
+    const annS = await schedule(2), deeS = await schedule(5);
+    await notifications.create({ user_id: 2, type: 'GENERIC', category: 'stream', priority: 'normal', title: 'Clip two', service: 'live' });
+    await block(ANN, STREAMER);
+    await runDigests(Date.now(), { db, notificationService: notifications, emailService: email });
+    const to = (addr) => sent.find((m) => m.to === addr);
+    assert.strictEqual(sent.length, 2, 'both digests go out');
+    assert.ok(/Clip two/.test(to('ann@example.test').textBody) && !/scheduled a stream/.test(to('ann@example.test').textBody),
+        "ann's digest leaves out the schedule of the streamer she blocked since");
+    assert.ok(/scheduled a stream/.test(to('dee@example.test').textBody), 'dee, with no block, still reads it');
+    assert.deepStrictEqual([await emailed(annS.id), await emailed(deeS.id)], [1, 1], 'the blocked schedule is done with');
+
+    // A block that cannot be read holds the whole digest (nothing sent, nothing marked); the next run sends it.
+    await db.prepare('DELETE FROM user_blocks').run();
+    await db.prepare('DELETE FROM notification_digest_runs').run();
+    await db.prepare("DELETE FROM notifications WHERE type = 'STREAM_LIVE'").run();
+    sent.length = 0;
+    const deeL = await goLive(5);
+    notifications._blockedEitherWayById = { get: async () => { throw new Error('blocks unreadable'); } };
+    const held = await runDigests(Date.now(), { db, notificationService: notifications, emailService: email });
+    notifications._blockedEitherWayById = blocks;
+    assert.strictEqual(held.sent, 0, 'an unreadable block sends no digest');
+    assert.deepStrictEqual(sent, [], 'and is not read as "no block"');
+    assert.strictEqual(await emailed(deeL.id), 0, 'her go-live waits for the next run');
+    await runDigests(Date.now(), { db, notificationService: notifications, emailService: email });
+    assert.strictEqual(sent.length, 1, 'once blocks read again, the digest goes out');
+    assert.strictEqual(await emailed(deeL.id), 1);
 
     console.log = log;
     console.log('✓ a block made before a go-live email is sent stops it, in the queue and the digest');
