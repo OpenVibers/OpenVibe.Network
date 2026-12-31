@@ -411,7 +411,14 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         const body = await publicJson(`${spaceBase}/api/v1/people/${subject}/spaces`);
         return (Array.isArray(body.spaces) ? body.spaces : []).filter(s => s && typeof s.name === 'string'
             && typeof s.slug === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(s.slug)).slice(0, 8)
-            .map(s => ({ title: s.name.slice(0, 100), url: `${SPACE_SITE}/spaces/${s.slug}` }));
+            .map(s => {
+                const card = { title: s.name.slice(0, 100), url: `${SPACE_SITE}/spaces/${s.slug}` };
+                // The public Space feed already carries its immutable id. Keep the view ref for the renderer only.
+                if (typeof s.id === 'string' && /^spc_[0-9A-HJKMNP-TV-Z]{26}$/.test(s.id)) {
+                    Object.defineProperty(card, 'view', { value: `space:space:${s.id}` });
+                }
+                return card;
+            });
     }
 
     // The person's hosted websites (<name>.openvibe.website), live now: Space's public read (plan §AD.10 step 6).
@@ -737,7 +744,7 @@ function publicPlacesHtml(places, counted = false) {
     for (const video of (places.videos || []).filter((v) => v.url !== pinned)) cards.push(placeCard({ url: video.url, cls: 'pf-place--video',
         media: video.thumb ? `<span class="pf-place-pic"><img src="${esc(video.thumb)}?w=320&amp;fmt=webp" alt="" loading="lazy" decoding="async" width="96" height="54">${video.seconds ? `<b>${esc(clock(video.seconds))}</b>` : ''}</span>` : placeIcon('video'),
         title: esc(video.title), line: `Video${video.date ? ` · ${esc(monthDay(video.date))}` : ''}${!video.thumb && video.seconds ? ` · ${esc(clock(video.seconds))}` : ''}` }));
-    for (const space of places.spaces || []) cards.push(placeCard({ url: space.url, media: placeIcon('site'), title: esc(space.title), line: 'Published site' }));
+    for (const space of places.spaces || []) cards.push(placeCard({ url: space.url, view: counted ? space.view : null, media: placeIcon('site'), title: esc(space.title), line: 'Published site' }));
     for (const site of places.sites || []) cards.push(placeCard({ url: site.url, media: placeIcon('site'), title: esc(site.name), line: `Website · ${esc(site.hostname)}` }));
     for (const paste of places.community || []) cards.push(placeCard({ url: paste.url, view: counted ? paste.view : null, media: placeIcon(paste.kind === 'Picture' ? 'picture' : 'paste'), title: esc(paste.title),
         line: paste.kind && paste.kind !== 'Paste' ? `${esc(paste.kind)} · Community paste` : 'Community paste' }));
