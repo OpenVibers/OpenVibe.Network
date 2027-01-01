@@ -19,12 +19,16 @@
 //                                             object picture is asked of openvibe.media at about that width as WebP
 //   GET    /avatar/u/:subject_id              public profiles by immutable ID.
 //                                             (Media's /o/:id?w=&fmt=, Fabric F4): a 32 px avatar is under 1 KB.
+//   With the setting faces = 'names' (server/profile/faces.js), somebody without a picture gets the drawing their name
+//   makes in place of the letter: SVG, or PNG for .png and for a size asked by a caller that does not take SVG.
+//   A hidden profile, a ban, an anon or a name that is not active answers the letter, exactly as an unknown name.
 // Sync: every change is pushed to the sites that keep their own user row (Live), and Live pushes changes
 // made there to POST /internal/user-avatar — so the last change wins everywhere.
 // ═══════════════════════════════════════════════════════════════
 const express = require('express');
 const { canonical } = require('../identity/username-policy');
 const { SUBJECT_RE, publicSubject } = require('./links');
+const path = require('path');
 
 const MEDIA_HOST = 'openvibe.media';
 const PASTE_HOSTS = new Set(['openvibe.community', 'openvibe.live', 'openvibe.media', 'pastes.openvibe.tools']);
@@ -94,14 +98,17 @@ const initialSvg = (name, size) => {
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 96 96"><rect width="96" height="96" fill="hsl(${h} 45% 42%)"/><text x="48" y="50" font-family="system-ui,sans-serif" font-size="46" font-weight="700" fill="#fff" text-anchor="middle" dominant-baseline="middle">${ch}</text></svg>`;
 };
 
-function createAvatarService({ db, config, requireAuth, selfToken = () => null, log = console, aiUrl = process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700', fetchImpl = globalThis.fetch, now = () => Date.now() }) {
+function createAvatarService({ db, config, requireAuth, selfToken = () => null, log = console, aiUrl = process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700', fetchImpl = globalThis.fetch, now = () => Date.now(), faces = null }) {
     // Network's own service token for the call (live.avatar.write / media.avatar.ingest).
     function authHeaders(audience, cap) {
         const t = selfToken(audience, [cap]);
         return t ? { Authorization: `Bearer ${t}` } : {};
     }
     const getUrl = db.prepare('SELECT avatar_url FROM users WHERE id = ?');
-    const publicRead = `SELECT r.canonical AS username, u.avatar_url FROM username_registry r
+    // The drawing: the avatar cache sits beside the (served) avatars folder, never inside it.
+    const drawings = faces || require('./faces').createFaces({ log,
+        cacheDir: path.join(path.dirname(path.resolve((config.avatars && config.avatars.path) || 'data/avatars')), 'avatar-faces') });
+    const publicRead = `SELECT r.canonical AS username, u.username AS handle, u.profile_public, u.avatar_url FROM username_registry r
         JOIN users u ON r.user_id = u.id AND r.canonical = lower(u.username)
         WHERE r.state = 'active' AND u.deleted_at IS NULL AND u.merged_into IS NULL
             AND COALESCE(u.is_banned, 0) = 0 AND COALESCE(u.is_anon, 0) = 0`;
@@ -272,21 +279,35 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
     });
 
     const pub = express.Router();
-    function sendAvatar(req, res, row, fallback = '?') {
+    const EXT = /\.(png|jpg|svg)$/i;
+    async function sendAvatar(req, res, row, fallback = '?', ext = '') {
         // Do not cache redirects or missing-name initials; both can change owners immediately.
         res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' });
         const ok = row && shownAvatar(row.avatar_url);
         if (ok) return res.redirect(302, sizedAvatar(row.avatar_url, req.query.s));
+        // The name's drawing: a public, active account only (a hidden one answers as an unknown name does).
+        if (row && Number(row.profile_public) && await drawings.mode(db).catch(() => 'letters') === 'names') {
+            const person = { username: row.handle, avatar_url: null };
+            const drawn = drawings.svg(person, req.query.s);
+            if (drawn) {
+                res.vary('Accept');
+                const takesSvg = /image\/svg\+xml/i.test(String(req.get('accept') || ''));
+                const png = ext === 'png' || (ext !== 'svg' && req.query.s != null && !takesSvg) ? await drawings.png(person, req.query.s) : null;
+                if (png) return res.type('image/png').send(png);
+                return res.type('image/svg+xml').send(drawn);
+            }
+        }
         res.type('image/svg+xml').send(initialSvg(row ? row.username : fallback, req.query.s));
     }
+    const extOf = (v) => ((EXT.exec(String(v || '')) || [])[1] || '').toLowerCase();
     pub.get('/u/:subject_id', async (req, res) => {
-        const subject = req.params.subject_id;
-        return sendAvatar(req, res, SUBJECT_RE.test(subject) ? await bySubject.get(subject) : null);
+        const subject = String(req.params.subject_id || '').replace(EXT, '');
+        return sendAvatar(req, res, SUBJECT_RE.test(subject) ? await bySubject.get(subject) : null, '?', extOf(req.params.subject_id));
     });
     pub.get('/:username', async (req, res) => {
-        const name = String(req.params.username || '').replace(/\.(png|jpg|svg)$/i, '');
+        const name = String(req.params.username || '').replace(EXT, '');
         const key = canonical(name);
-        return sendAvatar(req, res, key ? await byName.get(key) : null, key);
+        return sendAvatar(req, res, key ? await byName.get(key) : null, key, extOf(req.params.username));
     });
 
     /** Live changed someone's picture: adopt it into an avatar object, and tell that site the new address if it changed. */

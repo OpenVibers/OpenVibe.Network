@@ -203,6 +203,12 @@ Replacing the picture releases the previous reference with the new one; `DELETE 
 `DELETE /api/profile/avatar` clears it. `GET https://openvibe.network/avatar/<username>[?s=96]` is public and
 cacheable: 302 to the picture, or a generated initial; usable in any `<img>` on any site. Only an openvibe.media
 address is ever redirected to (a legacy off-network row gets the initial).
+With the admin setting `faces` = `names` (default `letters`; `server/profile/faces.js`), somebody without a picture
+gets the drawing their name makes (openvibe-shared `faces` + `name-art`, still) in place of the letter: SVG, or PNG for
+`.png` and for `?s=` from a caller that does not take SVG (rasterised by the host's `rsvg-convert` or `resvg`, kept in
+`data/avatar-faces`). A hidden profile, a ban, an anon or a name not in use answers the letter, as an unknown name does.
+Until the installed Shared has `faces.js` the setting reads as letters. The profile page's addresses carry `&f=n` while
+it is on, so a preview kept by address is not the old one.
 Sync: the Network pushes changes to Live (`POST /internal/user-avatar` on Live); Live reports its own avatar
 picker's changes to the Network (`POST /internal/user-avatar` on the Network, media addresses only). A change that
 came from a site is not echoed back to it — unless the address changed because it was copied into the person's

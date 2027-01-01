@@ -8,6 +8,10 @@ const ADMIN_SETTING_COPY = {
         "Names dealt to new people",
         "off (the default): new accounts are named as before. staff: only staff can try the dealt names. on: a new account gets a name of two words dealt to it, never its sign-in's name."
     ],
+    "faces": [
+        "Faces for people without a picture",
+        "letters (the default): they show the first letter of their name. names: they show the picture their name draws, the same one on every site and in mails."
+    ],
     "platform_name": [
         "Network name",
         "The name shown to people across Network; the default is OpenVibe. For example, keep OpenVibe for the shared network."
