@@ -186,6 +186,7 @@ function createRegistry({ config = {}, fetch: fetchImpl = globalThis.fetch, log 
         const text = await res.text().catch(() => '');
         let tok = null;
         try { tok = text ? JSON.parse(text) : null; } catch { tok = null; }
+        if (tok && typeof p.tokenOf === 'function') tok = p.tokenOf(tok) || tok;   // Instagram's answer in data[]
         if (!res.ok || !tok || typeof tok.access_token !== 'string') {
             const why = tok && (tok.error_description || tok.error) ? String(tok.error_description || tok.error).slice(0, 160) : `HTTP ${res.status}`;
             throw Object.assign(new Error(`${p.name} refused the sign-in: ${why}`), { code: 'token_refused' });

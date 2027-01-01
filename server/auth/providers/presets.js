@@ -275,7 +275,9 @@ const PROVIDERS = [
  * (oidc, oauth2), plus what the page and the owner need: `signin: false` (routes.js refuses a sign-in start and never
  * counts one as a way in), `group` (the page's kinds), `docs` (the provider's own page for this flow), `apps` and `how`
  * (where the owner makes the app), and `terms` (what the provider's own terms do not allow it to be used for). Scopes
- * are the least that name the person; no token is kept (link() stores the id and handle only).
+ * are the least that name the person; no token is kept (link() stores the id and handle only). Three optional fields
+ * keep odd answers as data: `tokenOf` (a token answer wrapped in data[], Instagram), `profileAuth` (the profile
+ * read's Authorization word, SoundCloud's "OAuth") and `shown: 'owner'` (never on the public profile, Strava).
  */
 const linkOnly = (p) => ({ signin: false, pkce: 'none', authMethod: 'client_secret_post', fields: ['client_id', 'client_secret'], ...p });
 const first = (list) => (Array.isArray(list) && list[0]) || {};
@@ -372,6 +374,167 @@ const LINK_ONLY = [
         terms: 'Hugging Face terms set no limit on linking; only openid and profile are asked, so no models, data or tokens are read.',
         map: (p) => ({ provider_user_id: String(p.sub), username: p.preferred_username || null, display_name: String(p.name || p.preferred_username || 'Hugging Face account'), avatar_url: p.picture || null, email: null, email_verified: false }),
     }),
+    // ── 01-01: fifteen more, each read from its own docs (and, for Yahoo and Battle.net, their discovery documents) ──
+    linkOnly({
+        id: 'instagram', name: 'Instagram', kind: 'oauth2', rank: 21, group: 'Social', icon: { brand: 'instagram' },
+        authorize: 'https://www.instagram.com/oauth/authorize', token: 'https://api.instagram.com/oauth/access_token',
+        profile: 'https://graph.instagram.com/me?fields=user_id,username,name,profile_picture_url',
+        scopes: ['instagram_business_basic'],
+        // The docs show the answer as { data: [ { access_token, user_id } ] }; a flat answer is read as it is.
+        tokenOf: (j) => (j && Array.isArray(j.data) && j.data[0]) || j,
+        docs: 'https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/business-login',
+        apps: 'https://developers.facebook.com/apps/',
+        how: 'Create a Business app, add the Instagram product, choose API setup with Instagram login, add the redirect URI below under Business login settings, and paste the Instagram app ID and secret. Meta reviews instagram_business_basic before the public can link.',
+        terms: 'Meta Platform Terms: only professional (Business or Creator) accounts can link, a personal account cannot; the data shows who linked, is never sold or used for ads, and is deleted when Meta sends a deletion request.',
+        profileOf: (j) => ({ id: j && j.user_id, name: j && (j.name || j.username), username: j && j.username, avatar: j && j.profile_picture_url }),
+    }),
+    linkOnly({
+        id: 'threads', name: 'Threads', kind: 'oauth2', rank: 22, group: 'Social', icon: { brand: 'threads' },
+        authorize: 'https://threads.net/oauth/authorize', token: 'https://graph.threads.net/oauth/access_token',
+        profile: 'https://graph.threads.net/v1.0/me?fields=id,username,name,threads_profile_picture_url',
+        scopes: ['threads_basic'],
+        docs: 'https://developers.facebook.com/docs/threads/get-started/get-access-tokens-and-permissions',
+        apps: 'https://developers.facebook.com/apps/',
+        how: 'Create an app with the Access the Threads API use case, add the redirect URI below under its settings, and paste the Threads app ID and secret. Meta reviews threads_basic before the public can link.',
+        terms: 'Meta Platform Terms: the data shows who linked, is never sold or used for ads, and is deleted when Meta sends a deletion request; nothing is posted.',
+        profileOf: (j) => ({ id: j && j.id, name: j && (j.name || j.username), username: j && j.username, avatar: j && j.threads_profile_picture_url }),
+    }),
+    linkOnly({
+        id: 'pinterest', name: 'Pinterest', kind: 'oauth2', rank: 23, group: 'Social', icon: { brand: 'pinterest' },
+        authorize: 'https://www.pinterest.com/oauth/', token: 'https://api.pinterest.com/v5/oauth/token',
+        profile: 'https://api.pinterest.com/v5/user_account', scopes: ['user_accounts:read'], authMethod: 'client_secret_basic',
+        docs: 'https://developers.pinterest.com/docs/getting-started/set-up-authentication-and-authorization/',
+        apps: 'https://developers.pinterest.com/apps/',
+        how: 'Connect app, add the redirect URI below, and paste the App id and App secret key. A new app has Trial access until Pinterest upgrades it.',
+        terms: 'Pinterest Developer Guidelines: the data shows who linked and is never sold, shared with data brokers, or used for ads outside Pinterest.',
+        profileOf: (j) => ({ id: j && j.id, name: j && (j.business_name || j.username), username: j && j.username, avatar: j && j.profile_image }),
+    }),
+    linkOnly({
+        id: 'amazon', name: 'Amazon', kind: 'oauth2', rank: 24, group: 'Work', icon: { brand: null, icon: 'cart' },
+        authorize: 'https://www.amazon.com/ap/oa', token: 'https://api.amazon.com/auth/o2/token',
+        profile: 'https://api.amazon.com/user/profile', scopes: ['profile'], pkce: 'supported',   // profile is the least with a name; the address it also sends is dropped
+        docs: 'https://developer.amazon.com/docs/login-with-amazon/authorization-code-grant.html',
+        apps: 'https://developer.amazon.com/loginwithamazon/console/site/lwa/overview.html',
+        how: 'Create a Security Profile, open its Web Settings, add https://openvibe.network under Allowed Origins and the redirect URI below under Allowed Return URLs, and paste the Client ID and Client Secret.',
+        terms: 'Login with Amazon terms: the profile only shows who linked; it is never sold, used for marketing, or combined with other data.',
+        profileOf: (j) => ({ id: j && j.user_id, name: j && j.name }),
+    }),
+    linkOnly({
+        id: 'yahoo', name: 'Yahoo', kind: 'oidc', rank: 25, group: 'Work', icon: { brand: null, icon: 'mail' },
+        issuer: 'https://api.login.yahoo.com', scopes: ['openid', 'profile'], pkce: 'supported', emailVerifiedFrom: 'none',
+        docs: 'https://developer.yahoo.com/oauth2/guide/openid_connect/',
+        apps: 'https://developer.yahoo.com/apps/create/',
+        how: 'Create an App, choose Confidential Client, tick OpenID Connect Permissions with Profile, set the redirect URI below, and paste the Client ID and Client Secret.',
+        terms: 'Yahoo Developer API terms: the profile shows who linked and is not sold or used for ads.',
+        map: (p) => ({ provider_user_id: String(p.sub), username: p.nickname || null, display_name: String(p.name || p.nickname || 'Yahoo account'), avatar_url: p.picture || null, email: null, email_verified: false }),
+    }),
+    linkOnly({
+        id: 'zoom', name: 'Zoom', kind: 'oauth2', rank: 26, group: 'Work', icon: { brand: null, icon: 'video' },
+        authorize: 'https://zoom.us/oauth/authorize', token: 'https://zoom.us/oauth/token',
+        profile: 'https://api.zoom.us/v2/users/me', scopes: ['user:read:user'], pkce: 'supported', authMethod: 'client_secret_basic',
+        docs: 'https://developers.zoom.us/docs/integrations/oauth/',
+        apps: 'https://marketplace.zoom.us/develop/create',
+        how: 'Develop, then Build App, General App, User-managed. Add the redirect URI below and to the allow list, add the scope user:read:user, and paste the Client ID and Client Secret. People outside the owner\'s Zoom account can link once the app is published.',
+        terms: 'Zoom API License Terms: the profile shows who linked and is never sold; no meetings or recordings are read.',
+        profileOf: (j) => ({ id: j && j.id, name: j && (j.display_name || [j.first_name, j.last_name].filter(Boolean).join(' ')), avatar: j && j.pic_url }),
+    }),
+    linkOnly({
+        id: 'soundcloud', name: 'SoundCloud', kind: 'oauth2', rank: 27, group: 'Music', icon: { brand: 'soundcloud' },
+        authorize: 'https://secure.soundcloud.com/authorize', token: 'https://secure.soundcloud.com/oauth/token',
+        profile: 'https://api.soundcloud.com/me', scopes: [], pkce: 'required',   // SoundCloud has no scopes; OAuth 2.1 with PKCE
+        profileAuth: 'OAuth',                                                      // its API wants "Authorization: OAuth <token>"
+        docs: 'https://developers.soundcloud.com/docs/api/guide',
+        apps: 'https://soundcloud.com/you/apps',
+        how: 'Register a new application (SoundCloud may ask for a short form and take a while), set the redirect URI below, and paste the Client ID and Client Secret.',
+        terms: 'SoundCloud API Terms of Use: no training of AI models on SoundCloud content, credit to SoundCloud where its data shows, and nothing is sold.',
+        // The urn is SoundCloud's lasting id; an older answer without it gets the same urn from the number.
+        profileOf: (j) => ({ id: j && (j.urn || (j.id ? `soundcloud:users:${j.id}` : null)), name: j && (j.full_name || j.username), username: j && j.permalink, avatar: j && j.avatar_url }),
+    }),
+    linkOnly({
+        id: 'tumblr', name: 'Tumblr', kind: 'oauth2', rank: 28, group: 'Social', icon: { brand: 'tumblr' },
+        authorize: 'https://www.tumblr.com/oauth2/authorize', token: 'https://api.tumblr.com/v2/oauth2/token',
+        profile: 'https://api.tumblr.com/v2/user/info', scopes: ['basic'],
+        docs: 'https://www.tumblr.com/docs/en/api/v2#oauth2-authorization',
+        apps: 'https://www.tumblr.com/oauth/apps',
+        how: 'Register application, set the OAuth2 redirect URL to the redirect URI below, and paste the OAuth Consumer Key as the client id and the Secret Key.',
+        terms: 'Tumblr API Agreement: the data shows who linked, nothing is posted, and nothing is sold.',
+        // A Tumblr person has no id of their own, only blogs: the primary blog's uuid stays when its name changes.
+        profileOf: (j) => {
+            const u = (j && j.response && j.response.user) || {};
+            const blog = (Array.isArray(u.blogs) ? u.blogs : []).find((b) => b && b.primary) || {};
+            return { id: blog.uuid, name: blog.title || u.name, username: u.name, avatar: first(blog.avatar).url };
+        },
+    }),
+    linkOnly({
+        id: 'vimeo', name: 'Vimeo', kind: 'oauth2', rank: 29, group: 'Streaming', icon: { brand: 'vimeo' },
+        authorize: 'https://api.vimeo.com/oauth/authorize', token: 'https://api.vimeo.com/oauth/access_token',
+        profile: 'https://api.vimeo.com/me', scopes: ['public'], authMethod: 'client_secret_basic',
+        docs: 'https://developer.vimeo.com/api/authentication',
+        apps: 'https://developer.vimeo.com/apps/new',
+        how: 'Create an app, add the redirect URI below under Callback URLs, and paste the Client identifier and a Client secret.',
+        terms: 'Vimeo API License Agreement: the data shows who linked and is never sold; no videos are read or uploaded.',
+        profileOf: (j) => ({ id: j && j.uri ? String(j.uri).split('/').pop() : null, name: j && j.name, avatar: j && j.pictures ? (first(j.pictures.sizes)).link : null }),
+    }),
+    linkOnly({
+        id: 'strava', name: 'Strava', kind: 'oauth2', rank: 30, group: 'Social', icon: { brand: null, icon: 'route' },
+        authorize: 'https://www.strava.com/oauth/authorize', token: 'https://www.strava.com/oauth/token',
+        profile: 'https://www.strava.com/api/v3/athlete', scopes: ['read'], authorizeParams: { approval_prompt: 'auto' },
+        shown: 'owner',   // never on the public profile: Strava's terms let only the person see their Strava data
+        docs: 'https://developers.strava.com/docs/authentication/',
+        apps: 'https://www.strava.com/settings/api',
+        how: 'Create an API application, set the Authorization Callback Domain to openvibe.network, and paste the Client ID and Client Secret. A new app links one athlete until Strava raises its limit.',
+        terms: 'Strava API Agreement: Strava data is shown only to the person it belongs to, never to anyone else (so never on a public profile), never used to train AI models, and never sold.',
+        profileOf: (j) => ({ id: j && j.id, name: j && [j.firstname, j.lastname].filter(Boolean).join(' '), username: j && j.username, avatar: j && j.profile }),
+    }),
+    linkOnly({
+        id: 'battlenet', name: 'Battle.net', kind: 'oidc', rank: 31, group: 'Games', icon: { brand: null, icon: 'game' },
+        issuer: 'https://oauth.battle.net', scopes: ['openid'], emailVerifiedFrom: 'none',   // the discovery document names no PKCE
+        docs: 'https://develop.battle.net/documentation/guides/using-openid-connect',
+        apps: 'https://develop.battle.net/access/clients/create',
+        how: 'Create Client, add the redirect URI below, and paste the Client ID and Client Secret.',
+        terms: 'Blizzard Developer API Terms: the data is never sold or charged for, and never used for cheats, bots or anything that harms Blizzard\'s players.',
+        map: (p) => ({ provider_user_id: String(p.sub), username: p.battle_tag || null, display_name: String(p.battle_tag || 'Battle.net account'), avatar_url: null, email: null, email_verified: false }),
+    }),
+    linkOnly({
+        id: 'figma', name: 'Figma', kind: 'oauth2', rank: 32, group: 'Work', icon: { brand: null, icon: 'palette' },
+        authorize: 'https://www.figma.com/oauth', token: 'https://api.figma.com/v1/oauth/token',
+        profile: 'https://api.figma.com/v1/me', scopes: ['current_user:read'], pkce: 'supported', authMethod: 'client_secret_basic',
+        docs: 'https://developers.figma.com/docs/rest-api/oauth-apps/',
+        apps: 'https://www.figma.com/developers/apps',
+        how: 'Create a new app, add the redirect URI below, tick only current_user:read, and paste the Client ID and Client secret. Figma reviews an app before people outside the owner\'s team can use it.',
+        terms: 'Figma Developer Terms: the profile shows who linked; no files are read, and nothing is sold or used to train AI models.',
+        profileOf: (j) => ({ id: j && j.id, name: j && j.handle, avatar: j && j.img_url }),
+    }),
+    linkOnly({
+        id: 'wordpress', name: 'WordPress.com', kind: 'oauth2', rank: 33, group: 'Social', icon: { brand: null, icon: 'globe' },
+        authorize: 'https://public-api.wordpress.com/oauth2/authorize', token: 'https://public-api.wordpress.com/oauth2/token',
+        profile: 'https://public-api.wordpress.com/rest/v1.1/me', scopes: ['auth'],   // auth: only /me, no blog
+        docs: 'https://developer.wordpress.com/docs/oauth2/',
+        apps: 'https://developer.wordpress.com/apps/new/',
+        how: 'Create New Application, choose Web, set the Redirect URLs to the redirect URI below, and paste the Client ID and Client Secret.',
+        terms: 'WordPress.com API terms: the profile shows who linked; no site is read or changed, and nothing is sold.',
+        profileOf: (j) => ({ id: j && j.ID, name: j && j.display_name, username: j && j.username, avatar: j && j.avatar_URL }),
+    }),
+    linkOnly({
+        id: 'deviantart', name: 'DeviantArt', kind: 'oauth2', rank: 34, group: 'Social', icon: { brand: null, icon: 'pencil' },
+        authorize: 'https://www.deviantart.com/oauth2/authorize', token: 'https://www.deviantart.com/oauth2/token',
+        profile: 'https://www.deviantart.com/api/v1/oauth2/user/whoami', scopes: ['user'], pkce: 'supported',
+        docs: 'https://www.deviantart.com/developers/authentication',
+        apps: 'https://www.deviantart.com/developers/apps',
+        how: 'Register your application, choose Authorization Code, add openvibe.network to the redirect whitelist, and paste the client_id and client_secret.',
+        terms: 'DeviantArt API Terms: no art is read, nothing is used to train AI, and the profile is never sold.',
+        profileOf: (j) => ({ id: j && j.userid, name: j && j.username, username: j && j.username, avatar: j && j.usericon }),
+    }),
+    linkOnly({
+        id: 'dribbble', name: 'Dribbble', kind: 'oauth2', rank: 35, group: 'Work', icon: { brand: null, icon: 'image' },
+        authorize: 'https://dribbble.com/oauth/authorize', token: 'https://dribbble.com/oauth/token',
+        profile: 'https://api.dribbble.com/v2/user', scopes: ['public'],
+        docs: 'https://developer.dribbble.com/v2/oauth/',
+        apps: 'https://dribbble.com/account/applications/new',
+        how: 'Register a new application, set the Callback URL to the redirect URI below, and paste the Client ID and Client Secret.',
+        terms: 'Dribbble API Terms: not for commercial use without Dribbble\'s written leave, never to build a rival to Dribbble, and never for hiring or recruiting.',
+        profileOf: (j) => ({ id: j && j.id, name: j && (j.name || j.login), username: j && j.login, avatar: j && j.avatar_url }),
+    }),
 ];
 PROVIDERS.push(...LINK_ONLY);
 
@@ -379,6 +542,9 @@ PROVIDERS.push(...LINK_ONLY);
 const signsIn = (p) => !!p && p.signin !== false;
 
 const BY_ID = new Map(PROVIDERS.map((p) => [p.id, p]));
+
+/** Whether a linked place may show on the person's public profile (a preset whose terms say only the person: never). */
+const shownPublicly = (service) => (BY_ID.get(service) || {}).shown !== 'owner';
 
 /** Every field a provider needs from the owner, in the order a row shows them. */
 const fieldsOf = (p) => [...(p.fields || [])];
@@ -407,4 +573,4 @@ const ownerFields = () => {
     return rows;
 };
 
-module.exports = { PROVIDERS, BY_ID, fieldsOf, configured, redirectUri, ownerFields, OWNER, signsIn };
+module.exports = { PROVIDERS, BY_ID, fieldsOf, configured, redirectUri, ownerFields, OWNER, signsIn, shownPublicly };

@@ -16,6 +16,7 @@ const usernameRoutes = require('../identity/username-routes');
 const addressCheck = require('./address-check');
 const { staffClaims } = require('./staff-claims');
 const revocation = require('./revocation');
+const providerPresets = require('./providers/presets');
 const router = express.Router();
 // Sign-in, refresh, password change, sessions and anonymous identities answer with tokens: none of
 // these answers may be kept by a browser or proxy cache (a route may still set its own policy).
@@ -1100,8 +1101,9 @@ router.get('/users/:id/card', async (req, res) => {
     if (!user) return res.status(404).json({ error: 'User not found' });
     const userId = user.id;
 
-    // Linked services
-    const linked = await db.prepare('SELECT service, service_username FROM linked_accounts WHERE user_id = ?').all(userId);
+    // Linked services, less any whose own terms keep it to the person (Strava)
+    const linked = (await db.prepare('SELECT service, service_username FROM linked_accounts WHERE user_id = ?').all(userId))
+        .filter((l) => providerPresets.shownPublicly(l.service));
 
     // Follower count
     const followers = (await db.prepare('SELECT COUNT(*) as cnt FROM follows WHERE followed_id = ?').get(userId))?.cnt || 0;
