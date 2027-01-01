@@ -94,17 +94,21 @@ async function settleRoute(tx, parentSession, nodeId, expiresAt, keyBytes, nowTs
 // settings save take turns on it (NO KEY UPDATE, so route rows' foreign-key checks are not blocked by it), then the
 // main assignment and each route settle, and route sessions the plan no longer uses end, so removing a rule and adding
 // it back issues a new credential rather than the old one.
-// `host` (the desk host's plan read only): { owner, lends }. Another person's desk on a host that does not lend its own
-// connection is exit-only (./exit.js); the mark stays on the session, so a settle without the host keeps it.
-async function settleDesk(db, sessionId, keyBytes, nowTs, { host, bot } = {}) {
+// `host` (the desk host's plan read, and Bot's): { owner, lends, node? }. Another person's desk on a host that does not lend
+// its own connection is exit-only (./exit.js); the mark stays on the session, so a settle without the host keeps it. The
+// host's node, from its own read, is kept for Bot's read of the same desk (deskPlan).
+// `expect` ({ machine, desk, host_node }): what the caller read before asking Bot, checked again under the row's lock.
+async function settleDesk(db, sessionId, keyBytes, nowTs, { host, bot, expect } = {}) {
     return db.tx(async (tx) => {
-        const cur = await tx.prepare('SELECT session_id, owner_subject, node_id, credential_hash, assign_gen, ended, expires_at, exit_only FROM link_egress_sessions WHERE session_id = ? FOR NO KEY UPDATE')
+        const cur = await tx.prepare('SELECT session_id, owner_subject, machine, desk, node_id, credential_hash, assign_gen, ended, expires_at, exit_only, host_node FROM link_egress_sessions WHERE session_id = ? FOR NO KEY UPDATE')
             .get(sessionId);
         if (!cur || cur.ended || Number(cur.expires_at) <= nowTs) throw fail(404, 'desk_unknown');
+        if (expect && (cur.machine !== expect.machine || cur.desk !== expect.desk || (cur.host_node || null) !== (expect.host_node || null))) throw fail(404, 'desk_unknown');
         let exitOnly = !!cur.exit_only;
         if (host) {
             exitOnly = host.owner !== cur.owner_subject && host.lends !== true;
             if (exitOnly !== !!cur.exit_only) await tx.prepare('UPDATE link_egress_sessions SET exit_only = ? WHERE session_id = ?').run(exitOnly, sessionId);
+            if (host.node && host.node !== cur.host_node) await tx.prepare('UPDATE link_egress_sessions SET host_node = ? WHERE session_id = ?').run(host.node, sessionId);
         }
         const route = await selectRoute(tx, cur.owner_subject, nowTs, { exitOnly, bot });
         const credential = await settleMain(tx, cur, route.device || null, keyBytes);
@@ -182,7 +186,7 @@ async function cloudHost(bot, principal) {
     const machine = machines.find(m => m.node_id === principal.id && MACHINE.test(m.id || ''));
     if (!machine) throw fail(403, 'node_unavailable');
     // Whose jobs may use its connection (Bot #968): only 'everyone' lends it; an older Bot that does not say does not.
-    return { id: machine.id, host: { owner: principal.owner_subject, lends: machine.network_for === 'everyone' } };
+    return { id: machine.id, host: { owner: principal.owner_subject, lends: machine.network_for === 'everyone', node: principal.id } };
 }
 const cloudMachine = async (bot, principal) => (await cloudHost(bot, principal)).id;
 // Bot for the exit checks; a deployment without Bot's address has no exit (every check is then false).
@@ -270,6 +274,30 @@ async function open(db, { session_id: session, credential, node_id: nodeId, link
         egress_via_link: !isRoute && prefs.egress_via_link, site_routes: siteRoutes };
 }
 
+/**
+ * A desk's plan as Bot may read it: { session_id, machine, desk, exit_only, mode, exit, routes: [{ mode }] }. The host is
+ * the node that read this desk's plan itself, asked of Bot again now; before that read the plan is settled as strictly as
+ * there is: exit-only. Anything that does not match the session row is desk_unknown (404).
+ */
+async function deskPlan(locals, session, { machine, desk } = {}, t) {
+    const db = locals.db;
+    if (!SESSION.test(session || '') || typeof machine !== 'string' || !MACHINE.test(machine) || typeof desk !== 'string' || !DESK.test(desk)) throw fail(404, 'desk_unknown');
+    const row = await db.prepare('SELECT session_id, machine, desk, host_node FROM link_egress_sessions WHERE session_id = ? AND ended = false AND expires_at > ?').get(session, t);
+    if (!row || row.machine !== machine || row.desk !== desk) throw fail(404, 'desk_unknown');
+    let host = { owner: null, lends: false };
+    if (row.host_node) {
+        const { config, privateKey } = locals;
+        const bot = require('../registry/machines').createBotClient({ baseUrl: config.services.bot.internalUrl, privateKey, issuer: config.jwt.issuer });
+        const found = await cloudHost(bot, await node(db, row.host_node));
+        if (found.id !== row.machine) throw fail(404, 'desk_unknown');
+        host = found.host;
+    }
+    // Bot was asked in between: the row must still be this machine, desk and host when it settles.
+    const plan = await settleDesk(db, row.session_id, await egressKey(db, locals.config), t, { host, bot: exitBot(locals), expect: row });
+    return { session_id: row.session_id, machine: row.machine, desk: row.desk, exit_only: plan.exit_only === true, mode: plan.mode,
+        exit: plan.exit === true, routes: (plan.routes || []).map(r => ({ mode: r.mode })) };
+}
+
 function mount({ user, self, internal, pairing, requireAuth, now = () => Date.now() }) {
     if (user) {
         user.get('/egress', requireAuth, wrap(async (req, res) => {
@@ -342,7 +370,13 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
         // An OpenVibe exit reserves the bytes of a session settled to it before it sends them (./exit.js).
         self.post('/egress/exit/usage', express.json({ limit: '2kb' }), wrap(async (req, res) => {
             const db = req.app.locals.db, n = await ownNode(db, req);
-            res.json(await exits.reserve(db, n.id, req.body || {}, now()));
+            res.json(await exits.reserve(db, n.id, req.body || {}, now(), { bot: exitBot(req.app.locals) }));
+        }));
+        // ...and says when a stream closed, for the abuse log's end.
+        self.post('/egress/exit/streams/end', express.json({ limit: '2kb' }), wrap(async (req, res) => {
+            const db = req.app.locals.db, n = await ownNode(db, req);
+            await exits.endStream(db, n.id, req.body || {}, now());
+            res.status(204).end();
         }));
     }
     if (internal) {
@@ -379,8 +413,12 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
                     await tx.prepare('UPDATE link_egress_sessions SET expires_at = ? WHERE session_id = ?').run(b.expires_at, req.params.session);
                     await tx.prepare('UPDATE link_egress_route_sessions SET expires_at = ? WHERE parent_session = ? AND ended = false').run(b.expires_at, req.params.session);
                 } else {
-                    await tx.prepare(`UPDATE link_egress_sessions SET machine = ?, desk = ?, node_id = ?, credential_hash = ?, expires_at = ?, ended = false
-                        WHERE session_id = ?`).run(b.machine, b.desk, route.device || null, sha(b.credential), b.expires_at, req.params.session);
+                    // A reopen or a move starts as a first registration does: the old host's node and its exit-only mark
+                    // are that host's (a stale host_node made Bot's read of the new machine's plan desk_unknown for good,
+                    // and its lease was refused before the new host could read its own plan). Until the new host reads
+                    // it, Bot's read settles the strict plan (exit-only); only the host's own read hands out a credential.
+                    await tx.prepare(`UPDATE link_egress_sessions SET machine = ?, desk = ?, node_id = ?, credential_hash = ?, expires_at = ?, ended = false,
+                        exit_only = false, host_node = NULL WHERE session_id = ?`).run(b.machine, b.desk, route.device || null, sha(b.credential), b.expires_at, req.params.session);
                     await tx.prepare('UPDATE link_egress_route_sessions SET ended = true WHERE parent_session = ?').run(req.params.session);
                 }
             });
@@ -403,6 +441,13 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
             });
             res.status(204).end();
         }));
+        // Bot's read of one desk's plan (OpenVibe.Bot #973, BOT_DESKS_THROUGH_EXIT): settled as the desk host's own read
+        // settles it, for that session, machine and desk only, and answered without credentials, relay URLs or sites.
+        const linkGuard = require('../identity/principals').guard('network.link.manage');
+        const botOnly = (req, res, next) => req.principal?.sub === 'svc:bot' ? next() : http.sendProblem(res, 403, 'egress.bot_required');
+        internal.get('/egress/desk-plans/:session', linkGuard, botOnly, wrap(async (req, res) => {
+            res.json(await deskPlan(req.app.locals, req.params.session, req.query || {}, now()));
+        }));
         internal.delete('/egress/sessions/:session', guard, runOnly, wrap(async (req, res) => {
             await req.app.locals.db.prepare('UPDATE link_egress_sessions SET ended = true WHERE session_id = ?').run(req.params.session);
             await req.app.locals.db.prepare('UPDATE link_egress_route_sessions SET ended = true WHERE parent_session = ?').run(req.params.session);
@@ -419,4 +464,4 @@ function publicRouter() {
     return r;
 }
 
-module.exports = { cloudMachine, cloudHost, settleDesk, publicRouter, mount, settings, validateSettings, selectRoute, open, egressCredential, EXPLANATION, DEFAULT_BYTES };
+module.exports = { cloudMachine, cloudHost, settleDesk, deskPlan, publicRouter, mount, settings, validateSettings, selectRoute, open, egressCredential, EXPLANATION, DEFAULT_BYTES };

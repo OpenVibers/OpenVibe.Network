@@ -377,8 +377,14 @@ async function networkPart(db, userId) {
     });
     // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
     add('today_streams.json', (await rowsFor('today_streams.json', 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
-    // Their bytes through an OpenVibe exit, one row a day (server/link/exit.js; kept two days).
-    add('browsing_exit.json', (await rowsFor('browsing_exit.json', 'link_exit_usage', "scope = 'person' AND holder = ?", [u.subject_id])).rows);
+    // The OpenVibe exit's rows (server/link/exit.js) for the person and every account folded into it, the same rows
+    // erasure deletes. Their bytes through an exit, one row a day (kept two days):
+    const inExit = `(${subjects.map(() => '?').join(',')})`;
+    const exitRows = async (name, table, where, opts) => (subjects.length ? (await rowsFor(name, table, `${where} IN ${inExit}`, subjects, opts)).rows : []);
+    add('browsing_exit.json', await exitRows('browsing_exit.json', 'link_exit_usage', "scope = 'person' AND holder"));
+    // The abuse log's streams of theirs (the last 30 days, or longer under a complaint's hold). Whether and when a
+    // complaint holds a row, and its words, are staff's handling of someone else's report: they stay out.
+    add('browsing_exit_log.json', await exitRows('browsing_exit_log.json', 'link_exit_log', 'owner_subject', { omit: ['held_for', 'held_at'] }));
     add('developer_projects.json', {
         owned: (await rowsFor('developer_projects.json', 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
         memberships: (await rowsFor('developer_projects.json', 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
@@ -751,6 +757,8 @@ async function eraseOnce(db, candidate, at, now) {
         await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');
         // Their daily bytes through an OpenVibe exit (server/link/exit.js); the exit's own total names nobody and stays.
         await del('link_exit_usage', `scope = 'person' AND holder IN ${inS}`, subjects, 'browsing_exit');
+        // Their streams in the exit's abuse log, except those a complaint holds: those stay until it is released.
+        await del('link_exit_log', `held_for IS NULL AND owner_subject IN ${inS}`, subjects, 'browsing_exit_log');
         // Their cards in the network feed (a Live "<name> went live: …" card keeps the name in its title, and its first
         // frame): gone with them, with the saved place of a removed Today card of theirs and the handles that named them.
         // A collector's write after this finds the account erased and stores nothing (feed/store.js erasedActor).
