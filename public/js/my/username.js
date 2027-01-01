@@ -140,6 +140,7 @@ function startUsernameEditor(user) {
         el('current').textContent = 'Current username: @' + state.display_name;
         el('eligibility').textContent = !state.enabled
             ? 'Right now you can only change capital letters (alex → Alex), which is always free.'
+            : state.made_up ? 'We made this name up at sign-in, so you can change it once, until ' + when(state.made_up.until) + '.'
             : due(state.next_change_at) ? 'Next username change: ' + when(state.next_change_at) + '. Changing only capital letters (alex → Alex) is still free anytime.'
             : state.can_change ? 'You can change your username once every ' + cooldownDays() + ' days. Changing only capital letters (alex → Alex) is always free.'
             : 'A username change is not available for this account.';
@@ -171,6 +172,7 @@ function startUsernameEditor(user) {
         }
         if (shouldFocus || saved) { input.focus({ preventScroll: !shouldFocus }); shouldFocus = false; }
         if (saved) message('Saved. Your username is @' + state.display_name + ' across OpenVibe.');
+        if (typeof paintMadeUp === 'function') paintMadeUp(state, { sameAccount, saved: (n) => paint(n, true) });
     }
 
     async function refresh(preserve = false) {
@@ -254,7 +256,9 @@ function startUsernameEditor(user) {
         const restoring = plan.kind === 'recovery';
         const button = restoring ? 'Restore' : 'Change to';
         el('review-title').textContent = button + ' @' + plan.name + ' across OpenVibe?';
-        el('terms').textContent = 'Your current username @' + state.display_name + ' will be reserved for you for '
+        el('terms').textContent = state.made_up && !restoring
+            ? 'Your current username @' + state.display_name + ' stays yours and keeps leading to you. This is your one change.'
+            : 'Your current username @' + state.display_name + ' will be reserved for you for '
             + policy.reservation_days + ' days under standard protection. Old profile links may stop redirecting after that. '
             + (restoring
                 ? 'This uses your one recovery. Your next change date stays ' + when(state.next_change_at) + '.'

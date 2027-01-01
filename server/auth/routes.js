@@ -426,6 +426,8 @@ router.get('/me', requireAuth, async (req, res) => {
     const db = await getDb(req);
     const prefs = await db.prepare('SELECT * FROM user_preferences WHERE user_id = ?').get(req.user.id);
     await subjects.ensureUserSubject(db, req.user);
+    // A visit of an account still named after its sign-in provider: the one change offer and its bell notice.
+    try { await require('../identity/made-up').offerProviderNamed(db, req.user); } catch (e) { console.warn('[Username] made-up offer failed:', e.code || e.name); }
     // The shared menu reads feed_previews here: on | wifi | off, default on (server/preferences/feed-previews.js).
     const feedPreviews = await require('../preferences/feed-previews').read(db, req.user.id);
     // ai_activity_rev: each switch's revision, which /my sends back with a save so an older save is never stored last.

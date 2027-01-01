@@ -17,6 +17,9 @@ const onPolicy = { ...offPolicy, enabled: true };
 const defaults = () => enabled() ? onPolicy : offPolicy;
 const publicFields = publicPolicy(offPolicy);
 const unclaimed = 'That username is unavailable.';
+// The open made-up-name offer of u.id: not yet changed or pressed away, and within its 30 days.
+const MADE_UP_SQL = `SELECT m.offer_until FROM username_made_up m WHERE m.user_id = u.id AND m.answered_at IS NULL
+    AND m.offer_until > ${CLOCK_SQL}`;
 // A provider's or company's name with a number behind it (username-policy.js) is refused as a new claim only: the
 // account that holds it may still return to it, like a spelling a later length limit no longer allows.
 const NO_BRANDS = new Set();
@@ -49,8 +52,10 @@ function who(row) {
     const canonicalName = canonical(row.username);
     return canonicalName && canonical(row.display_name) === canonicalName ? row.display_name : row.username;
 }
-function selfMayRename(user, p) {
-    return p.enabled && !user.is_banned && !user.deleted_at && !user.merged_into && !user.is_anon &&
+// offer: the account holds an open made-up-name offer (username_made_up, migrations 0195/0196), its one change even
+// while renames are off for everybody else. Every other refusal below still applies.
+function selfMayRename(user, p, offer = false) {
+    return (p.enabled || offer) && !user.is_banned && !user.deleted_at && !user.merged_into && !user.is_anon &&
         !p.blocked.has(user.subject_id) && !administrative.has(user.active_protection) && !user.pending_deletion;
 }
 
@@ -117,7 +122,7 @@ async function status(db, userId, { admin = false, p = defaults() } = {}) {
         u.is_anon, u.deleted_at, u.merged_into, ${CLOCK_SQL} AS at, a.protection AS active_protection,
         a.suppress_redirect AS active_suppress_redirect, e.next_change_at,
         EXISTS (SELECT 1 FROM account_deletions d WHERE d.user_id = u.id AND d.status = 'scheduled') AS pending_deletion,
-        h.previous_display_name, h.recovery_expires_at,
+        h.previous_display_name, h.recovery_expires_at, (${MADE_UP_SQL}) AS made_up_until,
         (SELECT jsonb_agg(held) FROM (
           SELECT r.canonical AS username, r.expires_at, r.protection, r.suppress_redirect FROM username_registry r
           WHERE r.user_id = u.id AND r.state = 'reserved' AND (? OR r.expires_at IS NULL OR r.expires_at > ${CLOCK_SQL})
@@ -130,13 +135,14 @@ async function status(db, userId, { admin = false, p = defaults() } = {}) {
         WHERE u.id = ?`).get(p.enabled === false, userId);
     if (!user || user.is_anon || user.deleted_at || user.merged_into) fail(404, 'not_found', 'Account unavailable.');
     const holds = user.holds || [];
-    const allowed = selfMayRename(user, p);
+    const allowed = selfMayRename(user, p, user.made_up_until != null);
     const previous = holds.find(r => r.username === canonical(user.previous_display_name) && !administrative.has(r.protection));
     const result = {
         username: user.username.toLowerCase(), display_name: who(user), subject_id: user.subject_id,
         identity_version: user.identity_version, server_now: iso(user.at),
         next_change_at: iso(user.next_change_at), enabled: allowed,
         can_change: allowed && (!user.next_change_at || user.next_change_at <= user.at),
+        made_up: allowed && user.made_up_until != null ? { until: iso(user.made_up_until) } : null,
         recovery: previous && allowed ? { username: user.previous_display_name, expires_at: iso(user.recovery_expires_at) } : null,
         reservations: holds.map(r => ({
             username: r.username, expires_at: p.enabled === false && r.expires_at <= user.at ? null : iso(r.expires_at),
@@ -385,7 +391,10 @@ async function change(db, userId, { actorId, claims, mode = 'self', body, p = de
             if (!admin) {
                 user.active_protection = active.protection;
                 user.pending_deletion = await db.prepare("SELECT 1 FROM account_deletions WHERE user_id = ? AND status = 'scheduled'").get(user.id);
-                if (!selfMayRename(user, p)) fail(403, 'disabled', 'Username changes are unavailable for this account.');
+                // Only a plain self rename may use the offer: never a recovery, a staff change or a protection.
+                const offer = kind === 'rename' && !p.enabled &&
+                    await db.prepare(MADE_UP_SQL.replace('u.id', '?')).get(user.id);
+                if (!selfMayRename(user, p, !!offer)) fail(403, 'disabled', 'Username changes are unavailable for this account.');
                 if (body.confirm !== true) fail(400, 'confirmation_required', 'Confirm the consequences of this change.');
             }
         }
@@ -399,6 +408,10 @@ async function change(db, userId, { actorId, claims, mode = 'self', body, p = de
             await setReuse(db, p);
             if (kind === 'protection') await protect(db, user, dest, body, at, p);
             else await move(db, user, actor, active, dest, requested, kind, eligibility, at, p);
+        }
+        // A rename answers the offer: a second change waits like everybody's (renames off, or the cooldown).
+        if (kind !== 'capitalization' && kind !== 'protection') {
+            await db.prepare('UPDATE username_made_up SET answered_at = ? WHERE user_id = ? AND answered_at IS NULL').run(at, user.id);
         }
 
         // Do not rewrite username on a recase. That would wake unrelated routing/index triggers.

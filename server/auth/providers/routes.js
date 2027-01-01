@@ -475,6 +475,7 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
             const token = signToken(found.user, req.app.locals.privateKey, req.app.locals.config);
             require('../session').setSessionCookies(res, token);
             await audit(db, 'signin', { userId: found.user.id, provider: providerId, outcome: 'ok', detail: identity.username || null });
+            try { await require('../../identity/made-up').offerProviderNamed(db, found.user); } catch { /* offered again at /api/auth/me */ }
             return res.redirect(302, afterSignIn(req, token, found.user, row));
         }
 

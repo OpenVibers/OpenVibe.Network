@@ -61,6 +61,13 @@ function personal(requireAuth) {
         await db.prepare('UPDATE username_legacy_display SET acknowledged_at = ov_now() WHERE user_id = ? AND acknowledged_at IS NULL').run(req.user.id);
         return { ok: true, subject_id: req.user.subject_id };
     }));
+    // The one-time made-up-name line on /my, pressed away (server/identity/made-up.js).
+    r.post('/made-up/dismiss', route(async (req, db) => {
+        if (!req.user.subject_id || req.body.subject_id !== req.user.subject_id) {
+            names.fail(409, 'account_mismatch', 'Your signed-in account changed.');
+        }
+        return { ok: true, dismissed: await require('./made-up').dismiss(db, req.user.id), subject_id: req.user.subject_id };
+    }));
     r.post('/', route((req, db) => names.change(db, req.user.id, options(req, 'self'))));
     r.post('/recover', route((req, db) => names.change(db, req.user.id, options(req, 'recover'))));
     return r;
