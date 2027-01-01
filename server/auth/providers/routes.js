@@ -145,8 +145,9 @@ async function waysIn(db, userId, { usable = null } = {}) {
     const user = await db.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(userId);
     // Only a sign-in provider is a way in. linked_accounts also holds the sites a person has signed in to (Live,
     // Tools, and the `network:<id>` row the code exchange writes): those are not accounts anyone can sign in with,
-    // and counting them would let the last provider be removed as if two were left.
-    const providerIds = [...presets.BY_ID.keys()];
+    // and counting them would let the last provider be removed as if two were left. Nor is a place that is only
+    // linked (TikTok, Spotify, …): it never signs anyone in.
+    const providerIds = presets.PROVIDERS.filter(presets.signsIn).map((p) => p.id);
     const rows = await db.prepare(`SELECT service FROM linked_accounts WHERE user_id = ? AND service IN (${providerIds.map(() => '?').join(', ')})`).all(userId, ...providerIds);
     let passkeys = 0;
     try { passkeys = (await require('../passkeys').list(db, userId)).length; } catch { /* no passkeys table in an old database */ }
@@ -300,6 +301,11 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         const db = dbOf(req);
         const p = presets.BY_ID.get(providerId);
         if (!p) return res.status(404).json({ ok: false, error: 'No such sign-in provider', code: 'unknown_provider' });
+        // Signing in stays with the providers it has (12-31): a place that is only linked never starts a sign-in, so
+        // its identity can never make, find or take over an account.
+        if (!presets.signsIn(p) && !(forceMode === 'link' || String(req.query.mode || '') === 'link')) {
+            return res.status(400).json({ ok: false, error: `${p.name} links to your account but does not sign you in`, code: 'link_only' });
+        }
         const s = await registry.settings(db, providerId);
         // The provider switched the owner's app off (plan new 31): its own page would only say "disabled_client", so the
         // person stays here and reads why, with every other way in still on the page.
@@ -377,15 +383,19 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
             const apps = {};
             for (const id of ids) {
                 const linked = await db.prepare('SELECT service_user_id, service_username, linked_at, last_used_at FROM linked_accounts WHERE user_id = ? AND service = ?').get(req.user.id, id);
+                const p = presets.BY_ID.get(id);
+                const linkOnly = !presets.signsIn(p);
                 apps[id] = {
-                    name: presets.BY_ID.get(id).name,
+                    name: p.name,
+                    // false: a place only linked (Connected accounts), never a way in; its kind and mark for the page.
+                    signin: !linkOnly, group: p.group || null, icon: p.icon || { brand: null, icon: 'globe' },
                     linked: linked || null,
                     // Whether it signs anyone in today (null: it cannot be told right now); a linked one that does
                     // not is shown, not offered.
                     usable: seen.usable(id),
                     // Whether this one can be unlinked: some other way in that works today has to stay (a password,
                     // a passkey, or a second linked app confirmed usable now).
-                    can_unlink: !!linked && canRemove(w, id),
+                    can_unlink: !!linked && (linkOnly || canRemove(w, id)),
                 };
             }
             if (only) {
@@ -427,6 +437,8 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
             const back = safeReturn(row.return_to);
             return res.redirect(302, `${baseUrl()}/login?error=${encodeURIComponent(outcome)}&provider=${encodeURIComponent(providerId)}&return=${encodeURIComponent(back)}`);
         };
+        // A place only linked never answers a sign-in, not even one whose state says so: refused before the code is used.
+        if (row.mode !== 'link' && !presets.signsIn(p)) return fail('link_only');
         // Error coming back from the provider itself (access_denied, and the like).
         const provErr = String(body.error !== undefined ? body.error : query.error || '');
         if (provErr) return fail(`provider_${provErr}`.slice(0, 60));
@@ -563,7 +575,8 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         if (!p) return res.status(404).json({ ok: false, error: 'No such sign-in provider', code: 'unknown_provider' });
         const mine = await db.prepare('SELECT service_user_id FROM linked_accounts WHERE user_id = ? AND service = ?').get(req.user.id, id);
         if (!mine) return res.json({ ok: true, unlinked: false });
-        const w = await waysIn(db, req.user.id, { usable: (await registry.snapshot(db)).usable });
+        // A place only linked is never a way in: it goes whenever the person says.
+        const w = presets.signsIn(p) ? await waysIn(db, req.user.id, { usable: (await registry.snapshot(db)).usable }) : { password: true };
         // This row is one of the ways in: after removing it, something that works today must remain (a password, a
         // passkey, or one more linked sign-in provider confirmed usable now: one switched off at the provider or by the
         // owner signs nobody in). sites in linked_accounts are not ways in. The same rule as can_unlink (canRemove).

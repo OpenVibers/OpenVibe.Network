@@ -71,13 +71,13 @@ async function checkClient(fetchImpl, p, tokenEndpoint, values, baseUrl) {
     const form = new URLSearchParams({ grant_type: 'authorization_code', code: 'openvibe-setup-check-not-a-code', redirect_uri: `${baseUrl}/api/auth/connect/${p.id}/callback` });
     const headers = { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' };
     if (['client_secret_basic', 'basic_with_secret'].includes(p.authMethod || 'client_secret_post')) headers.authorization = require('./oauth2').basicAuth(clientId, clientSecret);
-    else { form.set('client_id', clientId); form.set('client_secret', clientSecret); }
+    else { form.set(p.clientIdParam || 'client_id', clientId); form.set('client_secret', clientSecret); }
     // A provider whose answer to a made-up code says nothing about the keys (Kick): an app token, which belongs to nobody and is thrown away.
     const appToken = p.keyCheck === 'client_credentials';
     if (appToken) { form.set('grant_type', 'client_credentials'); form.delete('code'); form.delete('redirect_uri'); }
     // A provider that requires PKCE answers a request without a verifier "Missing required parameter [code_verifier]",
     // whatever the keys (12-07 X: right keys showed "could not be confirmed"). With one, it judges the keys first.
-    else if (p.pkce) form.set('code_verifier', 'openvibe-setup-check-verifier-not-a-real-one-0000');
+    else if (p.pkce && p.pkce !== 'none') form.set('code_verifier', 'openvibe-setup-check-verifier-not-a-real-one-0000');
     const res = await fetchImpl(tokenEndpoint, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(8000), redirect: 'error' });
     const text = (await res.text().catch(() => '')).slice(0, 2000);
     let j = {};

@@ -61,9 +61,9 @@ function createRegistry({ config = {}, fetch: fetchImpl = globalThis.fetch, log 
         return { store: now.store, provider: p, values: configNs.valuesOf(now.store, providerId), enabled: now.configured(providerId) && !off, unavailable: off };
     }
 
-    /** The providers the page may draw, most used first. */
+    /** The providers the sign-in page may draw, most used first: never one that is only linked. */
     async function listed(db) {
-        return (await snapshot(db)).offered;
+        return (await snapshot(db)).offered.filter((p) => p.signin !== false);
     }
 
     /**
@@ -94,13 +94,16 @@ function createRegistry({ config = {}, fetch: fetchImpl = globalThis.fetch, log 
             tokenEndpoint = p.token;
         }
         const params = new URLSearchParams({
-            client_id: String(values.client_id || ''),
+            // TikTok names the client id client_key (the preset says so); every other provider client_id.
+            [p.clientIdParam || 'client_id']: String(values.client_id || ''),
             redirect_uri: redirectUri,
             response_type: 'code',
             scope: scopes,
             state,
             nonce,
         });
+        // Fixed extras a provider requires on its authorize page (Reddit's duration); never a request value.
+        for (const [k, v] of Object.entries(p.authorizeParams || {})) params.set(k, String(v));
         if (verifier) { params.set('code_challenge', pkceChallenge(verifier)); params.set('code_challenge_method', 'S256'); }
         if (p.kind === 'apple') params.set('response_mode', 'form_post');
         if (p.claims) params.set('claims', JSON.stringify(p.claims));
@@ -171,7 +174,7 @@ function createRegistry({ config = {}, fetch: fetchImpl = globalThis.fetch, log 
         if (method === 'client_secret_basic' || (method === 'basic_with_secret' && clientSecret)) {   // X's confidential clients (12-07)
             headers.authorization = oauth2.basicAuth(clientId, clientSecret);
         } else {
-            form.set('client_id', clientId);
+            form.set(p.clientIdParam || 'client_id', clientId);
             if (clientSecret) form.set('client_secret', clientSecret);
         }
         let res;
