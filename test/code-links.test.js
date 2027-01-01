@@ -64,7 +64,7 @@ const authRoutes = require('../server/auth/routes');
         {
             const r = await me(alice, 'GET', '');
             assert.equal(r.status, 200);
-            assert.deepEqual(r.body.places.map((p) => p.id), ['gitlab', 'forgejo', 'mastodon', 'bluesky', 'lichess', 'website']);
+            assert.deepEqual(r.body.places.map((p) => p.id), ['gitlab', 'forgejo', 'mastodon', 'bluesky', 'lichess', 'website', 'lemmy', 'peertube', 'huggingface', 'nostr']);
             assert.deepEqual(r.body.links, []);
             assert.equal((await me(anon, 'GET', '')).status, 403, 'an anon links nothing');
             assert.equal((await me(alice, 'POST', '/myspace/code', { profile: 'x' })).status, 404);

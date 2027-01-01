@@ -17,6 +17,10 @@ const CL_ASK = {
     bluesky: { label: 'Your Bluesky handle', hint: 'Like alice.bsky.social, or your own domain.', where: 'your Bluesky bio', keys: 'bsky atproto' },
     lichess: { label: 'Your Lichess name', hint: 'Like alice.', where: 'your Lichess bio', keys: 'chess' },
     website: { label: 'Your website', hint: 'Like alice.example.', site: true, keys: 'site web domain keyoxide' },
+    lemmy: { label: 'Your Lemmy name', hint: 'Like alice@lemmy.world.', where: 'your Lemmy bio', keys: 'fediverse' },
+    peertube: { label: 'Your PeerTube account', hint: 'Like alice@framatube.org.', where: 'your account description', keys: 'fediverse video' },
+    huggingface: { label: 'Your Hugging Face name', hint: 'Like alice.', where: 'your bio (AI & ML interests)', keys: 'hf ai models' },
+    nostr: { label: 'Your Nostr address', hint: 'Like alice@example.com (your NIP-05 name).', where: 'your profile\'s About', keys: 'nip05 npub zap' },
 };
 const clAsk = (p) => CL_ASK[p.id] || { label: 'Your profile', hint: '', where: 'your bio there' };
 const clName = (p) => (p.site ? 'your website' : p.name);
