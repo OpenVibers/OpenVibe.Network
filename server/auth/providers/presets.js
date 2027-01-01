@@ -72,7 +72,7 @@ const PROVIDERS = [
         icon: { brand: 'google' },
         map: (p) => ({
             provider_user_id: String(p.sub),
-            username: p.name ? String(p.name).replace(/[^A-Za-z0-9_]/g, '_').slice(0, 24) : null,
+            username: null, // Google has no handle: the username is read from the name itself, in any script
             display_name: String(p.name || p.email || 'Google account'),
             avatar_url: p.picture || null,
             email: p.email || null,
