@@ -89,6 +89,18 @@ function creatorOf(req) {
     return jti ? String(jti) : `tok:${sha256(req.token || '')}`;
 }
 
+/**
+ * The account hub (openvibe.my) asking for a signed-in person: its page calls this API across origins with the person's own
+ * token in the Authorization header and no cookies (public/js/my/core.js). Start, approve and deny only: the scanning device
+ * is always on Network's own /q page. 2027-01-01: the hub had moved to its own domain and was refused here, so nobody got a code.
+ */
+function fromMyHub(req, config) {
+    const hub = config.my && config.my.baseUrl;
+    if (!hub || !/^\/(?:start|[0-9A-Z]{26}\/(?:approve|deny))\/?$/i.test(req.path || '')) return false;
+    if (!/^Bearer \S/.test(String((req.headers && req.headers.authorization) || ''))) return false;
+    try { return new URL(req.headers.origin).origin === new URL(hub).origin; } catch { return false; }
+}
+
 /** A same-origin browser request. No Origin (curl, server-to-server) is allowed; a foreign one is not. */
 function sameOrigin(req, config) {
     const origin = req.headers && req.headers.origin;
@@ -124,9 +136,10 @@ function createQrSignin({ db, config, privateKey, signToken, requireAuth, notifi
     const router = express.Router();
     router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
-    // A browser POST must come from this Network origin, whatever first-party CORS would otherwise allow.
+    // A browser POST must come from this Network origin, whatever first-party CORS would otherwise allow. The source device's
+    // three (start, approve, deny) may also come from the account hub on its own domain (fromMyHub).
     router.use((req, res, next) => {
-        if (req.method === 'POST' && !sameOrigin(req, config)) return res.status(403).json({ error: 'origin not allowed' });
+        if (req.method === 'POST' && !sameOrigin(req, config) && !fromMyHub(req, config)) return res.status(403).json({ error: 'origin not allowed' });
         next();
     });
 
@@ -400,6 +413,6 @@ function pageHandler(_req, res) {
 }
 
 module.exports = {
-    createQrSignin, sweep, enabled, pageHandler, deviceSummary, newUlid, sameOrigin, sameHash,
+    createQrSignin, sweep, enabled, pageHandler, deviceSummary, newUlid, sameOrigin, fromMyHub, sameHash,
     COOKIE, COOKIE_PATH, TTL_MS, MAX_LIVE, MAX_ATTEMPTS,
 };

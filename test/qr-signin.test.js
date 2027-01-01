@@ -303,6 +303,29 @@ function cookieOf(cookies, name) {
     const foreign = await api('POST', '/auth/qr/start', { token: source, body: {}, headers: { origin: 'https://phish.example' } });
     assert.strictEqual(foreign.status, 403);
 
+    // ── The account hub on its own domain (openvibe.my) makes the code and approves it; the phone scans on Network ──
+    // 2027-01-01: the hub's page had moved there and every code was refused ("Could not make a code. Try again.").
+    const hub = { origin: new URL(config.my.baseUrl).origin };
+    assert.notStrictEqual(hub.origin, 'https://openvibe.network', 'the hub is another origin than Network');
+    const atHub = await mkUser(`qm${suffix}`);
+    const hubStart = await api('POST', '/auth/qr/start', { token: atHub.token, body: {}, headers: hub });
+    assert.strictEqual(hubStart.status, 201, hubStart.text);
+    const hubSecret = new URL(hubStart.json.url).hash.slice(1).split('.')[1];
+    const hubScan = await scan(hubStart.json.id, hubSecret);
+    assert.strictEqual(hubScan.status, 200, hubScan.text);
+    assert.strictEqual((await api('GET', `/auth/qr/${hubStart.json.id}`, { token: atHub.token, headers: hub })).json.state, 'scanned');
+    const hubApprove = await api('POST', `/auth/qr/${hubStart.json.id}/approve`, { token: atHub.token, body: { code: hubScan.json.code }, headers: hub });
+    assert.strictEqual(hubApprove.status, 200, hubApprove.text);
+    const hubDone = await status(targetCookie(hubScan));
+    assert.strictEqual(hubDone.json.signed_in, true, hubDone.text);
+    assert.strictEqual(hubDone.json.user.id, atHub.user.id);
+    // Cancelling there works too; what the hub never does stays refused: a request on cookies alone, and the scanning side.
+    const hubSecond = await api('POST', '/auth/qr/start', { token: atHub.token, body: {}, headers: hub });
+    assert.strictEqual((await api('POST', `/auth/qr/${hubSecond.json.id}/deny`, { token: atHub.token, body: {}, headers: hub })).json.state, 'denied');
+    assert.strictEqual((await api('POST', '/auth/qr/start', { cookie: `ov_token=${atHub.token}`, body: {}, headers: hub })).status, 403, 'not on a cookie');
+    assert.strictEqual((await api('POST', '/auth/qr/scan', { token: atHub.token, body: { id: hubSecond.json.id, secret: hubSecret }, headers: hub })).status, 403, 'nothing scans from there');
+    assert.strictEqual((await api('POST', '/auth/qr/start', { token: atHub.token, body: {}, headers: { origin: `${hub.origin}.evil.example` } })).status, 403);
+
     // ── The phone page is served only with the flag on ──
     const page = await api('GET', '/q');
     assert.strictEqual(page.status, 200);
