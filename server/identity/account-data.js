@@ -672,6 +672,16 @@ async function eraseOnce(db, candidate, at, now) {
         const del = async (table, where, params, key = table) => { if (await tableExists(db, table)) count(key, (await db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...params)).changes); };
 
         await require('./usernames').retire(db, locked, now);
+        // The log's rows that name no account (a link or a reset sent to the address, a bounce's stand-in row) went to the
+        // person's addresses: they go too, unless another live account still holds that address. Read before the loop
+        // below removes account_emails.
+        const addresses = [...new Set([...locked.map((u) => u.email), ...(await tableExists(db, 'account_emails')
+            ? await db.prepare(`SELECT email FROM account_emails WHERE user_id IN ${inU}`).pluck().all(...userIds) : [])]
+            .filter(Boolean).map((e) => String(e).toLowerCase()))];
+        if (addresses.length) await del('email_delivery_log', `user_id IS NULL AND LOWER(recipient) IN (${addresses.map(() => '?').join(',')})
+            AND NOT EXISTS (SELECT 1 FROM users o WHERE LOWER(o.email) = LOWER(recipient) AND o.deleted_at IS NULL AND o.id NOT IN ${inU})
+            AND NOT EXISTS (SELECT 1 FROM account_emails ae JOIN users o ON o.id = ae.user_id WHERE LOWER(ae.email) = LOWER(recipient)
+                AND ae.verified = 1 AND o.deleted_at IS NULL AND ae.user_id NOT IN ${inU})`, [...addresses, ...userIds, ...userIds]);
         // The account's email addresses go too (their per-app grants with them, ON DELETE CASCADE): a deleted account
         // does not stay verified for an address, so the person can use it again on a new account.
         for (const t of ['account_restart_tokens', 'username_legacy_display', 'username_made_up', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'account_emails', 'password_reset_tokens', 'notifications',

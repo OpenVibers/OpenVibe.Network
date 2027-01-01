@@ -8,7 +8,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 const https = require('https');
-const { reconcileReport } = require('./resend-webhook');
+const { reconcileReport, addressHolders, withoutAddresses } = require('./resend-webhook');
 const glyphs = require('openvibe-shared/glyphs');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 
@@ -212,9 +212,15 @@ class EmailService {
             }
         }
 
+        // Who held the address as the mail left: a link or a reset whose account is erased before its row is written
+        // keeps no address (_withoutErased). A failed read is "not known", never "nobody".
+        let heldBy = null;
+        try { heldBy = await addressHolders(this.db, Array.isArray(to) ? to[0] : to); } catch { /* not known */ }
+
         if (!this.isEnabled) {
             const reason = (await this.diagnose()) || 'Email service is disabled or not configured';
             await this._recordDelivery({
+                heldBy,
                 emailType,
                 recipient: to,
                 subject,
@@ -240,6 +246,7 @@ class EmailService {
             });
             const providerId = accepted && accepted.id ? String(accepted.id).slice(0, 100) : null;
             await this._recordAccepted({
+                heldBy,
                 emailType,
                 recipient: to,
                 subject,
@@ -252,6 +259,7 @@ class EmailService {
             return true;
         } catch (err) {
             await this._recordDelivery({
+                heldBy,
                 emailType,
                 recipient: to,
                 subject,
@@ -637,6 +645,7 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
      */
     async _recordAccepted(fields) {
         if (!fields.providerId) return this._recordDelivery(fields);
+        fields = await this._withoutErased(fields);
         try {
             await this.db.tx(async () => {
                 await this._logDelivery.run(...this._deliveryArgs(fields));
@@ -675,11 +684,35 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
         }
     }
 
+    /**
+     * The row of a mail whose person was erased while it was on its way (Resend answered, failed or timed out after the
+     * erasure removed the log's rows): still counted once, with no address, subject, details, account or notice. Erased
+     * means the notice's or digest's account is deleted; for a link or a reset (no account), a live account held the
+     * address as it left and is deleted now, and no live account holds it. When either read fails, the row keeps none.
+     */
+    async _withoutErased(fields) {
+        if (!String(fields.recipient || '').trim()) return fields;
+        let erased;
+        try {
+            if (fields.userId != null) {
+                erased = !!(await this.db.prepare('SELECT 1 FROM users WHERE id = ? AND deleted_at IS NOT NULL').get(fields.userId));
+            } else {
+                const before = Array.isArray(fields.heldBy) ? fields.heldBy : null;
+                erased = !(before && !before.length)
+                    && !(await addressHolders(this.db, Array.isArray(fields.recipient) ? fields.recipient[0] : fields.recipient)).length
+                    && (!before || !!(await this.db.prepare(`SELECT 1 FROM users WHERE id IN (${before.map(() => '?').join(',')}) AND deleted_at IS NOT NULL LIMIT 1`).get(...before)));
+            }
+        } catch { erased = true; }
+        if (!erased) return fields;
+        return { ...fields, recipient: '', subject: null, metadata: null, userId: null, notificationId: null, errorMessage: withoutAddresses(fields.errorMessage) };
+    }
+
     _deliveryArgs({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null, providerId = null }) {
         return [emailType, recipient, subject || null, status, errorMessage, userId, notificationId, metadata ? JSON.stringify(metadata) : null, providerId];
     }
 
-    async _recordDelivery({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null, providerId = null }) {
+    async _recordDelivery(fields) {
+        const { emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null, providerId = null } = await this._withoutErased(fields);
         try {
             await this._logDelivery.run(...this._deliveryArgs({ emailType, recipient, subject, status, errorMessage, userId, notificationId, metadata, providerId }));
         } catch (err) {
