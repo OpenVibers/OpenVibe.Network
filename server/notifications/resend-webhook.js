@@ -74,9 +74,11 @@ async function reconcileReport(db, providerId) {
     if (!id) return;
     await db.tx(async () => {
         await lockReport(db, id);
-        await db.prepare(`UPDATE email_delivery_log l SET outcome = r.outcome, outcome_at = r.outcome_at, outcome_reason = r.outcome_reason,
+        // A row that keeps no address (an erased person's) takes the provider's reason without the addresses in it.
+        await db.prepare(`UPDATE email_delivery_log l SET outcome = r.outcome, outcome_at = r.outcome_at,
+                outcome_reason = CASE WHEN l.recipient = '' THEN regexp_replace(r.outcome_reason, ?, 'the address', 'g') ELSE r.outcome_reason END,
                 outcome_received_at = r.received_at
-            FROM email_provider_reports r WHERE r.provider_id = ? AND l.provider_id = r.provider_id AND ${rankSql('l.outcome')} < ${rankSql('r.outcome')}`).run(id);
+            FROM email_provider_reports r WHERE r.provider_id = ? AND l.provider_id = r.provider_id AND ${rankSql('l.outcome')} < ${rankSql('r.outcome')}`).run(ADDRESS_PATTERN, id);
         await db.prepare(`DELETE FROM email_delivery_log w WHERE w.provider_id = ? AND w.email_type LIKE 'webhook:%'
             AND EXISTS (SELECT 1 FROM email_delivery_log s WHERE s.provider_id = w.provider_id AND s.email_type NOT LIKE 'webhook:%')`).run(id);
         await db.prepare(`DELETE FROM email_provider_reports r WHERE r.provider_id = ?
@@ -106,24 +108,34 @@ async function reconcilePending(db, { limit = 200 } = {}) {
     return n;
 }
 
+/** An address in a provider's words (as email-service.js refusalReason finds one). */
+const ADDRESS_PATTERN = '[^\\s<>@`\'"]+@[^\\s<>`\'"]+';
+/** The provider's words with no address left in them. */
+const withoutAddresses = (text) => (text == null ? text : String(text).replace(new RegExp(ADDRESS_PATTERN, 'g'), 'the address'));
+
+/** The live accounts that hold an address: as their main address, or a verified one on their Email addresses card. */
+async function addressHolders(db, to) {
+    const addr = String(to || '').trim().toLowerCase();
+    if (!addr) return [];
+    return (await db.prepare(`SELECT id FROM users WHERE LOWER(email) = ? AND deleted_at IS NULL
+        UNION SELECT ae.user_id AS id FROM account_emails ae JOIN users o ON o.id = ae.user_id WHERE LOWER(ae.email) = ? AND ae.verified = 1 AND o.deleted_at IS NULL`)
+        .all(addr, addr)).map((r) => Number(r.id));
+}
+
 /**
- * The address a stand-in row keeps: the report's own, while a live account holds it (its main address, or a verified
- * one on its Email addresses card); else none. A report that lands after the account was erased (its send's row went
- * with it) writes no address back into the log.
+ * The address a stand-in row keeps: the report's own, while a live account holds it; else none. A report that lands
+ * after the account was erased (its send's row went with it) writes no address back into the log.
  */
 async function standInRecipient(db, to) {
-    const addr = String(to || '').toLowerCase();
-    const held = addr && await db.prepare(`SELECT 1 FROM users WHERE LOWER(email) = ? AND deleted_at IS NULL
-        UNION SELECT 1 FROM account_emails ae JOIN users o ON o.id = ae.user_id WHERE LOWER(ae.email) = ? AND ae.verified = 1 AND o.deleted_at IS NULL
-        LIMIT 1`).get(addr, addr);
-    return held ? addr : '';
+    return (await addressHolders(db, to)).length ? String(to || '').trim().toLowerCase() : '';
 }
 
 /** Keep the strongest report for its message id, then reconcile it with the send's row, in one transaction. */
-async function recordReport(db, evt, outcome, to, type) {
+async function recordReport(db, evt, outcome, to, type, kept) {
     const id = String(evt?.data?.email_id || '').slice(0, 100);
     if (!id) return false;
-    const reason = reportReason(evt, outcome);
+    // For an address nobody holds (an erased person's), the provider's reason is kept without the address in it.
+    const reason = to.length && !kept ? withoutAddresses(reportReason(evt, outcome)) : reportReason(evt, outcome);
     await db.tx(async () => {
         await lockReport(db, id);   // before the check for the send's row below: a send committing now is seen
         await db.prepare(`INSERT INTO email_provider_reports AS r (provider_id, outcome, outcome_at, outcome_reason) VALUES (?, ?, ?, ?)
@@ -135,7 +147,7 @@ async function recordReport(db, evt, outcome, to, type) {
         if (FAILED_OUTCOMES.includes(outcome) && to.length
             && !(await db.prepare("SELECT 1 FROM email_delivery_log WHERE provider_id = ? AND email_type NOT LIKE 'webhook:%' LIMIT 1").get(id))) {
             await db.prepare(`INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata, provider_id)
-                VALUES (?, ?, NULL, 'failed', ?, ?, ?) ON CONFLICT DO NOTHING`).run(`webhook:${type}`, await standInRecipient(db, to[0]), reason || outcome, JSON.stringify({ event: type }), id);
+                VALUES (?, ?, NULL, 'failed', ?, ?, ?) ON CONFLICT DO NOTHING`).run(`webhook:${type}`, kept, reason || outcome, JSON.stringify({ event: type }), id);
         }
         await reconcileReport(db, id);
     });
@@ -172,9 +184,11 @@ module.exports = function resendWebhook() {
             for (const addr of to) n += (await stmt.run(String(reason).slice(0, 200), type === 'email.complained' ? 'complaint' : 'bounce', addr)).changes;
             console.warn(`[Resend webhook] ${type} for ${to.join(',')} — ${n} account(s) suppressed`);
         }
-        const linked = OUTCOMES[type] ? await recordReport(db, evt, OUTCOMES[type], to, type) : false;
+        // Read once, after the suppression above: a failed read answers 500 (Resend sends the report again), never "nobody".
+        const kept = to.length ? await standInRecipient(db, to[0]) : '';
+        const linked = OUTCOMES[type] ? await recordReport(db, evt, OUTCOMES[type], to, type, kept) : false;
         // A report without a message id cannot be tied to a send: it keeps its own row, as before.
-        if (suppress && !linked) try { await db.prepare("INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata) VALUES (?, ?, ?, 'failed', ?, ?)").run(`webhook:${type}`, await standInRecipient(db, to[0]), null, String(reason).slice(0, 200), JSON.stringify({ event: type })); } catch { /* */ }
+        if (suppress && !linked) try { await db.prepare("INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata) VALUES (?, ?, ?, 'failed', ?, ?)").run(`webhook:${type}`, kept, null, String(kept ? reason : withoutAddresses(reason)).slice(0, 200), JSON.stringify({ event: type })); } catch { /* */ }
         res.json({ ok: true });
     });
     return router;
@@ -182,3 +196,5 @@ module.exports = function resendWebhook() {
 module.exports.reconcileReport = reconcileReport;
 module.exports.reconcilePending = reconcilePending;
 module.exports.FAILED_OUTCOMES = FAILED_OUTCOMES;
+module.exports.addressHolders = addressHolders;
+module.exports.withoutAddresses = withoutAddresses;
