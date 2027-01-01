@@ -2,7 +2,9 @@
 /**
  * A setting's name stays readable beside its control (the owner, 2027-01-01, with a picture: "Send email" one letter a
  * line). Every row the admin pages write (public/js/admin/*.js, .setting-row) in a real Chrome with admin.css, at 1280, 760
- * and 390 px: the name is no narrower than its longest word, the control stands beside it, the help is under both.
+ * and 390 px: the name is no narrower than its longest word, the control stands beside it, the help is under both. And every
+ * form of admin.html whose labels stand over their fields: no field is taller than what is in it (Service grants had 150 px
+ * of nothing under each one).
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -19,8 +21,10 @@ for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.js'))) {
     for (const m of src.matchAll(/<div class="setting-row"[^>]*>([\s\S]*?)<\/div>/g)) rows.push({ f, html: m[0].replace(/\$\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g, '') });
 }
 assert.ok(rows.length >= 10, `the admin pages' rows (${rows.length})`);
+const forms = [...fs.readFileSync(path.join(ROOT, 'public/admin.html'), 'utf8').matchAll(/<form\b[\s\S]*?<\/form>/g)].map((m) => m[0]).filter((f) => /<label[^>]*>[^<]*<span class="admin-field">/.test(f));
+assert.ok(forms.length, 'admin.html has forms with their labels over the fields');
 const css = fs.readFileSync(path.join(ROOT, 'public/css/admin.css'), 'utf8');
-const page = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style></head><body class="admin-clarity"><div class="admin-clarity" style="max-width:600px">${rows.map((r, i) => `<section data-i="${i}">${r.html}</section>`).join('')}</div></body></html>`;
+const page = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style></head><body class="admin-clarity">${forms.map((f) => `<div class="admin-clarity stacked">${f}</div>`).join('')}<div class="admin-clarity" style="max-width:600px">${rows.map((r, i) => `<section data-i="${i}">${r.html}</section>`).join('')}</div></body></html>`;
 
 (async () => {
     const http = require('http').createServer((q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(page); });
@@ -40,6 +44,9 @@ const page = `<!doctype html><html><head><meta name="viewport" content="width=de
                 return null;
             }).filter(Boolean)`);
             assert.deepStrictEqual(bad, [], `${width} px: every name readable, its control beside it`);
+            const empty = await p.evaluate(`[...document.querySelectorAll('.stacked .admin-field')].map((f) => { const used = Math.max(...[...f.children].map((c) => c.getBoundingClientRect().bottom)); const spare = Math.round(f.getBoundingClientRect().bottom - used); return spare > 12 ? f.parentElement.firstChild.data.trim() + ': ' + spare + ' px of nothing' : null; }).filter(Boolean)`);
+            assert.deepStrictEqual(empty, [], `${width} px: no field is taller than what is in it`);
+            if (width === 1280) assert.ok(await p.evaluate(`new Set([...document.querySelectorAll('.stacked form')][0].querySelectorAll('label').length > 2 ? [...[...document.querySelectorAll('.stacked form')][0].querySelectorAll(':scope > label')].map((l) => Math.round(l.getBoundingClientRect().top)) : [1]).size < 3`), 'on a computer the fields stand beside each other');
             assert.ok(await p.evaluate('document.documentElement.scrollWidth <= innerWidth'), `${width} px: nothing sideways`);
             await p.close();
         }

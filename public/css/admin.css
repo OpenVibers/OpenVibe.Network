@@ -308,6 +308,12 @@ a.btn{text-decoration:none}
 .admin-clarity .admin-help { display:block; color:var(--text-secondary); font-size:13px; font-weight:400; text-transform:none; letter-spacing:normal; line-height:1.55; margin:6px 0 10px; }
 .admin-clarity .admin-machine-key { display:inline-block; color:var(--text-muted); font-size:12px; font-weight:400; overflow-wrap:anywhere; }
 .admin-clarity .admin-field { display:flex; flex:1 1 220px; flex-direction:column; min-width:0; max-width:100%; }
+/* In a label that stacks its words over the field, 220 px was the field's height: 150 px of nothing under every one
+   (Service grants, 2027-01-01). Such a form is a grid: as many fields beside each other as fit, its button under them. */
+.admin-clarity label > .admin-field { flex:0 0 auto; }
+.admin-clarity form:has(> label > .admin-field) { display:grid!important; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); gap:14px 18px!important; align-items:start!important; }
+.admin-clarity form:has(> label > .admin-field) :is(label,input,select,textarea) { width:100%!important; max-width:100%; box-sizing:border-box; }
+.admin-clarity form:has(> label > .admin-field) > button { grid-column:1/-1; justify-self:start; }
 .admin-clarity :is(input:not([type=checkbox]):not([type=radio]),select,textarea) { max-width:100%; min-height:44px; font-size:14px; }
 .admin-clarity :is(button,.btn,summary) { min-height:44px; min-width:44px; white-space:normal; justify-content:center; }
 .admin-clarity input[type=checkbox] { width:44px!important; height:44px!important; flex:0 0 44px; accent-color:var(--accent); }
