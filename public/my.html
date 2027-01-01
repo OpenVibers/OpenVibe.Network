@@ -148,6 +148,16 @@
             <div class="td-rail" id="td-continue-list"></div>
         </section>
         <div class="td-grid">
+            <!-- Sign in on your phone (my/security.js qrSigninOpen): the same sheet as Security's, one tap from the front.
+                 Before Your sites on a phone, beside it on a computer; shown only when /api/auth/me says the feature is on.
+                 The words people search for (phone, TV, another device, QR, code) stand on it; /#phone opens the sheet. -->
+            <section class="td-box td-phone" id="td-phone" hidden data-qr-entry aria-labelledby="td-phone-h">
+                <div class="td-phone-t">
+                    <h2 id="td-phone-h">Sign in on your phone</h2>
+                    <p id="td-phone-d">Show a code here and scan it with your phone, a TV or another device. No password to type.</p>
+                </div>
+                <button class="ovk-btn ovk-btn--soft td-phone-go" id="td-phone-go" type="button" aria-describedby="td-phone-d" onclick="qrSigninOpen()">Show a QR code</button>
+            </section>
             <section class="td-box" id="td-sites" hidden aria-labelledby="td-sites-h">
                 <div class="td-h"><h2 id="td-sites-h">Your sites</h2><a class="td-more" href="/sites">All sites</a></div>
                 <div class="td-sites" id="td-sites-grid"></div>
@@ -713,9 +723,9 @@
         <!-- One-time recovery codes after the first passkey (my/passkeys.js): outside the card, so refreshing it never
              hides them before "I saved my codes". -->
         <div id="passkey-recovery" hidden></div>
-        <div class="card qr-entry" id="qr-signin-card" hidden>
+        <div class="card qr-entry" id="qr-signin-card" hidden data-qr-entry>
             <h3><span class="icon"><i class="fa-solid fa-mobile-screen-button"></i></span> Sign in on another device</h3>
-            <p>Show a code on this device, scan it with the device you want to sign in, then confirm the number it shows.</p>
+            <p>Show a QR code on this device, scan it with your phone, a TV or another device, then type the number it shows.</p>
             <button class="btn btn-primary qr-entry-button" type="button" onclick="qrSigninOpen()"><i class="fa-solid fa-mobile-screen-button"></i> Sign in on another device</button>
         </div>
         <div class="card">
