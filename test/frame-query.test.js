@@ -58,8 +58,9 @@ const { createFrameService } = require('../server/frame/service');
     assert.deepStrictEqual(d.results, [], 'nothing typed: nothing asked');
     down = true;
     ({ r, d } = await get('?q=down'));
-    assert.strictEqual(r.status, 200);
-    assert.deepStrictEqual([d.results, d.next_cursor], [[], null], 'Search not answering is an empty answer');
+    assert.strictEqual(r.status, 503);
+    assert.strictEqual(r.headers.get('cache-control'), 'no-store');
+    assert.deepStrictEqual(d, { error: 'Search is unavailable' }, 'Search failing is not an empty answer');
 
     // The Sources popover's own read: Search's web ladder offers, same CORS and caching.
     down = false;
