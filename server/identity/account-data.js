@@ -235,6 +235,7 @@ async function networkPart(db, userId) {
     add('account.json', account);
     const byUser = async (name, table, opts) => { const r = await rowsOf(db, table, 'user_id = ?', [u.id], opts); add(name, r.rows, r.truncated); };
     await byUser('sign_in_providers.json', 'linked_accounts');
+    await byUser('link_codes.json', 'link_codes');
     await byUser('sessions.json', 'user_sessions');
     const subjects = await foldedSubjects(db, u.id);
     if (subjects.length) {
@@ -692,7 +693,7 @@ async function eraseOnce(db, candidate, at, now) {
                 AND ae.verified = 1 AND o.deleted_at IS NULL AND ae.user_id NOT IN ${inU})`, [...addresses, ...userIds, ...userIds]);
         // The account's email addresses go too (their per-app grants with them, ON DELETE CASCADE): a deleted account
         // does not stay verified for an address, so the person can use it again on a new account.
-        for (const t of ['account_restart_tokens', 'username_legacy_display', 'username_made_up', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'account_emails', 'password_reset_tokens', 'notifications',
+        for (const t of ['account_restart_tokens', 'username_legacy_display', 'username_made_up', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'link_codes', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'account_emails', 'password_reset_tokens', 'notifications',
             'notification_preferences', 'notification_quiet_hours', 'notification_digest_runs', 'user_preferences', 'user_effects', 'push_subscriptions', 'user_history', 'username_history', 'user_profile_changes',
             'ip_log', 'email_delivery_log', 'user_theme_history', 'user_theme_site_overrides']) await del(t, `user_id IN ${inU}`, userIds);
         await del('stream_live_ends', `streamer_key IN ${inK}`, userKeys, 'stream_live_ends');

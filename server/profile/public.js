@@ -23,6 +23,8 @@ const usernames = require('../identity/usernames');
 const aiTraining = require('../identity/ai-training');
 const { nameAttr } = require('../identity/name-mark');
 const glyphs = require('openvibe-shared/glyphs');
+const brands = require('openvibe-shared/brands');
+const codeLinks = require('../identity/code-links');
 const { siteForHost, fullName } = require('../frame/sites');
 const featuredItems = require('./featured');
 const { refOf } = require('../views/counts');
@@ -645,7 +647,9 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
             const declined = String((req.headers && (req.headers.dnt || '')) || '') === '1' || String((req.headers && (req.headers['sec-gpc'] || '')) || '') === '1';
-            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, train, now: now(), faces: await require('./faces').mode(db).catch(() => 'letters') }));
+            // Profiles linked by a code (server/identity/code-links.js): only on a public page, as the card shows them.
+            const proofs = Number(u.profile_public) ? await codeLinks.shown(db, u.id).catch(() => []) : [];
+            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, train, now: now(), faces: await require('./faces').mode(db).catch(() => 'letters'), proofs }));
         } catch (err) { next(err); }
     }
 
@@ -864,6 +868,17 @@ function pageFacts(u, isPublic) {
     return { isTest, bio, publicLinks, links, indexable };
 }
 
+/**
+ * Profiles elsewhere linked by a code: a badge with the place's mark and the profile's link, "Checked" beside it. Never
+ * a sign-in and never the person's own claim alone: the code was found on that profile. rel="me" lets the place (Mastodon)
+ * see the link back.
+ */
+function proofsHtml(proofs, name) {
+    if (!Array.isArray(proofs) || !proofs.length) return '';
+    const mark = (m) => (m && m.brand && brands.get(m.brand) ? brands.svg(m.brand, { size: 18 }) : glyphs.svg((m && m.icon) || 'link'));
+    return `<nav aria-label="${esc(name)} elsewhere"><ul class="pf-proofs">${proofs.slice(0, 12).map((p) => `<li><a rel="me noopener noreferrer" href="${esc(p.url)}" title="Linked with a code put on this profile"><span class="pf-proof-i" aria-hidden="true">${mark(p.mark)}</span><span class="pf-proof-t">${esc(p.label)}${p.handle ? ` <small>${esc(p.handle)}</small>` : ''}</span><span class="pf-proof-ok">Checked</span></a></li>`).join('')}</ul></nav>`;
+}
+
 function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [], videos: [] }, level = null, recent = [], options = {}) {
     const canonicalUrl = `${origin}/@${encodeURIComponent(u.username)}`;
     const name = u.display_name || u.username;
@@ -986,6 +1001,7 @@ a{color:var(--accent)}
 .pf-empty{color:var(--text-secondary);padding:18px;border:1px dashed var(--border);border-radius:12px;margin:0}
 .pf-note{color:var(--text-secondary);font-size:.85rem;margin:12px 0 0}
 .pf-links{display:flex;flex-wrap:wrap;gap:10px;list-style:none;margin:0 0 18px;padding:0 24px}.pf-links a{display:inline-flex;min-height:44px;align-items:center;padding:8px 14px;border:1px solid var(--border);border-radius:999px;color:var(--text-primary);text-decoration:none}
+.pf-proofs{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:0 0 18px;padding:0 24px}.pf-proofs li{min-width:0;max-width:100%}.pf-proofs a{display:flex;align-items:center;gap:8px;min-height:44px;max-width:100%;padding:6px 12px 6px 8px;border:1px solid var(--border);border-radius:999px;color:var(--text-primary);text-decoration:none;overflow-wrap:anywhere}.pf-proofs a:hover,.pf-proofs a:focus-visible{border-color:var(--accent)}.pf-proof-i{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:50%;background:color-mix(in srgb,var(--accent) 13%,transparent)}.pf-proof-i svg{width:18px;height:18px}.pf-proof-t{min-width:0;font-weight:600}.pf-proof-t small{font-weight:400;color:var(--text-secondary)}.pf-proof-ok{flex:none;font-size:.78rem;color:var(--success-text,var(--success,#34d399))}
 @media(max-width:600px){.pf-links{display:grid;padding:0 24px}.pf-links a{justify-content:center;min-height:50px;border-radius:14px;font-weight:650}}
 .pf-places{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;list-style:none;padding:0;margin:0}.pf-places li{min-width:0}.pf-places a{display:flex;align-items:center;gap:12px;min-height:72px;padding:10px 14px 10px 10px;transition:border-color .15s ease,transform .15s ease;border:1px solid var(--border);border-radius:14px;background:var(--bg-secondary);color:var(--text-primary);text-decoration:none;overflow-wrap:anywhere}.pf-places a:hover{border-color:color-mix(in srgb,var(--accent,#3b82f6) 55%,var(--border))}.pf-places a:active{transform:scale(.99)}.pf-place-t{display:grid;gap:3px;min-width:0}.pf-place-t strong{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.pf-place-t>span{font-size:.82rem;color:var(--text-secondary)}.pf-meta{display:flex;align-items:center;min-width:0}.pf-meta-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pf-meta-w,.pf-views{flex:none;white-space:nowrap}.pf-views:not(:empty)::before{content:'\\00b7';margin-left:.35em}.pf-place-i{display:grid;place-items:center;flex:none;width:52px;height:52px;border-radius:14px;background:color-mix(in srgb,var(--accent,#3b82f6) 13%,transparent);color:var(--accent-text,var(--accent,#3b82f6))}.pf-place-i svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.pf-place-i--live{background:color-mix(in srgb,var(--live-red,#e5484d) 14%,transparent);color:var(--live-red,#e5484d)}.pf-place.is-live a{border-color:color-mix(in srgb,var(--live-red,#e5484d) 55%,var(--border))}.pf-place-i--site{background:color-mix(in srgb,var(--success,#34d399) 13%,transparent);color:var(--success-text,var(--success,#34d399))}.pf-place-i--paste,.pf-place-i--picture{background:color-mix(in srgb,#a78bfa 15%,transparent);color:#a78bfa}.pf-place-pic{position:relative;flex:none;width:96px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:var(--bg-primary)}.pf-place-pic img{display:block;width:100%;height:100%;object-fit:cover}.pf-place-pic--live .pf-place-i{position:absolute;inset:0;width:auto;height:auto;border-radius:0}.pf-place-pic--live img{position:relative;color:transparent}.pf-featured{display:grid;gap:10px;max-width:640px;padding:10px;border:1px solid var(--border);border-radius:16px;background:var(--bg-secondary);color:var(--text-primary);text-decoration:none;overflow-wrap:anywhere}.pf-featured:hover{border-color:color-mix(in srgb,var(--accent,#3b82f6) 55%,var(--border))}.pf-featured-pic{display:block;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:var(--bg-primary)}.pf-featured-pic img{display:block;width:100%;height:100%;object-fit:cover}.pf-featured .pf-place-t{padding:0 4px 4px}.pf-place-pic b{position:absolute;right:4px;bottom:4px;padding:1px 5px;border-radius:6px;background:rgba(0,0,0,.72);color:#fff;font-size:.75rem;font-weight:700;font-variant-numeric:tabular-nums}
 .pf-recent-pic{position:relative;flex:none;display:grid;place-items:center;width:96px;height:54px;border-radius:10px;overflow:hidden}
@@ -1009,6 +1025,7 @@ ${require('openvibe-shared/frame').noscriptNav({ name: 'OpenVibe.Network', links
 </div>
 ${bio ? `<p class="pf-bio">${esc(bio)}</p>` : ''}
 ${isPublic && publicLinks.length ? `<nav aria-label="${esc(name)}'s links"><ul class="pf-links">${links.map((link) => `<li><a rel="me noopener noreferrer" href="${esc(link.href)}">${esc(link.label)}</a></li>`).join('')}</ul></nav>` : ''}
+${isPublic ? proofsHtml(options && options.proofs, name) : ''}
 ${isPublic ? `<ul class="pf-stats">${stats}</ul>` : '<p class="pf-private">This profile is private.</p>'}
 </section>
 ${isPublic ? publicPlacesHtml(places, !!viewRef) : ''}
@@ -1026,4 +1043,4 @@ ${isPublic && recent.length ? '<script src="/js/profile-pictures.js" defer></scr
 </html>`;
 }
 
-module.exports = { createPublicProfiles, renderPage, pageFacts, PROFILE_AVATAR, publicPlacesHtml, recentHtml, recentCandidates, recentLivePictures, monthOf, profileViewRef, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS, LIVE_STATE_TTL_MS };
+module.exports = { createPublicProfiles, renderPage, proofsHtml, pageFacts, PROFILE_AVATAR, publicPlacesHtml, recentHtml, recentCandidates, recentLivePictures, monthOf, profileViewRef, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS, LIVE_STATE_TTL_MS };

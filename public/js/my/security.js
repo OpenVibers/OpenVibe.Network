@@ -480,6 +480,7 @@ async function loadSignInMethods() {
                 ${remove}</div>`;
         }).join('');
         el.innerHTML = rows + (known ? '' : unread);
+        if (typeof lsFilter === 'function') lsFilter();
     } catch (err) {
         el.innerHTML = '<p class="muted" style="font-size:13px">Your sign-in apps could not be read just now. Reload the page to try again.</p>';
     }
@@ -488,7 +489,8 @@ async function loadSignInMethods() {
 function drawConnectedAccounts(list, apps) {
     const box = document.getElementById('connected-accounts');
     if (!box) return;
-    box.hidden = !list.length;
+    box.dataset.apps = list.length ? '1' : '';
+    box.hidden = !list.length && !box.dataset.code;
     const rows = document.getElementById('connected-accounts-list');
     rows.innerHTML = list.map((p) => {
         const st = apps[p.id] || {};
@@ -574,7 +576,8 @@ async function loadLinked() {
     const ago = (iso) => { if (!iso) return ''; const d = (Date.now() - new Date(String(iso).replace(' ', 'T') + (String(iso).endsWith('Z') ? '' : 'Z')).getTime()) / 1000; if (d < 90) return 'just now'; if (d < 3600) return Math.round(d / 60) + 'm ago'; if (d < 86400) return Math.round(d / 3600) + 'h ago'; return Math.round(d / 86400) + 'd ago'; };
     try {
         const card = await apiFetch('/api/auth/users/' + currentUser.id + '/card');
-        const linked = card.user?.linked_services || [];
+        // The OpenVibe sites only: a profile linked by a code is drawn with its place, under Connected accounts.
+        const linked = (card.user?.linked_services || []).filter((l) => l.proof !== 'code');
         const known = new Set(linked.map(l => l.service));
         const rows = linked.map(l => {
             const site = SITES[l.service] || { name: l.service, icon: 'fa-link', url: null };

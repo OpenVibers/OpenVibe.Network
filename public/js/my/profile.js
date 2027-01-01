@@ -156,6 +156,7 @@ async function loadUser() {
                 loadNotifPrefs(), loadQuietHours(), loadTopicFollows(),
                 loadLinked(),
                 loadSignInMethods(),
+                loadCodePlaces(),
                 loadAnonInfo(),
                 loadEmailStatus(),
                 loadRecentTools(),

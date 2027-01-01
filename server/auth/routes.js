@@ -1102,8 +1102,11 @@ router.get('/users/:id/card', async (req, res) => {
     const userId = user.id;
 
     // Linked services, less any whose own terms keep it to the person (Strava)
-    const linked = (await db.prepare('SELECT service, service_username FROM linked_accounts WHERE user_id = ?').all(userId))
-        .filter((l) => providerPresets.shownPublicly(l.service));
+    // A profile linked by a code is a badge with its link, marked proof 'code'; one no longer there is not shown.
+    const linked = (await db.prepare('SELECT service, service_username, proof, profile_url, lapsed FROM linked_accounts WHERE user_id = ?').all(userId))
+        .filter((l) => providerPresets.shownPublicly(l.service) && !l.lapsed)
+        .map((l) => (l.proof === 'code' ? { service: l.service, service_username: l.service_username, proof: 'code', url: l.profile_url }
+            : { service: l.service, service_username: l.service_username }));
 
     // Follower count
     const followers = (await db.prepare('SELECT COUNT(*) as cnt FROM follows WHERE followed_id = ?').get(userId))?.cnt || 0;
