@@ -419,8 +419,8 @@ const SIGNIN_ICONS = {
     apple: { brand: 'apple' }, steam: { brand: 'steam' }, kick: { brand: 'kick' }, x: { brand: 'x' },
     facebook: { brand: 'facebook' }, microsoft: { icon: 'window' }, roblox: { icon: 'gamepad' },
 };
-function signInGlyph(id) {
-    const g = SIGNIN_ICONS[id] || { icon: 'globe' };
+function signInGlyph(id, icon) {
+    const g = SIGNIN_ICONS[id] || icon || { icon: 'globe' };
     return g.brand ? `<i data-ov-brand="${g.brand}" aria-hidden="true"></i>` : `<i data-ov-icon="${g.icon}" aria-hidden="true"></i>`;
 }
 async function loadSignInMethods() {
@@ -438,9 +438,12 @@ async function loadSignInMethods() {
         // The offered apps, then any the person has linked that are not offered today (switched off at the provider or
         // by the owner): still theirs, shown as not working, so they know it is not a way in right now.
         const providers = (listed.providers || []).slice();
+        // The places only linked (Connected accounts, below) come from the status too: offered once their keys are set.
         for (const [id, st] of Object.entries(apps)) {
-            if (st && st.linked && !providers.some((p) => p.id === id)) providers.push({ id, name: st.name || id });
+            if (st && (st.linked || st.signin === false) && !providers.some((p) => p.id === id)) providers.push({ id, name: st.name || id });
         }
+        drawConnectedAccounts(providers.filter((p) => (apps[p.id] || {}).signin === false), apps);
+        for (let i = providers.length - 1; i >= 0; i--) if ((apps[providers[i].id] || {}).signin === false) providers.splice(i, 1);
         const unread = '<p class="muted" style="font-size:13px">Which sign-in apps are linked to your account could not be read just now. Reload the page to try again.</p>';
         if (!providers.length) {
             el.innerHTML = known ? '<p class="muted" style="font-size:13px">No sign-in apps are set up on this network yet. Your password and passkeys still work.</p>' : unread;
@@ -481,12 +484,31 @@ async function loadSignInMethods() {
         el.innerHTML = '<p class="muted" style="font-size:13px">Your sign-in apps could not be read just now. Reload the page to try again.</p>';
     }
 }
+// Places a person links but never signs in with (TikTok, Spotify, …): link and unlink, nothing about ways in.
+function drawConnectedAccounts(list, apps) {
+    const box = document.getElementById('connected-accounts');
+    if (!box) return;
+    box.hidden = !list.length;
+    const rows = document.getElementById('connected-accounts-list');
+    rows.innerHTML = list.map((p) => {
+        const st = apps[p.id] || {};
+        const name = esc(p.name);
+        const who = st.linked ? (st.linked.service_username ? esc(st.linked.service_username) : 'linked') : 'not linked';
+        const act = st.linked
+            ? `<button class="btn" type="button" onclick="unlinkSignInApp('${esc(p.id)}', true)">Unlink</button>`
+            : `<button class="btn" type="button" onclick="linkSignInApp('${esc(p.id)}')">Link ${name}</button>`;
+        return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
+            <span class="svc-icon">${signInGlyph(p.id, st.icon)}</span>
+            <div><div class="svc-name">${name}</div><div class="svc-user">${who}</div></div>
+            ${act}</div>`;
+    }).join('');
+}
 function linkSignInApp(id) {
     // A full navigation, not a fetch: the provider's own page has to be shown, and it comes back to /my.
     window.location.href = API + '/api/auth/connect/' + encodeURIComponent(id) + '?mode=link';
 }
-async function unlinkSignInApp(id) {
-    if (!confirm('Remove this way of signing in? You can add it again any time.')) return;
+async function unlinkSignInApp(id, linkOnly = false) {
+    if (!confirm(linkOnly ? 'Unlink this account? You can link it again any time.' : 'Remove this way of signing in? You can add it again any time.')) return;
     try {
         const out = await apiFetch('/api/auth/connect/' + encodeURIComponent(id) + '/link', { method: 'DELETE' });
         toast(out.unlinked ? 'Removed.' : 'That was not linked.', 'success');
