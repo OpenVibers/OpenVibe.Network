@@ -645,7 +645,7 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
             const declined = String((req.headers && (req.headers.dnt || '')) || '') === '1' || String((req.headers && (req.headers['sec-gpc'] || '')) || '') === '1';
-            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, train, now: now() }));
+            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, train, now: now(), faces: await require('./faces').mode(db).catch(() => 'letters') }));
         } catch (err) { next(err); }
     }
 
@@ -905,7 +905,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
     const ld = isPublic ? seo.jsonLdTag({
         '@context': 'https://schema.org', '@type': 'ProfilePage', url: canonicalUrl, name: title,
         ...(String(u.created_at || '').length >= 10 ? { dateCreated: String(u.created_at).slice(0, 10) } : {}),
-        mainEntity: { '@type': 'Person', name, alternateName: `@${u.username}`, image: avatarUrl(u, 256), url: canonicalUrl, ...(bio ? { description: bio } : {}) },
+        mainEntity: { '@type': 'Person', name, alternateName: `@${u.username}`, image: avatarUrl(u, 256, options && options.faces), url: canonicalUrl, ...(bio ? { description: bio } : {}) },
     }) : '';
     return `<!DOCTYPE html>
 <html lang="en">
@@ -920,7 +920,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
 <meta property="og:url" content="${esc(canonicalUrl)}">
-<meta property="og:image" content="${esc(avatarUrl(u, 256))}">
+<meta property="og:image" content="${esc(avatarUrl(u, 256, options && options.faces))}">
 <meta property="profile:username" content="${esc(u.username)}">
 ${viewMeta}
 <link rel="alternate" type="application/json" href="/api/v1/profiles/${esc(encodeURIComponent(u.username))}">
@@ -1004,7 +1004,7 @@ ${require('openvibe-shared/frame').noscriptNav({ name: 'OpenVibe.Network', links
 <section class="pf-hero" aria-label="Profile">
 <div class="pf-banner" aria-hidden="true"></div>
 <div class="pf-head">
-<div class="pf-pic"><img class="pf-avatar" src="${esc(avatarUrl(u, PROFILE_AVATAR.request))}" alt="" width="${PROFILE_AVATAR.wide}" height="${PROFILE_AVATAR.wide}">${hatGlyph ? `<span class="pf-hat" title="${esc(hat.name)}" aria-hidden="true">${esc(hatGlyph)}</span>` : ''}</div>
+<div class="pf-pic"><img class="pf-avatar" src="${esc(avatarUrl(u, PROFILE_AVATAR.request, options && options.faces))}" alt="" width="${PROFILE_AVATAR.wide}" height="${PROFILE_AVATAR.wide}">${hatGlyph ? `<span class="pf-hat" title="${esc(hat.name)}" aria-hidden="true">${esc(hatGlyph)}</span>` : ''}</div>
 <div class="pf-who">${level ? `<p><a href="https://openvibe.quest/levels">Level ${level.level}</a> · ${level.xp} experience <progress aria-label="Experience to next level" value="${level.into}" max="${level.span}"></progress></p>` : ''}<h1>${badgeId ? `<img class="pf-name-badge" src="https://openvibe.media/o/${badgeId}?w=96&amp;fmt=webp" alt="" title="${esc(badge.name)}" width="32" height="32">` : ''}${fxClass ? `<span class="ov-fx ${fxClass}" title="${esc(fx.name)}"${mark}>${esc(name)}</span>` : mark ? `<span${mark}>${esc(name)}</span>` : esc(name)}</h1><p class="pf-handle">@${esc(u.username)}${isTest ? '<span class="pf-test-tag" title="A test account: it is hidden from public lists and never reaches a public feed">Test account</span>' : ''}${viewRef ? `<span class="pf-views" data-ov-view-count="network:profile:${esc(viewRef.id)}"></span>` : ''}</p></div>
 </div>
 ${bio ? `<p class="pf-bio">${esc(bio)}</p>` : ''}
@@ -1012,7 +1012,7 @@ ${isPublic && publicLinks.length ? `<nav aria-label="${esc(name)}'s links"><ul c
 ${isPublic ? `<ul class="pf-stats">${stats}</ul>` : '<p class="pf-private">This profile is private.</p>'}
 </section>
 ${isPublic ? publicPlacesHtml(places, !!viewRef) : ''}
-${isPublic ? recentHtml(recent, places, !!viewRef, options && options.now, avatarUrl(u, 64)) : ''}
+${isPublic ? recentHtml(recent, places, !!viewRef, options && options.now, avatarUrl(u, 64, options && options.faces)) : ''}
 ${isPublic ? showcaseHtml(inv, name) + badgesHtml(inv) + gamesHtml(inv) + itemsHtml(inv, u) : ''}
 </main>
 ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact' })}
