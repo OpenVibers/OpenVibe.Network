@@ -1015,6 +1015,8 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `notification_preferences` | Per-user category preferences |
 | `anon_users` | Anonymous user identities |
 | `user_sessions` | Active session tracking for multi-account |
+| `name_holds` | Names dealt to a visit, held ten minutes (hashed visit and address; name-deal.js) |
+| `name_deal_visits` | Deals a visit had, for one hour (the limit of 12) |
 | `user_effects` | Equipped name/particle effects |
 | `follows` | User follow relationships |
 | `wallets` | OpenCoins balance per Network user |
@@ -1246,5 +1248,5 @@ MIT (`license` in [package.json](package.json)).
 <!-- versions:start -->
 - openvibe-contracts: v0.522.0
 - openvibe-sdk: v0.266.0
-- openvibe-shared: v4.590.0
+- openvibe-shared: v4.594.0
 <!-- versions:end -->

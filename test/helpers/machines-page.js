@@ -20,7 +20,8 @@ class Node {
     get childNodes() { return this.children.slice(); }
     addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
     fire(t, ev = {}) { (this.listeners[t] || []).forEach((fn) => fn(ev)); }
-    focus() {} select() {} play() { return Promise.resolve(); }
+    focus() { Node.active = this; } select() {} play() { return Promise.resolve(); }
+    contains(n) { for (let x = n; x; x = x.parent) if (x === this) return true; return false; }
     click() { if (!this.disabled) this.fire('click', { preventDefault() {} }); }
     get classList() { const n = this; return { toggle: (c, on) => { n.className = on ? `${n.className} ${c}` : n.className.replace(c, ''); }, contains: (c) => n.className.split(' ').includes(c) }; }
     get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
@@ -41,13 +42,14 @@ function page({ answers, access = false, realTimers = false, src = SRC, accessSr
     const ids = { 'mc-list': new Node('div'), 'mc-status': new Node('p'), 'mc-pair': new Node('div'), 'mc-pair-btn': new Node('button'), settings: new Node('h2') };
     ids['mc-pair'].hidden = true;
     if (jobs) { ids['mc-jobs-all'] = new Node('div'); ids['mc-jobs-all'].hidden = true; }
+    Node.active = null;   // the focus, one page at a time
     const calls = [];
     const heard = {};
     const hear = { addEventListener: (t, fn) => { (heard[t] = heard[t] || []).push(fn); } };
     let timers = [];
     const sandbox = {
         window: hear,
-        document: { ...hear, hidden: false, getElementById: (id) => ids[id] || null, createElement: (t) => new Node(t), querySelectorAll: (sel) => (sel === '[data-machine]' ? ids['mc-list'].all((n) => n.getAttribute('data-machine')) : []) },
+        document: { ...hear, hidden: false, get activeElement() { return Node.active; }, getElementById: (id) => ids[id] || null, createElement: (t) => new Node(t), querySelectorAll: (sel) => (sel === '[data-machine]' ? ids['mc-list'].all((n) => n.getAttribute('data-machine')) : []) },
         console, Date, Number, String, Set, Math, JSON, Promise, URLSearchParams, location: { search },
         navigator: { clipboard: { writeText: async () => {} } },
         setInterval: (fn) => { timers.push(fn); return timers.length; }, clearInterval: () => { timers = []; },

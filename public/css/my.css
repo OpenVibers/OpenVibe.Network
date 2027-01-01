@@ -507,6 +507,11 @@ button.td-stat:hover span { color: var(--accent-light); }
 .mc-status-line.is-on { color: var(--text-secondary); }
 .mc-status-line.is-on > i { color: var(--success-text, var(--success, #22c55e)); }
 .mc-roles > .ma-switches { display: contents; }
+/* Lending a browser or desktop needs the machine's connection for everybody's jobs: the offer under the switch (my/machines.js). */
+.mc-roles > .mc-offer { grid-column: 1 / -1; display: grid; gap: 8px; min-width: 0; padding: 10px 12px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 6%, var(--bg-card)); }
+.mc-roles > .mc-offer[hidden] { display: none; }
+.mc-offer p { margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--text-secondary); overflow-wrap: anywhere; }
+@media (pointer:coarse){ .mc-offer .btn { min-height: 44px; } }
 .mc-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mc-revoke { background: transparent; border: 1px solid color-mix(in srgb, #ef4444 45%, var(--border)); color: var(--danger-text, #ef4444); }
 .mc-revoke.is-sure { background: #ef4444; color: #fff; border-color: #ef4444; }
@@ -1117,3 +1122,29 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 .mail-dead-do .ovk-btn{min-height:44px;flex:1 1 140px;max-width:220px}
 .mail-dead-said:empty{display:none}
 @media (max-width:480px){.mail-dead-do .ovk-btn{max-width:none}}
+/* The one-time made-up-name line (my/made-up.js): one card, the field beside its buttons, wrapping on a phone. */
+.made-up{margin:0 0 20px;padding:14px 18px;border-radius:16px;background:var(--bg-card);color:var(--text);border:1px solid var(--border);overflow-wrap:anywhere}
+.made-up[hidden]{display:none}
+.made-up form{display:grid;gap:10px;margin:0}
+.made-up form[hidden]{display:none}
+.made-up label{font-size:14px;line-height:1.5}
+.made-up-row{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+.made-up-row input{flex:1 1 180px;min-width:0;min-height:44px;font-size:16px;padding:0 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-input);color:var(--text)}
+.made-up-row input[aria-invalid="true"]{border-color:var(--danger,var(--live-red))}
+.made-up-row .ovk-btn{min-height:44px;flex:0 0 auto}
+.made-up-said{margin:8px 0 0;font-size:13px;color:var(--text-muted)}
+.made-up-said:empty{display:none}
+.made-up-said[data-error]{color:var(--danger-text,var(--text));font-weight:600}
+@media (max-width:480px){.made-up-row input{flex-basis:100%}.made-up-row .ovk-btn{flex:1 1 0}}
+/* Its cards (names dealt, openvibe-shared name-cards.css): smaller, inside the line; a card is the change, so the field
+   and Change step aside (Change comes back only to sign in again), and "Keep it" is the line's own button. */
+.made-up-cards{margin:4px 0 0}
+.made-up-cards[hidden]{display:none}
+.made-up-cards .ovnc-card{width:min(46cqi,190px)}
+.made-up-cards .ovnc-hello{font-size:1.1rem}
+.made-up-cards .ovnc-acts{position:static;background:none;padding:4px 0}
+.made-up-cards .ovnc-keep{display:none}
+.made-up form.has-cards .made-up-row input,.made-up form.has-cards #made-up-save:not([data-reauth]){display:none}
+/* "I'm ShimmeryMushroom" on one line here too, until name-cards.css says so itself (login.css has the same, and why). */
+.made-up .ovnc .ovnc-go{min-width:0;padding-inline:14px;white-space:nowrap;overflow-wrap:normal}
+@container (max-width:719.98px){.made-up .ovnc .ovnc-say{flex:none;justify-content:center;width:44px;padding:0;gap:0;font-size:0}.made-up .ovnc .ovnc-say>*{font-size:18px}}

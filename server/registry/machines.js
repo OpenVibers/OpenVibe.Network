@@ -20,6 +20,8 @@
  *                                                                          → { machine, stale? } (own session)
  *          The switches take { on, intent?: { view, seq } }: one switch at a time, the newest tap of a page wins
  *          (registry/switch-intents.js); `stale` says a newer tap of that page already came, so this one changed nothing.
+ *   POST   /api/v1/machines/:id/network-for                                → { machine, stale? } (own session)
+ *          { network_for: 'owner' | 'everyone', intent? }: whose jobs may use the machine's internet connection (Bot).
  *   POST   /api/v1/machines/:id/screen  network.machines.manage → 201 { machine_id, … } (the live screen)
  *   GET    /api/v1/machines/:id/screen  network.machines.read   → { live, signaling_url, … }
  *   DELETE /api/v1/machines/:id/screen  network.machines.manage → { stopped }
@@ -61,6 +63,8 @@ const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const MACHINE = /^dev_[0-9A-HJKMNP-TV-Z]{26}$/;
 const PRINCIPAL = /^lnk_[0-9A-HJKMNP-TV-Z]{26}$/;
 const KINDS = new Set(['onboard', 'bridge', 'server']);
+// Whose jobs may use a machine's internet connection (Bot's devices.network_for): the two words Bot knows.
+const NETWORK_FOR = Object.freeze(['owner', 'everyone']);
 const TOKEN_TTL_S = 300;
 // How long a call to Bot may take, and how long the person waits for a switch's change (which itself is never cut off).
 const BOT_WAIT_MS = 8000;
@@ -189,6 +193,9 @@ function machineOf(m) {
         // worker's facts say whether this machine can: its classes and whether its Link serves other people.
         shared_desktops: m.shared_desktops === true,
         shared_jobs: m.shared_jobs === true,
+        // Whose jobs may use its internet connection (Bot #968): 'owner' or 'everyone'. An older Bot does not say, and
+        // then the card shows no switch for it, rather than one that guesses.
+        ...(NETWORK_FOR.includes(m.network_for) ? { network_for: m.network_for } : {}),
         worker: m.worker && typeof m.worker === 'object' ? {
             classes: Array.isArray(m.worker.classes) ? m.worker.classes.filter((c) => typeof c === 'string' && /^[a-z]{1,16}$/.test(c)).slice(0, 8) : [],
             serve_others: m.worker.serve_others === true,
@@ -284,6 +291,7 @@ function createBotClient({ baseUrl, privateKey, issuer, fetchImpl = globalThis.f
         sharedDesks: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-desks`, { on: !!on }, subject, SETTLE),
         sharedDesktops: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-desktops`, { on: !!on }, subject, SETTLE),
         sharedJobs: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-jobs`, { on: !!on }, subject, SETTLE),
+        networkFor: (subject, id, choice) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/network-for`, { network_for: choice }, subject, SETTLE),
         screenStart: (subject, id, body) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/screen`, body || {}, subject),
         screenState: (subject, id) => call('GET', `/api/v1/machines/${encodeURIComponent(id)}/screen`, null, subject),
         screenStop: (subject, id) => call('DELETE', `/api/v1/machines/${encodeURIComponent(id)}/screen`, null, subject),
@@ -751,11 +759,11 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
     // but it may not turn on what an agent may do with the computer, show its screen, or hand its desks out.
     // One switch at a time per machine and switch, and a page's older tap never lands after its newer one
     // (registry/switch-intents.js): a page closing with a save still on its way leaves the newest tap saved.
-    const switchRoute = (route, change) => hub.post(`/:id/${route}`, manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
+    const switchRoute = (route, change, valueOf = booleanOn) => hub.post(`/:id/${route}`, manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
         const subject = await subjectOf(req);
         const id = machineId(req);
-        const on = booleanOn(req);
+        const on = valueOf(req);
         const intent = switchIntents.intentOf(req.body);
         const key = `${subject}|${id}|${route}`;
         const stale = intents.stale(key, route, intent);
@@ -775,6 +783,13 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
     // that work in a sandbox of its own (409 bot.desktops_not_lent, bot.worker_not_shared).
     switchRoute('shared-desktops', (...a) => bot.sharedDesktops(...a));
     switchRoute('shared-jobs', (...a) => bot.sharedJobs(...a));
+    // Whose jobs may use the machine's internet connection (Bot #968): only the owner's, or everybody's. Sites a lent
+    // browser, desktop or job opens see its address, so only the owner's own session chooses, and only these two words.
+    switchRoute('network-for', (...a) => bot.networkFor(...a), (req) => {
+        const choice = (req.body || {}).network_for;
+        if (!NETWORK_FOR.includes(choice)) throw new MachineError(422, 'registry.invalid_switch', 'network_for is owner or everyone');
+        return choice;
+    });
 
     // The live screen, to the owner only: Start (10 minutes by Bot's default), the state the page polls, Stop, and
     // the owner's own mouse and keyboard while it is shown. `signaling_url` is a viewer credential, so it never

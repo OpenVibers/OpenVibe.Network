@@ -1583,6 +1583,15 @@ app.use('/admin/review', require('./admin/review-queue').createReviewQueueRouter
 // a server-rendered staff page, read-only, before the admin SPA's catch-all.
 app.use('/admin/crawlers', require('./admin/crawlers').createCrawlersRouter({ requireAuth, config }));
 
+// The names preview (item 124): the cards a new person sees after a first sign-in, drawn on the sign-in page with real
+// dealt names that are held for nobody (login.js, GET /api/auth/names/preview answers staff only, switch staff or on).
+app.get('/admin/names-preview', async (req, res, next) => {
+    try {
+        const { html } = await require('./auth/providers/page').signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: false, path: req.path });
+        res.type('html').set({ 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex' }).send(html);
+    } catch (err) { next(err); }
+});
+
 // Admin panel — serve the SPA for /admin and any client-routed sub-path
 // (e.g. /admin/settings, /admin/analytics/overview). Auth is checked client-side.
 app.get(['/admin', '/admin/*'], (req, res) => {
