@@ -181,7 +181,8 @@ function jar() {
         const person = await db.prepare('SELECT * FROM users WHERE id = ?').get(link.user_id);
         const read = names.read(person.username);
         assert.ok(read, `named with a dealt name (${person.username})`);
-        assert.ok([read.first.family, read.second.family].includes('live'), 'from the site in the return address');
+        // A site borrows words from its neighbours (Note is music's and live's): FAMILIES.live has every word it deals.
+        assert.ok(read.first.family === 'live' || names.FAMILIES.live.some((w) => w.word === read.second.word), `from the site in the return address (${person.username})`);
         assert.strictEqual(person.display_name, read.name, 'the display name is the dealt name too');
         assert.ok(!PRIVATE_NAME.test(JSON.stringify(person)), 'the provider name is not on the account');
         assert.ok(!PRIVATE_NAME.test(link.service_username || ''), 'nor on the link the card lists');
