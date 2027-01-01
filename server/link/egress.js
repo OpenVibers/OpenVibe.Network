@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const express = require('express');
 const { http } = require('openvibe-contracts');
 const { ensureUserSubject } = require('../identity/subjects');
+const exits = require('./exit');
 const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const SESSION = /^ses_[0-9A-HJKMNP-TV-Z]{26}$/;
 const MACHINE = /^dev_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -93,12 +94,19 @@ async function settleRoute(tx, parentSession, nodeId, expiresAt, keyBytes, nowTs
 // settings save take turns on it (NO KEY UPDATE, so route rows' foreign-key checks are not blocked by it), then the
 // main assignment and each route settle, and route sessions the plan no longer uses end, so removing a rule and adding
 // it back issues a new credential rather than the old one.
-async function settleDesk(db, sessionId, keyBytes, nowTs) {
+// `host` (the desk host's plan read only): { owner, lends }. Another person's desk on a host that does not lend its own
+// connection is exit-only (./exit.js); the mark stays on the session, so a settle without the host keeps it.
+async function settleDesk(db, sessionId, keyBytes, nowTs, { host, bot } = {}) {
     return db.tx(async (tx) => {
-        const cur = await tx.prepare('SELECT session_id, owner_subject, node_id, credential_hash, assign_gen, ended, expires_at FROM link_egress_sessions WHERE session_id = ? FOR NO KEY UPDATE')
+        const cur = await tx.prepare('SELECT session_id, owner_subject, node_id, credential_hash, assign_gen, ended, expires_at, exit_only FROM link_egress_sessions WHERE session_id = ? FOR NO KEY UPDATE')
             .get(sessionId);
         if (!cur || cur.ended || Number(cur.expires_at) <= nowTs) throw fail(404, 'desk_unknown');
-        const route = await selectRoute(tx, cur.owner_subject, nowTs);
+        let exitOnly = !!cur.exit_only;
+        if (host) {
+            exitOnly = host.owner !== cur.owner_subject && host.lends !== true;
+            if (exitOnly !== !!cur.exit_only) await tx.prepare('UPDATE link_egress_sessions SET exit_only = ? WHERE session_id = ?').run(exitOnly, sessionId);
+        }
+        const route = await selectRoute(tx, cur.owner_subject, nowTs, { exitOnly, bot });
         const credential = await settleMain(tx, cur, route.device || null, keyBytes);
         // 12-19: every site rule that goes through a machine other than the desk's main route gets its own session
         // (one per machine), with the desk's expiry; the main machine's rules reuse the desk's session.
@@ -167,16 +175,34 @@ async function ownNode(db, req) {
     return node(db, req.principal.sub.slice(5));
 }
 
-async function cloudMachine(bot, principal) {
+async function cloudHost(bot, principal) {
     if (principal.paired_by_service !== 'bot' || principal.owner_kind !== 'user') throw fail(403, 'node_required');
     // Pairing refs identify a robot or worker group, not a dev_ machine. Bot owns this binding.
     const machines = (await bot.list(principal.owner_subject)).machines || [];
     const machine = machines.find(m => m.node_id === principal.id && MACHINE.test(m.id || ''));
     if (!machine) throw fail(403, 'node_unavailable');
-    return machine.id;
+    // Whose jobs may use its connection (Bot #968): only 'everyone' lends it; an older Bot that does not say does not.
+    return { id: machine.id, host: { owner: principal.owner_subject, lends: machine.network_for === 'everyone' } };
+}
+const cloudMachine = async (bot, principal) => (await cloudHost(bot, principal)).id;
+// Bot for the exit checks; a deployment without Bot's address has no exit (every check is then false).
+const exitBot = (locals) => { try { return exits.botFor(locals); } catch { return null; } };
+
+async function selectRoute(db, owner, now = Date.now(), { exitOnly = false, bot } = {}) {
+    const plan = await ownRoute(db, owner, now);
+    if (!exitOnly) return plan;
+    // Exit-only (cloud-browsers-0101): the person's own machines still serve; nothing goes out through the desk host.
+    // Excluded sites and per-site rules whose machine is away would go direct there, so they go through the exit or wait.
+    const base = { ...plan, exit_only: true, excluded_sites: [], routes: plan.routes.map(r => (r.mode === 'link' ? r : { site: r.site, via: r.via, mode: 'wait' })) };
+    // Excluded sites mean "OpenVibe's address": the exit when it is the main route, otherwise they wait.
+    if (plan.mode === 'link') return { ...base, routes: [...base.routes, ...plan.excluded_sites.map(site => ({ site, via: 'openvibe', mode: 'wait' }))] };
+    const pick = await exits.pickExit(db, bot, owner, now);
+    if (pick.device) return { ...base, mode: 'link', device: pick.device, device_name: 'OpenVibe exit', relay_url: pick.relay_url, exit: true };
+    const { device: _d, device_name: _n, relay_url: _r, ...rest } = base;
+    return { ...rest, mode: 'wait', wait_reason: pick.wait };
 }
 
-async function selectRoute(db, owner, now = Date.now()) {
+async function ownRoute(db, owner, now) {
     const prefs = await settings(db, owner);
     const devices = await db.prepare(`SELECT n.id, n.name, d.relay_url, d.checked_at FROM platform_node_principals n
         LEFT JOIN link_egress_devices d ON d.node_id = n.id
@@ -197,7 +223,7 @@ async function selectRoute(db, owner, now = Date.now()) {
     return { mode: 'link', device: online.id, device_name: online.name || 'My computer', relay_url: online.relay_url, ...prefs, routes };
 }
 
-async function open(db, { session_id: session, credential, node_id: nodeId, link_id: linkId }, now = Date.now()) {
+async function open(db, { session_id: session, credential, node_id: nodeId, link_id: linkId }, now = Date.now(), { bot } = {}) {
     // Link's exit names itself link_id (internal/egress/client.go Open); node_id is what this side always read, so every
     // session was refused (12-13: Link 0.93.4's refusal log, "OpenVibe did not confirm the session"). Either name.
     const device = nodeId || linkId;
@@ -206,14 +232,24 @@ async function open(db, { session_id: session, credential, node_id: nodeId, link
     const isRoute = !row;
     if (!row) {
         // 12-19: a site route to another of the owner's machines has its own session under the desk's (route sessions)
-        row = await db.prepare(`SELECT r.session_id, r.node_id, r.credential_hash, r.expires_at, (r.ended OR p.ended) AS ended, p.owner_subject,
+        row = await db.prepare(`SELECT r.session_id, r.node_id, r.credential_hash, r.expires_at, (r.ended OR p.ended) AS ended, p.owner_subject, false AS exit_only,
             p.node_id AS parent_node FROM link_egress_route_sessions r JOIN link_egress_sessions p ON p.session_id = r.parent_session WHERE r.session_id = ?`).get(session);
     }
     if (!row || row.ended || Number(row.expires_at) <= now || row.node_id !== device ||
         !crypto.timingSafeEqual(Buffer.from(row.credential_hash, 'hex'), Buffer.from(sha(credential), 'hex'))) throw fail(403, 'refused');
     const target = await node(db, device);
     // Never trust the ownership captured at registration: unpairing, transfers and opt-out take effect here.
-    if (target.owner_kind !== 'user' || target.owner_subject !== row.owner_subject) throw fail(403, 'owner_mismatch');
+    if (target.owner_kind !== 'user' || target.owner_subject !== row.owner_subject) {
+        // Another person's machine only as an OpenVibe exit, for the desk session settled to it (never a route session).
+        if (isRoute) throw fail(403, 'owner_mismatch');
+        const left = await exits.checkOpen(db, bot, row, device, now);
+        const prefs = await settings(db, row.owner_subject);
+        // The exit serves everything of this session except the person's own site rules (never through an exit); its
+        // monthly allowance is its owner's, as for any exit Link. The person's day is counted by reservations.
+        return { session_id: session, node_id: device, expires_at: Number(row.expires_at), exit: true, daily_bytes_left: left,
+            egress_via_link: true, offline_choice: 'wait', monthly_bytes: (await settings(db, target.owner_subject)).monthly_bytes, excluded_sites: [],
+            site_routes: (prefs.site_routes || []).map(r => ({ site: r.site, via: r.via === 'home' ? 'none' : r.via })) };
+    }
     const prefs = await settings(db, row.owner_subject);
     if (prefs.monthly_bytes === 0) throw fail(403, 'disabled');
     // The scope is THIS session's, from the current settings (Network#1572 review), because Link re-checks open
@@ -266,7 +302,7 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
                     monthly_bytes = EXCLUDED.monthly_bytes, excluded_sites = EXCLUDED.excluded_sites, site_routes = EXCLUDED.site_routes`)
                     .run(owner, p.egress_via_link, p.offline_choice, p.monthly_bytes, JSON.stringify(p.excluded_sites), JSON.stringify(p.site_routes));
                 for (const s of live) {
-                    await settleDesk(tx, s.session_id, keyBytes, now()).catch((e) => { if (e.code !== 'egress.desk_unknown') throw e; });
+                    await settleDesk(tx, s.session_id, keyBytes, now(), { bot: exitBot(req.app.locals) }).catch((e) => { if (e.code !== 'egress.desk_unknown') throw e; });
                 }
             });
             res.json(await settings(db, owner));
@@ -294,14 +330,19 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
             if (!DESK.test(req.params.desk)) throw fail(404, 'desk_unknown');
             const { config, privateKey } = req.app.locals;
             const bot = require('../registry/machines').createBotClient({ baseUrl: config.services.bot.internalUrl, privateKey, issuer: config.jwt.issuer });
-            const machine = await cloudMachine(bot, n);
+            const { id: machine, host } = await cloudHost(bot, n);
             const row = await db.prepare('SELECT session_id FROM link_egress_sessions WHERE machine = ? AND desk = ? AND ended = false AND expires_at > ?')
                 .get(machine, req.params.desk, now());
             if (!row) throw fail(404, 'desk_unknown');
             // Each assignment settles atomically (Network#1572): unchanged assignments return the settled credential,
             // changed ones advance the generation once under the desk's row lock.
             const keyBytes = await egressKey(db, config);
-            res.json(await settleDesk(db, row.session_id, keyBytes, now()));
+            res.json(await settleDesk(db, row.session_id, keyBytes, now(), { host, bot: exitBot(req.app.locals) }));
+        }));
+        // An OpenVibe exit reserves the bytes of a session settled to it before it sends them (./exit.js).
+        self.post('/egress/exit/usage', express.json({ limit: '2kb' }), wrap(async (req, res) => {
+            const db = req.app.locals.db, n = await ownNode(db, req);
+            res.json(await exits.reserve(db, n.id, req.body || {}, now()));
         }));
     }
     if (internal) {
@@ -374,8 +415,8 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
 function publicRouter() {
     const r = express.Router();
     r.post('/api/v1/link-egress/open', require('express-rate-limit')({ windowMs: 10_000, max: 3000 }),
-        express.json({ limit: '2kb' }), wrap(async (req, res) => res.json(await open(req.app.locals.db, req.body || {}))));
+        express.json({ limit: '2kb' }), wrap(async (req, res) => res.json(await open(req.app.locals.db, req.body || {}, Date.now(), { bot: exitBot(req.app.locals) }))));
     return r;
 }
 
-module.exports = { cloudMachine, publicRouter, mount, settings, validateSettings, selectRoute, open, egressCredential, EXPLANATION, DEFAULT_BYTES };
+module.exports = { cloudMachine, cloudHost, settleDesk, publicRouter, mount, settings, validateSettings, selectRoute, open, egressCredential, EXPLANATION, DEFAULT_BYTES };

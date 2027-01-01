@@ -377,6 +377,8 @@ async function networkPart(db, userId) {
     });
     // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
     add('today_streams.json', (await rowsFor('today_streams.json', 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
+    // Their bytes through an OpenVibe exit, one row a day (server/link/exit.js; kept two days).
+    add('browsing_exit.json', (await rowsFor('browsing_exit.json', 'link_exit_usage', "scope = 'person' AND holder = ?", [u.subject_id])).rows);
     add('developer_projects.json', {
         owned: (await rowsFor('developer_projects.json', 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
         memberships: (await rowsFor('developer_projects.json', 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
@@ -747,6 +749,8 @@ async function eraseOnce(db, candidate, at, now) {
         await del('feed_item_authors', `actor_subject IN ${inS}`, subjects, 'feed_item_authors');
         // The kept versions of their Today streams (the events consumer's today_event_states): gone with the streamer.
         await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');
+        // Their daily bytes through an OpenVibe exit (server/link/exit.js); the exit's own total names nobody and stays.
+        await del('link_exit_usage', `scope = 'person' AND holder IN ${inS}`, subjects, 'browsing_exit');
         // Their cards in the network feed (a Live "<name> went live: …" card keeps the name in its title, and its first
         // frame): gone with them, with the saved place of a removed Today card of theirs and the handles that named them.
         // A collector's write after this finds the account erased and stores nothing (feed/store.js erasedActor).
