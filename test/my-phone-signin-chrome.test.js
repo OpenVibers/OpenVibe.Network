@@ -131,12 +131,12 @@ const qrScript = security.slice(security.indexOf('/* ── Sign in on another d
                 await wait(1100);
                 got = await ev(`return { starts: window.__starts, expired: !document.getElementById('qr-expired').hidden, timer: document.getElementById('qr-timer').textContent };`);
                 assert.deepStrictEqual(got, { starts: 3, expired: true, timer: 'Code expired' }, `${at}: two new codes by themselves, then New code`);
-                await ev(`document.querySelector('#qr-expired .btn').focus();`);
+                await ev(`window.__ttl = 1500; document.querySelector('#qr-expired .btn').focus();`);   // long enough to close it in time on a busy machine
                 await key('Enter');
                 await wait(20);
                 assert.deepStrictEqual(await ev(`return [window.__starts, document.getElementById('qr-expired').hidden];`), [4, true], `${at}: New code makes one`);
                 await ev(`qrSigninClose();`);
-                await wait(700);
+                await wait(1700);
                 assert.strictEqual(await ev(`return window.__starts;`), 4, `${at}: a closed sheet makes no more codes`);
 
                 // ── A code that cannot be made says why on the tile, with New code under it ──
