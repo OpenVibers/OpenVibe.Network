@@ -83,12 +83,19 @@ async function checkSessionUser(db, decoded, { revocation = true } = {}) {
 }
 
 /**
- * The name of the session a token belongs to: its jti, which every sliding renewal keeps (auth/routes.js signToken);
- * for a token signed before jti, the SHA-256 of its own claims (a renewal of it got a jti of its own).
+ * The jti of the session a token belongs to. A token with one keeps it through every sliding renewal (auth/routes.js
+ * signToken). One without (signed before jti, 2026-11-05, or an OAuth access token of oauth-routes.js issueTokenPair)
+ * is named by the SHA-256 of its own claims, and signToken gives its renewal that same jti: a sign-out with the
+ * jti-less token ends the renewals made of it too, not only itself. A renewal signed before this rule got a random jti
+ * that nothing in the old token names; that one is ended by signing out with it (the page hands over what it holds).
  */
+function sessionJti(decoded) {
+    if (decoded && typeof decoded.jti === 'string' && decoded.jti) return decoded.jti;
+    return require('crypto').createHash('sha256').update(JSON.stringify(decoded || {})).digest('hex').slice(0, 32);
+}
+/** The ended_sessions key of the session a token belongs to (sessionJti). */
 function sessionKey(decoded) {
-    if (decoded && typeof decoded.jti === 'string' && decoded.jti) return `jti:${decoded.jti}`;
-    return `claims:${require('crypto').createHash('sha256').update(JSON.stringify(decoded || {})).digest('base64url')}`;
+    return `jti:${sessionJti(decoded)}`;
 }
 
 /**
@@ -332,4 +339,4 @@ function makeRequireAuth(getCtx, signToken, { dockScope = null } = {}) {
     };
 }
 
-module.exports = { verifySession, checkSessionUser, readyToRenew, endSessions, sessionKey, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken, silentSignInToken, ssoUnsettled, markSsoUnsettled, markSsoStale, clearSsoMark, ssoMarkFor, ssoMarkNames, SSO_UNSETTLED_COOKIE, SSO_SETTLED_COOKIE, SSO_STALE_MARK };
+module.exports = { verifySession, checkSessionUser, readyToRenew, endSessions, sessionKey, sessionJti, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken, silentSignInToken, ssoUnsettled, markSsoUnsettled, markSsoStale, clearSsoMark, ssoMarkFor, ssoMarkNames, SSO_UNSETTLED_COOKIE, SSO_SETTLED_COOKIE, SSO_STALE_MARK };

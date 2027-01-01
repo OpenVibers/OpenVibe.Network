@@ -1039,7 +1039,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
 | `mesh_domains` | Domains a person proved with a TXT record at `_openvibe.<domain>`, for a private network on their own domain (plan 167; `NETWORK_MESH_DOMAINS`, off by default; nothing uses them yet; looked up again daily; the proof ends when the record has been gone for `NETWORK_MESH_DOMAIN_LAPSE_DAYS` days, 7 by default) |
 | `email_failure_notices` | The UTC days a failing-mail notice went to the staff's bell, with the count of failures and addresses (no address); kept 30 days |
-| `ended_sessions` | The sessions a browser signed out of (POST /api/auth/logout): the session's jti (or a hash of a pre-jti token's claims), never the token or the person; every copy of that session is refused, kept until none could still be renewed |
+| `ended_sessions` | The sessions a browser signed out of (POST /api/auth/logout): the session's jti (for a token without one, a hash of its claims, which its renewals take as their jti), never the token or the person; every copy of that session is refused, kept until none could still be renewed |
 
 ---
 

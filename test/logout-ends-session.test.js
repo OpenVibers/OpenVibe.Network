@@ -59,15 +59,16 @@ await new Promise(r => brokenServer.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 const brokenBase = `http://127.0.0.1:${brokenServer.address().port}`;
 const answer = async (r) => ({ status: r.status, body: await r.json().catch(() => ({})), cookies: r.headers.getSetCookie() });
-const logout = ({ cookie = {}, bearer, body, headers = {}, at = base } = {}) => fetch(at + '/api/auth/logout', {
+// The sign-out page's own request: same-origin JSON. `json: false` is a plain form post (no body type).
+const logout = ({ cookie = {}, bearer, body, headers = {}, at = base, json = true } = {}) => fetch(at + '/api/auth/logout', {
     method: 'POST',
     headers: {
-        ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(json ? { 'content-type': 'application/json' } : {}),
         ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
         ...(Object.keys(cookie).length ? { cookie: Object.entries(cookie).map(([k, v]) => `${k}=${v}`).join('; ') } : {}),
         ...headers,
     },
-    body: body ? JSON.stringify(body) : undefined,
+    body: json ? JSON.stringify(body || {}) : undefined,
 }).then(answer);
 const confirm = (token, extra = {}) => fetch(base + '/oauth/confirm', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ token, client_id: CLIENT, redirect_uri: REDIRECT, state: 'st', ...extra }) }).then(answer);
@@ -117,6 +118,23 @@ try {
     assert.strictEqual((await logout({ bearer: danTok })).status, 200);
     assert.strictEqual((await me(danTok)).status, 401);
 
+    // ── Only the sign-out page's own request ends the session its cookies name: ov_sso is SameSite=None, so it rides
+    //    along with a request from a sibling site, an older browser's form post (no Sec-Fetch-Site) or an extension
+    //    page. Those only drop the cookies, as POST /sso/sync refuses them (sso-check.js sameOriginWrite).
+    const kim = await mk('kim'); const kimTok = signIn(kim);
+    r = await logout({ cookie: { ov_token: kimTok, ov_sso: kimTok }, headers: { 'sec-fetch-site': 'same-site' } });
+    assert.strictEqual(r.status, 200);
+    assert.ok(r.cookies.some(c => /^ov_sso=;/.test(c)), 'the cookies still go');
+    assert.strictEqual((await me(kimTok)).status, 200, 'a sibling site ends no session');
+    r = await logout({ cookie: { ov_sso: kimTok }, headers: { origin: 'https://sibling.openvibe.network' } });
+    assert.strictEqual((await me(kimTok)).status, 200, 'nor a request from another origin without Sec-Fetch-Site');
+    r = await logout({ cookie: { ov_sso: kimTok }, json: false });
+    assert.strictEqual((await me(kimTok)).status, 200, 'nor an older browser\'s form post');
+    r = await logout({ cookie: { ov_sso: kimTok }, headers: { origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop' } });
+    assert.strictEqual((await me(kimTok)).status, 200, 'nor an extension page');
+    r = await logout({ cookie: { ov_sso: kimTok }, headers: { 'sec-fetch-site': 'same-origin', origin: base } });
+    assert.strictEqual((await me(kimTok)).status, 401, 'the sign-out page itself does');
+
     // ── Another site cannot end the session through the cookies (logout CSRF), it only drops them as before; the
     //    chooser's cookie-only drop (keep_session) keeps the session for the saved account.
     const eve = await mk('eve'); const eveTok = signIn(eve);
@@ -137,13 +155,41 @@ try {
     assert.strictEqual((await logout({ cookie: { ov_sso: oldA } })).status, 200);
     assert.strictEqual((await confirm(oldA)).status, 401, 'the pre-jti token is ended');
     assert.strictEqual((await me(oldB)).status, 200, 'another pre-jti session of the person is not');
+    // A jti-less token (before jti, or an OAuth access token) renewed by a Network route: the renewal is the same
+    // session, so a sign-out with the token it renewed ends it too.
+    const jon = await mk('jon');
+    const oldC = preJti(jon, 40 * 60);   // past half its hour: the next request renews it
+    const renewedC = (await fetch(base + '/api/auth/me', { headers: { authorization: `Bearer ${oldC}` } })).headers.get('x-ov-token');
+    assert.ok(renewedC, 'renewed');
+    assert.strictEqual(claims(renewedC).jti, require('../server/auth/session').sessionJti(claims(oldC)), 'named by the token it renews');
+    assert.strictEqual(claims(renewed(jon, renewedC)).jti, claims(renewedC).jti, 'and kept by its own renewals');
+    const otherC = preJti(jon, 41 * 60);
+    const renewedOther = (await fetch(base + '/api/auth/me', { headers: { authorization: `Bearer ${otherC}` } })).headers.get('x-ov-token');
+    assert.notStrictEqual(claims(renewedOther).jti, claims(renewedC).jti, 'another jti-less session renews to another');
+    assert.strictEqual((await me(renewedC)).status, 200);
+    assert.strictEqual((await logout({ body: { tokens: [oldC] } })).status, 200);
+    assert.strictEqual((await me(renewedC)).status, 401, 'the renewal of the token signed out with is ended');
+    assert.strictEqual((await confirm(renewedC)).status, 401, 'and confirms no app');
+    assert.strictEqual((await me(renewedOther)).status, 200, 'the other session is not');
 
     // ── An error is not a sign-out: the session could not be ended → 503, the page offers a retry.
     const gus = await mk('gus'); const gusTok = signIn(gus);
-    r = await logout({ cookie: { ov_sso: gusTok }, at: brokenBase });
+    r = await logout({ cookie: { ov_token: gusTok, ov_sso: gusTok }, at: brokenBase });
     assert.strictEqual(r.status, 503);
     assert.strictEqual(r.body.ok, false);
     assert.strictEqual((await me(gusTok)).status, 200, 'still signed in, and told so');
+    // ov_sso stays for the retry to end, marked so it signs no one in meanwhile; the page cookie goes.
+    assert.ok(!r.cookies.some(c => /^ov_sso=/.test(c)), 'ov_sso is not cleared: ' + r.cookies.join(' | '));
+    assert.ok(r.cookies.some(c => /^ov_sso_unsettled=stale;/.test(c)), 'and marked stale');
+    assert.ok(r.cookies.some(c => /^ov_token=;/.test(c)));
+    const session = require('../server/auth/session');
+    assert.strictEqual(session.requestToken({ headers: {}, cookies: { ov_sso: gusTok, ov_sso_unsettled: 'stale' } }), null, 'the marked ov_sso is no session');
+    assert.deepStrictEqual(session.silentSignInToken({ headers: {}, cookies: { ov_sso: gusTok, ov_sso_unsettled: 'stale' } }).token, null);
+    // The retry carries what the browser has left: ov_sso and the mark. It ends the session, then clears them.
+    r = await logout({ cookie: { ov_sso: gusTok, ov_sso_unsettled: 'stale' }, body: { tokens: [] } });
+    assert.deepStrictEqual([r.status, r.body], [200, { ok: true }]);
+    assert.ok(r.cookies.some(c => /^ov_sso=;/.test(c)));
+    assert.strictEqual((await me(gusTok)).status, 401, 'the retry signed it out');
 
     // ── Changed while it waited: a sign-out that lands while /oauth/confirm writes the consent answer gets no code.
     const hal = await mk('hal'); const halTok = signIn(hal);

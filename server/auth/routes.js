@@ -68,7 +68,10 @@ function signToken(user, privateKey, config, { renew = null, authTime, stepUp = 
     const audience = [...audienceSet];
     // jti names the session and survives sliding renewals: a QR sign-in is approved only by the
     // exact session that started it (req.tokenClaims.jti), never by another session of the person.
-    const jti = renew && renew.jti ? renew.jti : crypto.randomBytes(16).toString('hex');
+    // A renewal of a token without one (before jti, or an OAuth access token) is named by that token's
+    // claims (session.js sessionJti), so a sign-out with the token it renewed ends it too.
+    const renewsToken = renew && typeof renew === 'object' && (renew.jti || (Number.isFinite(renew.iat) && renew.sub !== undefined));
+    const jti = renewsToken ? require('./session').sessionJti(renew) : crypto.randomBytes(16).toString('hex');
     // `authTime === null` is a deliberate "no auth_time" (a QR source that had none); otherwise an
     // explicit value wins, and the old renewal/new-sign-in rules stand.
     const signInTime = authTime === null
@@ -771,28 +774,36 @@ router.post('/sign-out-everywhere', requireAuth, async (req, res) => {
 // Server-side sign-out: the page-side storage is cleared by the caller; this drops the cookies
 // only the server can (ov_sso is httpOnly) and ends the sessions it is handed, so a copy of the token
 // left in this browser can no longer be renewed or confirmed to an app (/oauth/confirm). Those are the
-// Bearer, the page's own `tokens` (the ones it is about to forget) and, unless another site sent the
-// request or it comes from an extension, the two session cookies. `keep_session: true` only drops the
-// cookies (the chooser's "cookies could not follow" path: the sessions stay saved accounts).
-// Idempotent, no auth required. 503 when the sessions could not be ended: not signed out yet.
+// Bearer, the page's own `tokens` (the ones it is about to forget) and the two session cookies, the
+// latter only from a same-origin JSON request (sso-check.js sameOriginWrite, as POST /sso/sync): the
+// SameSite=None ov_sso rides along with a request from a sibling site, an older browser without
+// Sec-Fetch-Site or an extension page, and none of those may end this browser's session. Such a request
+// only drops the cookies, as before. `keep_session: true` only drops the cookies (the chooser's "cookies
+// could not follow" path: the sessions stay saved accounts).
+// Idempotent, no auth required. 503 when the sessions could not be ended: not signed out yet. The page
+// cookie still goes, but ov_sso stays, marked stale so it signs no one in (session.js markSsoStale), for
+// the retry to end: cleared here, the retry would carry nothing and be answered "signed out".
 router.post('/logout', async (req, res) => {
     const session = require('./session');
-    session.clearSessionCookies(res);
     res.set('Cache-Control', 'no-store');
     const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
-    if (body.keep_session === true) return res.json({ ok: true });
+    if (body.keep_session === true) {
+        session.clearSessionCookies(res);
+        return res.json({ ok: true });
+    }
     const tokens = [];
     const h = req.headers.authorization;
     if (h && h.startsWith('Bearer ')) tokens.push(h.slice(7));
     if (Array.isArray(body.tokens)) tokens.push(...body.tokens.slice(0, 20));
-    if (req.headers['sec-fetch-site'] !== 'cross-site' && !require('./extension-origin').isExtensionOrigin(req.headers.origin)) {
-        tokens.push(req.cookies?.ov_token, req.cookies?.ov_sso);
-    }
+    if (require('./sso-check').sameOriginWrite(req)) tokens.push(req.cookies?.ov_token, req.cookies?.ov_sso);
     try {
         await session.endSessions(await getDb(req), tokens.filter(t => typeof t === 'string' && t && t.length <= 8192), { publicKey: req.app.locals.publicKey, config: getConfig(req) });
     } catch {
+        res.clearCookie('ov_token', { path: '/', sameSite: 'Lax', secure: true });
+        if (req.cookies?.ov_sso) session.markSsoStale(res);
         return res.status(503).json({ ok: false, error: 'Sign-out could not be finished. Try again.' });
     }
+    session.clearSessionCookies(res);
     res.json({ ok: true });
 });
 

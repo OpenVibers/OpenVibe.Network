@@ -115,4 +115,4 @@ function createSsoSyncRoute(getCtx) {
     };
 }
 
-module.exports = { createSsoCheckRoute, createSsoSyncRoute, allowedOrigin, renderCheck };
+module.exports = { createSsoCheckRoute, createSsoSyncRoute, allowedOrigin, renderCheck, sameOriginWrite };
