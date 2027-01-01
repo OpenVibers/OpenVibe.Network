@@ -33,8 +33,12 @@ const key = { kind: 'key', secret: true, testable: true };
 assert.strictEqual(S.setupStateLine({ ...key, state: 'needed', required_for: 'Card payments' }), 'Needed for card payments.');
 assert.strictEqual(S.setupStateLine({ ...key, state: 'needed', required_for: 'GPUs for rent' }), 'Needed for GPUs for rent.', 'an acronym keeps its capitals');
 assert.strictEqual(S.setupStateLine({ ...key, state: 'optional' }), '', 'optional says nothing: the chip says it (12-05)');
-assert.strictEqual(S.setupStateLine({ ...key, state: 'not_working', set: true, hint: 'WXYZ', set_at: '2026-11-07', last_test: { passed: false, message: 'Telegram answered 401', at: 'x' } }),
+// setupDay leaves the year out only for this year, so the dates follow the clock instead of a fixed year.
+const thisYear = new Date().getFullYear();
+assert.strictEqual(S.setupStateLine({ ...key, state: 'not_working', set: true, hint: 'WXYZ', set_at: `${thisYear}-11-07`, last_test: { passed: false, message: 'Telegram answered 401', at: 'x' } }),
     '••••WXYZ · set Nov 7 · test failed 5m ago: Telegram answered 401');
+assert.strictEqual(S.setupStateLine({ ...key, state: 'not_working', set: true, hint: 'WXYZ', set_at: `${thisYear - 1}-11-07`, last_test: { passed: false, message: 'Telegram answered 401', at: 'x' } }),
+    `••••WXYZ · set Nov 7, ${thisYear - 1} · test failed 5m ago: Telegram answered 401`, 'a date from an earlier year keeps its year');
 assert.strictEqual(S.setupStateLine({ ...key, state: 'connected', set: true, hint: 'a1b2', last_test: null }), '••••a1b2 · not tested yet');
 assert.strictEqual(S.setupStateLine({ ...key, state: 'untested', set: true, hint: 'a1b2', last_test: null }), '••••a1b2 · saved, not tested yet: press Test');
 assert.strictEqual(S.SETUP_STATE.untested.label, 'Not tested', 'its own chip, not Connected');
