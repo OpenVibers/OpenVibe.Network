@@ -59,9 +59,15 @@ const url = (srv, path) => `http://127.0.0.1:${srv.address().port}${path}`;
     assert.deepStrictEqual(p.discover_ids, svc.ranking().order, 'with no click data the Discover order is the frame order');
 
     // A click on Games (50 of them) puts it first; every open site stays in the list exactly once.
+    // The Discover order is one Thompson sample seeded from Date.now() ^ Math.random(): with 58 open sites the
+    // estimate is two impressions each, so Games draws Beta(51, 1) against Live's Beta(2, 2) and 56 Beta(1, 3), and
+    // about 1 seed in 230 puts another site first (seed 270 puts Live there, the red run on PR 1951). The sampler stays
+    // random in the service; the test pins its seed so the check is the same on every run.
     await db.prepare("INSERT INTO menu_clicks (day, section, to_site, pos_bucket, n) VALUES (substring(ov_now(), 1, 10), 'discover', 'games', '1-2', 50), (substring(ov_now(), 1, 10), 'discover', 'live', '1-2', 1)").run();
     global.fetch = async () => ({ ok: false });
-    await svc.refreshRank();
+    const realNow = Date.now, realRandom = Math.random;
+    Date.now = () => 1; Math.random = () => 0;   // seed 1
+    try { await svc.refreshRank(); } finally { Date.now = realNow; Math.random = realRandom; }
     global.fetch = realFetch;
     p = svc.payloadFor('openvibe.live');
     assert.strictEqual(p.discover_ids[0], 'games', 'a place clicked when shown comes up first');
