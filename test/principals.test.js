@@ -472,6 +472,10 @@ const server = http.createServer(app);
     const bo = await token({ client_id: 'bot', client_secret: 'bot-secret', audience: 'openvibe.openre' });
     assert.strictEqual(bo.status, 200, JSON.stringify(bo.body));
     assert.deepStrictEqual(bo.body.scope.split(' ').sort(), ['openre.key.rotate', 'openre.output.read', 'openre.output.write', 'openre.session.read', 'openre.stream.read', 'openre.stream.write'], "Bot runs its robots' OpenRestream streams");
+    // OpenRestream does Live's restreaming (2027-01-01): Live may end its session, and read and change destinations in the person's name.
+    const lo = await token({ client_id: 'live', client_secret: 'live-secret', audience: 'openvibe.openre' });
+    assert.strictEqual(lo.status, 200, JSON.stringify(lo.body));
+    assert.deepStrictEqual(lo.body.scope.split(' ').sort(), ['openre.key.rotate', 'openre.output.read', 'openre.output.write', 'openre.session.end', 'openre.session.read', 'openre.stream.read', 'openre.stream.write'], 'Live runs its restreams on OpenRestream');
     // Coupons subscribes to its Events sources with its own token (OpenVibe.Coupons scripts/subscribe.js).
     await db.prepare("UPDATE oauth_clients SET client_secret = 'coupons-secret' WHERE client_id = 'coupons'").run();
     const cps = await token({ client_id: 'coupons', client_secret: 'coupons-secret', audience: 'openvibe.events', scope: 'events.subscription.manage' });

@@ -307,7 +307,10 @@ const DEFAULT_GRANTS = [
     ['live', 'tips.interaction.get', 'openvibe.tips', []],
     // Wave 7: Live manages its slots' streams, keys and sessions on OpenRestream; OpenRestream publishes
     // session/output events (Live consumes openre.session.* by webhook).
-    ...['openre.stream.read', 'openre.stream.write', 'openre.key.rotate', 'openre.session.read'].map(c => ['live', c, 'openvibe.openre', []]),
+    // Since 2027-01-01 OpenRestream does Live's restreaming: Live ends the session of a stream that ended (else it ran on for
+    // 15 s), and its Restream tab reads and changes the person's destinations there, in their name (X-OV-Subject).
+    ...['openre.stream.read', 'openre.stream.write', 'openre.key.rotate', 'openre.session.read', 'openre.session.end', 'openre.output.read', 'openre.output.write']
+        .map(c => ['live', c, 'openvibe.openre', []]),
     ['openre', 'events.event.publish', 'openvibe.events', []],
     // OpenVibe Live on by default (contracts 0.126.0): OpenRestream asks Live for a slot on the person's channel bound to
     // their OpenRestream stream, so its sessions show on openvibe.live through Live's mirror.
