@@ -95,9 +95,10 @@ function jar() {
     const first = (c, token) => send(c, 'GET', '/api/auth/names/first', null, token);
     const rename = (c, f, username) => send(c, 'POST', '/api/auth/username',
         { subject_id: f.subject_id, identity_version: f.identity_version, username, confirm: true, idempotency_key: crypto.randomUUID() });
-    const heldBy = async (c) => Number((await db.prepare('SELECT count(*) AS n FROM name_holds WHERE visit_hash = ?')
-        .get(crypto.createHash('sha256').update('names-visit\n' + c.get('ov_names')).digest('hex'))).n);
     const meOf = async (c) => (await send(c, 'GET', '/api/auth/me')).json.user;
+    // A new account's names are held for the account once it is signed in (name-deal.js accountOf), not for the cookie.
+    const heldBy = async (c) => Number((await db.prepare('SELECT count(*) AS n FROM name_holds WHERE visit_hash = ?')
+        .get(nameDeal.accountOf({ app }, (await meOf(c)).id))).n);
 
     const said = [];
     const saved = { log: console.log, warn: console.warn, error: console.error, info: console.info };
@@ -128,7 +129,7 @@ function jar() {
         assert.strictEqual(f.cards[0].from, 'site', 'the first from the site it came from');
         assert.ok(['live', null].includes(f.cards[0].family));
         assert.deepStrictEqual(f.suggested, { name: 'rosq_handle', from: 'GitHub' }, 'the quiet line: the name the sign-in gave');
-        assert.strictEqual(await heldBy(a), 3, 'the three stay held for this visit');
+        assert.strictEqual(await heldBy(a), 3, 'the three stay held for the new account');
 
         // ── The quiet name is an answer to this session on this visit only ──
         const other = jar();

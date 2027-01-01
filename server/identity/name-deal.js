@@ -9,6 +9,10 @@
  * Limits, so nobody can empty the words or hold them: 12 deals a visit, 30 names held at once from one address. A new
  * deal lets the visit's earlier names go. Old rows are removed by each deal and by the username upkeep (sweep).
  *
+ * A signed-in person (the account page on openvibe.my, the cards after a first sign-in) asks with the account's Bearer
+ * token, and their names are held for the account (accountOf: a keyed hash of its id), not for a cookie: openvibe.my
+ * never sends Network's cookie. Only an account with an open made-up-name offer (made-up.js) is dealt, and staff.
+ *
  * The switch `names_dealt` (admin settings): off (the default: today's way, nothing is dealt), staff (only signed-in
  * staff may deal, to try it; new people get today's way), on.
  */
@@ -58,14 +62,26 @@ function visitOf(req, res = null) {
     res.cookie(COOKIE, made, { httpOnly: true, secure: true, sameSite: 'Lax', path: '/', maxAge: VISIT_MS });
     return visitHash(made);
 }
-let addressKey = null;
+const keys = new Map();
+function keyOf(req, label) {
+    if (!keys.has(label)) {
+        const seed = req?.app?.locals?.privateKey;
+        keys.set(label, crypto.createHmac('sha256', typeof seed === 'string' && seed ? seed : crypto.randomBytes(32)).update(label).digest());
+    }
+    return keys.get(label);
+}
 /** The address as a keyed hash: it is kept only as long as the holds that count against it. */
 function addressOf(req) {
-    if (!addressKey) {
-        const seed = req.app?.locals?.privateKey;
-        addressKey = crypto.createHmac('sha256', typeof seed === 'string' && seed ? seed : crypto.randomBytes(32)).update('names-address@1').digest();
-    }
-    return crypto.createHmac('sha256', addressKey).update(String(req.ip || '')).digest('hex');
+    return crypto.createHmac('sha256', keyOf(req, 'names-address@1')).update(String(req.ip || '')).digest('hex');
+}
+/** The holder of an account's names: its id as a keyed hash, so no row here names the account. */
+function accountOf(req, userId) {
+    return crypto.createHmac('sha256', keyOf(req, 'names-account@1')).update(String(userId)).digest('hex');
+}
+/** Whose names these are: a signed-in account's (req.user), else this visit's (its cookie, made when `res` is given). */
+function holderOf(req, res = null) {
+    const u = req.user;
+    return u && u.id != null && !u.is_anon ? accountOf(req, u.id) : visitOf(req, res);
 }
 
 /** The site of one of our own addresses (https, a manifest's domain), or null; sites about private things are none. */
@@ -152,11 +168,15 @@ function firstOf(visit, userId) {
     if (f && f.until <= Date.now()) firsts.delete(visit);
     return f && f.until > Date.now() && f.userId === String(userId) ? f : null;
 }
-/** A name was chosen (a rename of this visit): its other names are let go and the cards are forgotten. */
-async function release(db, visit) {
-    if (!visit) return;
-    firsts.delete(visit);
-    await db.prepare('DELETE FROM name_holds WHERE visit_hash = ?').run(visit);
+/** A name was chosen (a rename): the holder's other names are let go and this visit's first cards are forgotten. */
+async function release(db, { holder = null, visit = null } = {}) {
+    if (visit) firsts.delete(visit);
+    if (holder) await db.prepare('DELETE FROM name_holds WHERE visit_hash = ?').run(holder);
+}
+/** A new account's first names move from the visit that was dealt them to the account, which is signed in from now on. */
+async function adopt(db, visit, holder) {
+    if (!visit || !holder) return;
+    await db.prepare(`UPDATE name_holds SET visit_hash = ? WHERE visit_hash = ? AND held_until > ${CLOCK_SQL}`).run(holder, visit);
 }
 
 /**
@@ -182,8 +202,9 @@ async function heldFor(db, visit, name) {
 }
 
 /**
- * POST /api/auth/names/deal { return?, offset? } → { names, held_until }: three names held for this visit. Off: 404, as
- * if it did not exist. Staff: a staff session only. `return` is the address the sign-in goes back to (its site's words).
+ * POST /api/auth/names/deal { return?, offset? } → { names, held_until }: three names held for this visit, or with a
+ * Bearer token for the account (its open made-up-name offer, or staff). Off: 404, as if it did not exist. Staff: a staff
+ * session only. `return` is the address the sign-in goes back to (its site's words).
  */
 function router(requireAuth) {
     const r = require('express').Router();
@@ -192,7 +213,7 @@ function router(requireAuth) {
         const db = req.app.locals.db;
         try {
             const m = await mode(db);
-            if (m === 'staff') return requireAuth(req, res, next);
+            if (m === 'staff' || (m === 'on' && /^Bearer /.test(String(req.headers.authorization || '')))) return requireAuth(req, res, next);
             if (m !== 'on') return res.status(404).json({ status: 404, code: 'names.off', error: 'Not found.' });
             next();
         } catch (e) { next(e); }
@@ -200,10 +221,14 @@ function router(requireAuth) {
         const db = req.app.locals.db;
         if (!req.is('application/json')) return res.status(415).json({ status: 415, code: 'names.json', error: 'JSON required.' });
         if (!await allowed(db, req.user || null)) return res.status(404).json({ status: 404, code: 'names.off', error: 'Not found.' });
+        // Nobody who chose a name is dealt others: a signed-in person only while the one change is open.
+        if (req.user && !(staffClaims(req.user).staff_caps || []).length && !await require('./made-up').open(db, req.user.id)) {
+            return res.status(404).json({ status: 404, code: 'names.none', error: 'Not found.' });
+        }
         const body = req.body && typeof req.body === 'object' ? req.body : {};
         const offset = Number.isInteger(body.offset) && Math.abs(body.offset) <= 14 * 60 ? body.offset : 0;
         try {
-            res.json(await deal(db, { visit: visitOf(req, res), address: addressOf(req), site: siteOf(body.return), offset }));
+            res.json(await deal(db, { visit: holderOf(req, res), address: addressOf(req), site: siteOf(body.return), offset }));
         } catch (e) {
             if (e instanceof LimitError) return res.status(429).json({ status: 429, code: e.code, error: e.message });
             console.warn('[Names] deal failed:', e.code || e.name);
@@ -228,5 +253,5 @@ function router(requireAuth) {
     return r;
 }
 
-module.exports = { router, COOKIE, HOLD_MS, DEALS_PER_VISIT, HELD_PER_ADDRESS, LimitError, library, mode, allowed, visitOf, addressOf, siteOf, sweep, deal, take, heldFor,
-    rememberFirst, firstOf, release };
+module.exports = { router, COOKIE, HOLD_MS, DEALS_PER_VISIT, HELD_PER_ADDRESS, LimitError, library, mode, allowed, visitOf, addressOf, accountOf, holderOf, siteOf, sweep, deal, take,
+    heldFor, rememberFirst, firstOf, release, adopt };

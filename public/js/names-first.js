@@ -21,11 +21,12 @@ function namesScript(src) {
 function namesToken() {
     try { return pageCookieToken() || localStorage.getItem('ov_token') || ''; } catch { return ''; }
 }
-async function namesApi(path, { method = 'GET', body } = {}) {
+async function namesApi(path, { method = 'GET', body, session = true } = {}) {
+    const token = session ? namesToken() : '';
     const res = await fetch(API_BASE + path, {
         method, credentials: 'same-origin',
-        // Sign-up has no session yet: no header rather than an empty one.
-        headers: { ...(namesToken() ? { Authorization: 'Bearer ' + namesToken() } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        // Sign-up has no session yet: no header rather than an empty one. With one, names are held for the account.
+        headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
     });
     const data = await res.json().catch(() => ({}));
@@ -111,7 +112,8 @@ async function signupNames(field) {
     if (signupStarted || !box || !face || !field) return;
     signupStarted = true;
     const back = isOAuth ? params.get('redirect_uri') : requestedReturn();
-    const dealNow = () => namesApi('/api/auth/names/deal', { method: 'POST', body: { return: back || undefined, offset: -new Date().getTimezoneOffset() } });
+    // The new account's names: held for this visit, which signs up with them, even in a browser signed in as another.
+    const dealNow = () => namesApi('/api/auth/names/deal', { method: 'POST', session: false, body: { return: back || undefined, offset: -new Date().getTimezoneOffset() } });
     let first;
     try {
         [first] = await Promise.all([dealNow(), NAMES_SHARED.reduce((p, src) => p.then(() => namesScript(src)), Promise.resolve())]);

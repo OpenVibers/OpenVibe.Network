@@ -1131,3 +1131,12 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 .made-up-said:empty{display:none}
 .made-up-said[data-error]{color:var(--danger-text,var(--text));font-weight:600}
 @media (max-width:480px){.made-up-row input{flex-basis:100%}.made-up-row .ovk-btn{flex:1 1 0}}
+/* Its cards (names dealt, openvibe-shared name-cards.css): smaller, inside the line; a card is the change, so the field
+   and Change step aside (Change comes back only to sign in again), and "Keep it" is the line's own button. */
+.made-up-cards{margin:4px 0 0}
+.made-up-cards[hidden]{display:none}
+.made-up-cards .ovnc-card{width:min(46cqi,190px)}
+.made-up-cards .ovnc-hello{font-size:1.1rem}
+.made-up-cards .ovnc-acts{position:static;background:none;padding:4px 0}
+.made-up-cards .ovnc-keep{display:none}
+.made-up form.has-cards .made-up-row input,.made-up form.has-cards #made-up-save:not([data-reauth]){display:none}

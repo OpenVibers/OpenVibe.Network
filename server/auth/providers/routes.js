@@ -506,6 +506,8 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
             user = await db.tx(async () => {
                 await usernames.setReuse(db);
                 const created = await createAccount(db, providerId, identity, { ip: req.ip, dealt });
+                // Signed in from here on: its dealt names are held for the account (Deal again, the rename, /my).
+                if (dealt) await nameDeal.adopt(db, dealt.visit, nameDeal.accountOf(req, created.id));
                 // The public card lists a link's handle: a dealt account's link keeps none of the provider's names.
                 const linked = await link(db, created.id, providerId, dealt ? { ...identity, username: null, display_name: null } : identity);
                 // A callback racing a winning link must roll back the losing account and its name.

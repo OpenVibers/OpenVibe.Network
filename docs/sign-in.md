@@ -157,6 +157,13 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   name until the person types in it, and its small picture draws whatever it holds; the form itself is unchanged. A
   dealt name kept at sign-up is made up, so it gets the one change; a typed one does not. `names-first.js` is loaded
   only by a page that shows cards: off, the sign-in page loads nothing of them.
+  A signed-in person's names are held for the account, not for the cookie: a deal asked with the Bearer token
+  (`/my` on openvibe.my, which never sends Network's cookie, and Deal again after a first sign-in) is held under a
+  keyed hash of the account id, and a first sign-in's three move to the account once it exists. Availability and the
+  rename take them with the token alone. Only an account whose one change is open is dealt (staff too, to try it);
+  `GET /api/auth/username` then says `names_dealt: true`, and the made-up line on `/my` (and its bell notice,
+  `/my#made-up`) opens the same cards: a tap is the one change, "Keep it" is still one press, the old name keeps
+  leading to the person. When no names can be dealt, the line is the field as before.
   A **verified email that matches an existing account never
   links or merges**: the person is sent back to `/login` with "This email has an OpenVibe account: sign in to it, then
   link <provider>" (ADR-029).

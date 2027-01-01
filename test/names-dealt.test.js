@@ -186,9 +186,11 @@ function jar() {
         assert.ok(!PRIVATE_NAME.test(JSON.stringify(person)), 'the provider name is not on the account');
         assert.ok(!PRIVATE_NAME.test(link.service_username || ''), 'nor on the link the card lists');
         assert.ok((await usernames.status(db, person.id)).made_up, 'closing keeps it; the one change stays open');
-        assert.strictEqual(Number((await db.prepare('SELECT count(*) AS n FROM name_holds WHERE visit_hash = ?')
-            .get(crypto.createHash('sha256').update('names-visit\n' + g.header().match(/ov_names=([^;]+)/)[1]).digest('hex'))).n), 3,
-        'the other two stay held for the cards');
+        const byVisit = crypto.createHash('sha256').update('names-visit\n' + g.header().match(/ov_names=([^;]+)/)[1]).digest('hex');
+        const count = async (holder) => Number((await db.prepare('SELECT count(*) AS n FROM name_holds WHERE visit_hash = ?').get(holder)).n);
+        // Signed in from then on: the three are held for the account, not for the cookie (openvibe.my never sends it).
+        assert.strictEqual(await count(nameDeal.accountOf({ app }, person.id)), 3, 'the other two stay held for the cards, by account');
+        assert.strictEqual(await count(byVisit), 0, 'and none for the visit\'s cookie');
         const card = await send(jar(), 'GET', `/api/auth/users/${person.id}/card`);
         assert.strictEqual(card.status, 200);
         assert.ok(!PRIVATE_NAME.test(card.text), 'no public answer has the provider name');
