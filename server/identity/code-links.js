@@ -52,28 +52,28 @@ const join = (...parts) => parts.map((v) => String(v || '')).join('\n');
 // Each place: only the interface its makers document for programs, read on the date beside it. `hosts`: the one
 // server (any of these spellings); `anyHost`: the person names their own server (the default if they name none).
 const PLACES = [
-    { id: 'gitlab', name: 'GitLab', hosts: ['gitlab.com'], url: (p) => `https://gitlab.com/${p.name}`,
+    { id: 'gitlab', name: 'GitLab', mark: { brand: 'gitlab' }, hosts: ['gitlab.com'], url: (p) => `https://gitlab.com/${p.name}`,
         // https://docs.gitlab.com/api/users/ (read 2027-01-01): GET /users?username= and GET /users/:id (bio), no token.
         async lookup(get, p) {
             const [hit] = (await get('gitlab.com', '/api/v4/users', { username: p.name })) || [];
             const u = hit && await get('gitlab.com', `/api/v4/users/${encodeURIComponent(hit.id)}`);
             return u && { id: String(u.id), name: u.username, text: join(u.bio, u.website_url) };
         } },
-    { id: 'forgejo', name: 'Codeberg, Forgejo or Gitea', anyHost: 'codeberg.org', url: (p) => `https://${p.host}/${p.name}`,
+    { id: 'forgejo', name: 'Codeberg, Forgejo or Gitea', mark: { icon: 'branch' }, anyHost: 'codeberg.org', url: (p) => `https://${p.host}/${p.name}`,
         // https://forgejo.org/docs/latest/user/api-usage/ and https://codeberg.org/api/swagger (read 2027-01-01):
         // GET /api/v1/users/{username} (description, website); Gitea's is the same (https://docs.gitea.com/api/).
         async lookup(get, p) {
             const u = await get(p.host, `/api/v1/users/${encodeURIComponent(p.name)}`);
             return u && { id: `${p.host}:${u.id}`, name: u.login, text: join(u.description, u.website) };
         } },
-    { id: 'mastodon', name: 'Mastodon', anyHost: null, url: (p) => `https://${p.host}/@${p.name}`,
+    { id: 'mastodon', name: 'Mastodon', mark: { brand: 'mastodon' }, anyHost: null, url: (p) => `https://${p.host}/@${p.name}`,
         // https://docs.joinmastodon.org/methods/accounts/#lookup (read 2027-01-01): GET /api/v1/accounts/lookup?acct=
         // (note, fields), public unless the server chose otherwise.
         async lookup(get, p) {
             const a = await get(p.host, '/api/v1/accounts/lookup', { acct: p.name });
             return a && { id: `${p.host}:${a.id}`, name: a.username, text: join(a.note, ...(a.fields || []).map((f) => f && f.value)) };
         } },
-    { id: 'bluesky', name: 'Bluesky', hosts: ['bsky.app'], url: (p) => `https://bsky.app/profile/${p.name}`,
+    { id: 'bluesky', name: 'Bluesky', mark: { brand: 'bluesky' }, hosts: ['bsky.app'], url: (p) => `https://bsky.app/profile/${p.name}`,
         name_re: /^(?:did:(?:plc|web):[a-z0-9.:_-]{1,200}|(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63})$/i,
         // https://docs.bsky.app/docs/api/app-bsky-actor-get-profile (read 2027-01-01): the public AppView, no
         // token; the DID is the permanent id, the handle can move.
@@ -81,13 +81,13 @@ const PLACES = [
             const a = await get('public.api.bsky.app', '/xrpc/app.bsky.actor.getProfile', { actor: p.name }, { missing: [400, 404] });
             return a && a.did && { id: a.did, name: a.handle, text: join(a.description) };
         } },
-    { id: 'lichess', name: 'Lichess', hosts: ['lichess.org'], url: (p) => `https://lichess.org/@/${p.name}`,
+    { id: 'lichess', name: 'Lichess', mark: { icon: 'game' }, hosts: ['lichess.org'], url: (p) => `https://lichess.org/@/${p.name}`,
         // https://lichess.org/api#tag/Users/operation/apiUser (read 2027-01-01): GET /api/user/{username} (profile.bio).
         async lookup(get, p) {
             const u = await get('lichess.org', `/api/user/${encodeURIComponent(p.name)}`);
             return u && !u.disabled && !u.closed && { id: String(u.id), name: u.username, text: join(u.profile && u.profile.bio) };
         } },
-    { id: 'website', name: 'Your own website', site: true, url: (p) => `https://${p.name}/`,
+    { id: 'website', name: 'Your own website', mark: { icon: 'globe' }, site: true, url: (p) => `https://${p.name}/`,
         // Keyoxide-style, our own convention: the code in https://<site>/.well-known/openvibe.txt; a recheck asks
         // only that the site still answers.
         lookup: async (get, p) => { const t = await get(p.name, '/.well-known/openvibe.txt', {}, { text: true }); return t != null && { id: p.name, name: p.name, text: t }; },
@@ -140,6 +140,28 @@ async function mine(db, userId) {
     return rows.map((r) => ({ place: r.service.slice(5), name: r.service_username, url: r.profile_url, linked_at: r.linked_at, checked_at: r.checked_at, lapsed: r.lapsed || null, proof: 'code' }));
 }
 
+/**
+ * What everybody else sees: the code links still there (a lapsed one is the person's own business), each with the
+ * place's mark (openvibe-shared), a short label and the profile's https address. The page shows them only where the
+ * profile card would show them.
+ */
+async function shown(db, userId) {
+    const rows = await db.prepare(`SELECT service, service_username, profile_url FROM linked_accounts
+        WHERE user_id = ? AND proof = 'code' AND lapsed IS NULL ORDER BY service`).all(userId);
+    const out = [];
+    for (const r of rows) {
+        const p = BY_ID.get(String(r.service).slice(5));
+        let url;
+        try { url = new URL(String(r.profile_url || '')); } catch { continue; }
+        if (!p || url.protocol !== 'https:') continue;
+        // A place on many servers is named by its server (codeberg.org), Mastodon by its full handle.
+        const label = p.site || p.id === 'forgejo' ? url.hostname : p.name;
+        const handle = p.site ? '' : p.id === 'mastodon' ? `@${r.service_username}@${url.hostname}` : `@${r.service_username}`;
+        out.push({ place: p.id, label, handle, url: url.href, mark: p.mark, proof: 'code' });
+    }
+    return out;
+}
+
 function router({ requireAuth, get = guardedGet, now = () => Date.now() } = {}) {
     const r = express.Router();
     r.use(express.json({ limit: '4kb' }), requireAuth, (req, res, next) => {
@@ -159,7 +181,7 @@ function router({ requireAuth, get = guardedGet, now = () => Date.now() } = {}) 
     const perPlace = createActorLimiter({ ...opts, limits: { minute: 30, hour: 600 }, actor: (req) => `place:${req.place.id}:${req.profile.host || req.profile.name}` })('network.code_link.place');
 
     r.get('/', async (req, res) => {
-        try { res.json({ places: PLACES.map((p) => ({ id: p.id, name: p.name, host: p.anyHost || (p.hosts || [])[0] || null, site: !!p.site })), links: await mine(req.app.locals.db, req.user.id) }); } catch (e) { fail(res, e); }
+        try { res.json({ places: PLACES.map((p) => ({ id: p.id, name: p.name, host: p.anyHost || (p.hosts || [])[0] || null, site: !!p.site, mark: p.mark })), links: await mine(req.app.locals.db, req.user.id) }); } catch (e) { fail(res, e); }
     });
     r.post('/:place/code', place, async (req, res) => {
         const code = newCode(), expires = new Date(now() + CODE_MS).toISOString();
@@ -229,4 +251,4 @@ async function recheck(db, { get = guardedGet, now = Date.now(), limit = 20 } = 
     return out;
 }
 
-module.exports = { router, recheck, mine, profileOf, newCode, guardedGet, PLACES, BY_ID, CODE_MS, RECHECK_MS };
+module.exports = { router, recheck, mine, shown, profileOf, newCode, guardedGet, PLACES, BY_ID, CODE_MS, RECHECK_MS };
