@@ -311,8 +311,11 @@ a.btn{text-decoration:none}
 .admin-clarity :is(input:not([type=checkbox]):not([type=radio]),select,textarea) { max-width:100%; min-height:44px; font-size:14px; }
 .admin-clarity :is(button,.btn,summary) { min-height:44px; min-width:44px; white-space:normal; justify-content:center; }
 .admin-clarity input[type=checkbox] { width:44px!important; height:44px!important; flex:0 0 44px; accent-color:var(--accent); }
-.admin-clarity .setting-row { gap:12px; align-items:flex-start; }
-.admin-clarity .setting-row label { flex:1; min-width:0; }
+/* A setting: its name and its control on one line, its help under both, the whole width. Beside them the help took the
+   row and left the name one letter wide (the e-mail switch, 2027-01-01). */
+.admin-clarity .setting-row { gap:6px 12px; align-items:center; flex-wrap:wrap; }
+.admin-clarity .setting-row label { flex:1 1 12ch; min-width:min(12ch,100%); }
+.admin-clarity .setting-row > .admin-help { flex:1 0 100%; order:9; margin:0; }
 .admin-clarity :is(fieldset,.card,.form-group,.form-field) { min-width:0; }
 .admin-clarity .admin-advanced { width:100%; margin:8px 0; padding:8px 12px; border:1px solid var(--border); border-radius:8px; }
 .admin-clarity .admin-advanced summary { cursor:pointer; padding:10px 0; }
@@ -329,7 +332,7 @@ a.btn{text-decoration:none}
     .admin-clarity :is(.muted,small,.badge,th,td,.label) { font-size:12px!important; }
     .admin-clarity .setting-row { flex-wrap:wrap; }
     .admin-clarity .setting-row:not(:has(input[type=checkbox])) { flex-direction:column!important; align-items:stretch!important; }
-    .admin-clarity .setting-row label { flex-basis:100%; }
+    .admin-clarity .setting-row:not(:has(input[type=checkbox])) label { flex-basis:auto; }
     .admin-clarity :is(input:not([type=checkbox]),textarea,select:not([aria-hidden=true])) { width:100%!important; min-width:0!important; }
     .admin-clarity [style*="grid-template-columns"] { grid-template-columns:minmax(0,1fr)!important; }
     .admin-clarity [style*="display:flex"] { flex-wrap:wrap; min-width:0; }
