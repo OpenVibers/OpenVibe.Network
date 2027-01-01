@@ -71,9 +71,11 @@ const lettersOf = (text) => text.normalize('NFKD').replace(/\p{M}/gu, '').replac
 function suggestName(identity, providerId) {
     const p = usernames.policy();
     const placeholder = (t) => /^\S+ account$/i.test(t) && policyOf.brandLike(t.split(' ')[0].toLowerCase());
+    // A provider that has no name sends the address in its place (Google): a username is public, an address never is.
+    const address = (t) => /[^\s@]+@[^\s@]+\.[^\s@]+/.test(t);
     for (const raw of [identity.username, identity.display_name]) {
         const text = typeof raw === 'string' ? raw.trim() : '';
-        if (!text || placeholder(text)) continue;
+        if (!text || placeholder(text) || address(text)) continue;
         let base = lettersOf(transliterate(text));
         let madeUp = base !== lettersOf(text);
         if (!base) continue;

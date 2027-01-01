@@ -20,6 +20,9 @@ const unclaimed = 'That username is unavailable.';
 // The open made-up-name offer of u.id: not yet changed or pressed away, and within its 30 days.
 const MADE_UP_SQL = `SELECT m.offer_until FROM username_made_up m WHERE m.user_id = u.id AND m.answered_at IS NULL
     AND m.offer_until > ${CLOCK_SQL}`;
+// A provider's or company's name with a number behind it (username-policy.js) is refused as a new claim only: the
+// account that holds it may still return to it, like a spelling a later length limit no longer allows.
+const NO_BRANDS = new Set();
 
 class UsernameError extends Error {
     constructor(status, code, message, extra = {}) {
@@ -97,12 +100,14 @@ async function renamedTo(db, name) {
 }
 
 async function problemWith(db, name, userId = null, p = defaults()) {
-    const issue = validation(name, p);
+    const issue = validation(name, { ...p, brands: NO_BRANDS });
     if (issue) return issue;
     const key = canonical(name);
     const found = await db.prepare(`SELECT user_id, protection FROM username_registry
         WHERE canonical = ? AND (? OR expires_at IS NULL OR expires_at > ${CLOCK_SQL})`).get(key, p.enabled === false);
     if (found) return userId != null && found.user_id === userId && !administrative.has(found.protection) ? null : unclaimed;
+    const claim = validation(name, p);
+    if (claim) return claim;
     return p.enabled === false && await wasHeld(db, key) ? unclaimed : null;
 }
 async function wasHeld(db, name) {
@@ -300,7 +305,7 @@ async function move(db, user, actor, active, dest, requested, kind, eligibility,
     // theirs. A new moderation restriction, unlike a policy length change, blocks it.
     const held = onHold(dest, at, p.enabled === false);
     const own = held && dest.user_id === user.id && !administrative.has(dest.protection);
-    const issue = validation(requested, own ? { ...p, min_length: 3, max_length: 24 } : p);
+    const issue = validation(requested, own ? { ...p, min_length: 3, max_length: 24, brands: NO_BRANDS } : p);
     if (issue || (!user.is_test && subjects.isTestUsername(requested))) fail(400, 'invalid', issue || unclaimed);
     if (dest && (dest.state !== 'reserved' || (held && !own))) conflict();
     if (!dest && p.enabled === false && await wasHeld(db, key)) conflict();
