@@ -281,12 +281,16 @@ const DEFAULT_GRANTS = [
     // a way to ask for them. Zone subscribes to the account topics at its next boot; Tools already subscribes
     // for the sign-out cutoffs.
     // Report since 2026-12-09 (a person's agent session reports, their default and share rows; Report#341, plan 7.10).
+    // OpenRestream since 2027-01-01 (streams, destinations, connected accounts, chat places, own machines, live posts,
+    // polls, kept chat lines and recordings' rows; OpenRestream#707). It subscribes at boot once OPENRE_EVENTS_SECRET
+    // is set there (the grant is below with its other Events one); until then an export shows its part as missing
+    // at the 30-minute deadline and a deletion lists it as outstanding.
     ...['ai', 'coupons', 'news', 'run', 'search', 'sources', 'events', 'zone', 'tools', 'report'].flatMap((svc) => [
         [svc, 'network.account.export.contribute', SELF_AUDIENCE, []],
         [svc, 'network.account.deletion.confirm', SELF_AUDIENCE, []],
     ]),
     ...['live', 'chat', 'community', 'media', 'games', 'actor', 'food', 'help', 'work', 'quest', 'rent', 'media-hub',
-        'deals', 'trade', 'tips', 'vip', 'watch', 'services', 'wiki', 'blog', 'bot', 'inventory', 'codes', 'play', 'space', 'billing', 'reviews', 'host', 'domains', 'meme', 'vision', 'exchange', 'fun', 'cam', 'bench', 'casino', 'tours', 'shoes', 'connect'].flatMap((svc) => [
+        'deals', 'trade', 'tips', 'vip', 'watch', 'services', 'wiki', 'blog', 'bot', 'inventory', 'codes', 'play', 'space', 'billing', 'reviews', 'host', 'domains', 'meme', 'vision', 'exchange', 'fun', 'cam', 'bench', 'casino', 'tours', 'shoes', 'connect', 'openre'].flatMap((svc) => [
         [svc, 'network.account.export.contribute', SELF_AUDIENCE, []],
         [svc, 'network.account.deletion.confirm', SELF_AUDIENCE, []],
     ]),
@@ -312,6 +316,9 @@ const DEFAULT_GRANTS = [
     ...['openre.stream.read', 'openre.stream.write', 'openre.key.rotate', 'openre.session.read', 'openre.session.end', 'openre.output.read', 'openre.output.write']
         .map(c => ['live', c, 'openvibe.openre', []]),
     ['openre', 'events.event.publish', 'openvibe.events', []],
+    // OpenRestream answers account export and deletion (its pair is with the other services' above): it subscribes to
+    // network.account.export_requested and network.account.deleted at boot, through openvibe-sdk/account-data.
+    ['openre', 'events.subscription.manage', 'openvibe.events', []],
     // OpenVibe Live on by default (contracts 0.126.0): OpenRestream asks Live for a slot on the person's channel bound to
     // their OpenRestream stream, so its sessions show on openvibe.live through Live's mirror.
     ['openre', 'live.openre.slot.bind', 'openvibe.live', []],
