@@ -6,6 +6,7 @@ const { brandLike } = require('./username-policy');
 
 const DAYS = 30;
 const NO_PASSWORD = '!provider';
+const notNamed = new Set();
 const CLOCK_SQL = 'floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint';
 
 /** Pressed away: the line does not come back. → true when an open offer was closed. */
@@ -27,15 +28,28 @@ async function offer(db, userId) {
 }
 
 /**
- * An account a provider sign-in named after the provider before names were read from the person's own (no password,
- * a provider's or company's name like google3) gets the same offer at its next visit, and one notice in the bell,
- * because it may never open /my. Nobody is renamed here. A row that exists already (offered, answered or expired)
- * is never made again. → true when the offer was made now.
+ * An account a provider sign-in named gets the same offer at its next visit to any site (every site's Frame asks
+ * /api/auth/me), and one notice in the bell, because it may never open /my: one named after the provider before names
+ * were read from the person's own (no password, a provider's or company's name like google3), and, since the owner's
+ * yes on 12-31, one whose username was taken from the provider's profile when it was made and never changed
+ * (provider-named.js). Nobody is renamed here. A row that exists already (offered, answered or expired) is never made
+ * again. → true when the offer was made now.
  */
 async function offerProviderNamed(db, user) {
     if (!user || user.password_hash !== NO_PASSWORD || user.is_anon || user.deleted_at || user.merged_into) return false;
     const name = String(user.username || '').toLowerCase();
-    if (!name || !brandLike(name)) return false;
+    if (!name) return false;
+    if (!brandLike(name)) {
+        // Checked once a process per account and name: a no here cannot become a yes (the link's time is fixed, and a
+        // changed name is never offered), so a frequent /api/auth/me costs no query after the first.
+        const seen = user.id + ':' + name;
+        if (notNamed.has(seen)) return false;
+        if (!await require('./provider-named').named(db, user)) {
+            if (notNamed.size >= 20000) notNamed.clear();
+            notNamed.add(seen);
+            return false;
+        }
+    }
     return db.tx(async () => {
         const made = await db.prepare(`INSERT INTO username_made_up (user_id, made_at, offer_until)
             VALUES (?, ${CLOCK_SQL}, ${CLOCK_SQL} + ?::bigint) ON CONFLICT (user_id) DO NOTHING`).run(user.id, DAYS * 86400000);
