@@ -104,6 +104,12 @@ const SIDEWAYS = 'document.documentElement.scrollWidth > innerWidth';
         assert.ok(await p.evaluate("!document.getElementById('admin-nav-none').hidden"), 'and it says so');
         await key(p, 'Escape');
         assert.strictEqual((await p.evaluate(SHOWN)).length, 33, 'Escape clears the search');
+        // notifications-by-role: the owner finds Notifications and Enter opens it.
+        await type(p, 'notifications');
+        assert.deepStrictEqual(await p.evaluate(SHOWN), ['Notifications'], 'the owner finds Notifications');
+        await key(p, 'Enter');
+        await h.eventually(async () => assert.strictEqual(await p.evaluate('location.pathname'), '/admin/notifications'));
+        assert.strictEqual(await p.evaluate("document.querySelector('#main-tabs .admin-tab-btn.active').textContent.trim()"), 'Notifications');
         // Every tab keeps its address.
         const ids = await p.evaluate("[...document.querySelectorAll('#main-tabs .admin-tab-btn[onclick^=\"showTab\"]')].map((b)=>b.getAttribute('onclick').match(/showTab\\('([^']+)'/)[1])");
         assert.ok(ids.length === 31, 'the tabs of this page (Review queue and Crawlers are their own pages)');
@@ -145,14 +151,26 @@ const SIDEWAYS = 'document.documentElement.scrollWidth > innerWidth';
         await shot(p, 'nav-390');
         await p.close();
 
-        // ── Another admin: the owner's tabs are not there, and neither is Money, all of whose tabs are the owner's ──
+        // ── Another admin: the owner's tabs are not there, nor Money or Mail and notices, all of whose tabs are the owner's ──
         owner = false;
         p = await open(1280, '/admin');
         const other = await p.evaluate(`({shown:${SHOWN}, heads:[...document.querySelectorAll('#main-tabs .admin-nav-head')].filter((x)=>x.getClientRects().length).map((x)=>x.textContent)})`);
         assert.ok(!other.shown.includes('Setup') && !other.shown.includes('Payments') && !other.shown.includes('Users'), 'no owner tab: ' + other.shown);
-        assert.deepStrictEqual(other.heads, GROUPS.filter((g) => g !== 'Money'), 'no empty group');
+        assert.ok(!other.shown.includes('Notifications'), 'Notifications is the owner\'s');
+        assert.deepStrictEqual(other.heads, GROUPS.filter((g) => g !== 'Money' && g !== 'Mail and notices'), 'no empty group (Money and Mail and notices are all the owner\'s)');
         await type(p, 'payments');
         assert.deepStrictEqual(await p.evaluate(SHOWN), [], 'the search never finds an owner tab');
+        // notifications-by-role: Notifications is the owner's; Enter on nothing found leaves the Dashboard named Dashboard.
+        await type(p, 'notifications');
+        assert.deepStrictEqual(await p.evaluate(SHOWN), [], 'another admin never finds Notifications');
+        await key(p, 'Enter');
+        const stay = await p.evaluate("({path:location.pathname, active:[...document.querySelectorAll('#main-tabs .admin-tab-btn.active')].map((b)=>b.textContent.trim()), say:document.getElementById('admin-sections-current').textContent, aria:document.getElementById('admin-sections-btn').getAttribute('aria-label')})");
+        assert.deepStrictEqual(stay, { path: '/admin', active: ['Dashboard'], say: 'Dashboard', aria: 'Sections: Dashboard' }, 'the Dashboard stays, and is named');
+        await type(p, 'ban');
+        assert.deepStrictEqual(await p.evaluate(SHOWN), ['Bans'], 'another admin finds Bans');
+        await key(p, 'Enter');
+        await h.eventually(async () => assert.strictEqual(await p.evaluate('location.pathname'), '/admin/bans'));
+        assert.strictEqual(await p.evaluate("document.getElementById('admin-sections-current').textContent"), 'Bans');
         await p.close();
         assert.strictEqual(writes, 0, 'looking around changes nothing');
         console.log('admin-nav-chrome: 33 tabs in 7 groups on the left at 1280, a sheet at 390, "/" finds, every address kept');

@@ -142,9 +142,12 @@ const ACTIVITY_VIEWS = new Set(['activity', 'modlog', 'audit']);
 const OWNER_ONLY_TABS = new Set(['guide', 'setup', 'ai-setup', 'domains', 'payments', 'cashouts', 'storage', 'notifications', 'settings', 'grants', 'eventsops']);
 
 function showTab(id, btn) {
+    const asked = id;
     if (!tabLoaders[id]) id = 'dashboard';
     // Owner-only tabs (secrets / money / infra) — bounce non-owners to dashboard.
     if (OWNER_ONLY_TABS.has(id) && currentUser && !currentUser.is_owner) id = 'dashboard';
+    // A bounced tab's button is not where the person is: the list and the Sections button name the Dashboard.
+    if (id !== asked) btn = null;
     currentTab = id;
     btn = btn || _tabButton(id) || (ACTIVITY_VIEWS.has(id) ? _tabButton('activity') : null);
     document.querySelectorAll('.activity-view').forEach((b) => {

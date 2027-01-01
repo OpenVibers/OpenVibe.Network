@@ -144,7 +144,7 @@ async function init() {
 /**
  * The section list (01-01): the tabs in groups, with a search. A computer shows it on the left; a phone opens the same
  * list in the Sections sheet, so there is one list and one set of addresses. A tab another admin may not open (an
- * owner's, hidden by its inline display:none) is never found, and a group left with none goes with it.
+ * owner's: see _adminTabAllowed) is never listed or found, and a group left with none goes with it.
  */
 function filterAdminNav(query) {
     const words = String(query || '').trim().toLowerCase();
@@ -154,8 +154,8 @@ function filterAdminNav(query) {
         let shown = 0;
         group.querySelectorAll('.admin-tab-btn').forEach((tab) => {
             const name = [...tab.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').toLowerCase();
-            tab.hidden = !!words && !(name + ' ' + head).includes(words);
-            if (!tab.hidden && tab.style.display !== 'none') shown++;
+            tab.hidden = !_adminTabAllowed(tab) || (!!words && !(name + ' ' + head).includes(words));
+            if (!tab.hidden) shown++;
         });
         group.hidden = shown === 0;
         found += shown;
@@ -164,8 +164,17 @@ function filterAdminNav(query) {
     if (none) none.hidden = found > 0;
     return found;
 }
+/**
+ * A tab this person may open. For another admin the owner's tabs are the ones showTab bounces (OWNER_ONLY_TABS), not
+ * only the ones whose button carries the owner-only marker, so a button that lost it is still never listed or found.
+ */
+function _adminTabAllowed(tab) {
+    if (tab.style.display === 'none') return false;
+    const id = ((tab.getAttribute('onclick') || '').match(/showTab\('([^']+)'/) || [])[1];
+    return !(id && OWNER_ONLY_TABS.has(id) && currentUser && !currentUser.is_owner);
+}
 function _adminNavFirst() {
-    return [...document.querySelectorAll('#main-tabs .admin-tab-btn')].find((tab) => !tab.hidden && tab.style.display !== 'none' && !tab.closest('[hidden]')) || null;
+    return [...document.querySelectorAll('#main-tabs .admin-tab-btn')].find((tab) => !tab.hidden && _adminTabAllowed(tab) && !tab.closest('[hidden]')) || null;
 }
 const _adminPhone = () => !!(window.matchMedia && window.matchMedia('(max-width:900px)').matches);
 

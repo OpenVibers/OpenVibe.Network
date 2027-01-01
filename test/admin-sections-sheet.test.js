@@ -20,7 +20,8 @@ assert.match(css, /\.admin-sections\[open\]\{display:flex;flex-direction:column;
 assert.match(css, /\.section-tabs button\{\n\s*display:flex;align-items:center;gap:10px;width:100%;min-height:44px;/, 'each section is a 44 px row');
 
 const fn = boot.slice(boot.indexOf('function filterAdminNav'), boot.indexOf('function openAdminSections'));
-assert.match(fn, /if \(!tab\.hidden && tab\.style\.display !== 'none'\) shown\+\+;/, 'an owner tab hidden from this admin is never counted as found');
+assert.match(fn, /tab\.hidden = !_adminTabAllowed\(tab\) \|\| /, 'an owner tab hidden from this admin is never listed, nor counted as found');
+assert.match(fn, /return !\(id && OWNER_ONLY_TABS\.has\(id\) && currentUser && !currentUser\.is_owner\);/, 'the owner\'s tabs are the ones showTab bounces');
 assert.match(fn, /group\.hidden = shown === 0;/, 'a group with nothing to show goes');
 assert.match(fn, /\.filter\(\(n\) => n\.nodeType === 3\)/, 'names are the tab\'s own text, never a count beside it');
 assert.match(boot, /grid\.appendChild\(nav\);/, 'the sheet shows the one list');
