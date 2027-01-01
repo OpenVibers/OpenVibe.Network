@@ -547,6 +547,8 @@ const qrSignin = require('./auth/qr-signin').createQrSignin({
 app.locals.qrSignin = qrSignin;
 // The moderation audit log for staff (staff.moderation.logs): server/admin/moderation-audit.js.
 app.use('/api/v1/staff/moderation-audit', requireAuth, moderationAudit.router());
+// The OpenVibe exit's abuse log, for staff who handle abuse only (server/link/exit.js staffRouter).
+app.use('/api/v1/staff/exit-log', requireAuth, require('./link/exit').staffRouter());
 // The shared composer (composer.prefs@1, composer.mention@1): a person's settings on every site, revision-checked,
 // and the @ menu (people they follow first, then public people; OpenVibe Git repositories; first-party sites).
 // Its 240-a-minute limit is the composer's own (/me/composer, /mentions): mounted on all of /api/v1 it counted every
@@ -1222,6 +1224,7 @@ function requireAdmin(req, res, next) {
                 .replace('<meta name="twitter:card" content="summary">', '<meta name="twitter:card" content="summary_large_image">')
                 .replace('try{OpenVibeNavbar.init({service:', `try{OpenVibeNavbar.init({links:${navLinks},service:`)
                 .replace('</head>', `${tags}</head>`);
+            html = require('./privacy/exit-log').insert(html);   // the exit's abuse log in "How long we keep things"
             const list = res.locals.aiCompanies;
             if (list) {
                 html = aiCompanies.insert(html, aiCompanies.render(list));
@@ -1648,6 +1651,8 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
     // ── Periodic Maintenance ─────────────────────────────────
     // Clean expired notifications every hour
     timers.push(setInterval(() => require('./identity/usernames').maintenance(db).catch((e) => console.warn('[Username] upkeep failed:', e.code)), 60_000));
+    // The OpenVibe exit's abuse log: 30 days after a stream's last bytes, unless a complaint holds it (server/link/exit.js).
+    timers.push(setInterval(() => require('./link/exit').prune(db, Date.now()).catch((e) => console.warn('[Exit log] prune failed:', e.message)), 60 * 60 * 1000));
     timers.push(setInterval(() => notificationService.maintenance().catch((e) => console.warn('[Notifications] maintenance failed:', e.message)), 60 * 60 * 1000));
 
     // Process email queue every 2 minutes
