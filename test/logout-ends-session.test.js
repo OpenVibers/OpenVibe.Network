@@ -1,5 +1,5 @@
 'use strict';
-// Sign-out ends the session on the server (migrations/0199_ended_sessions.sql). Before, POST /api/auth/logout only
+// Sign-out ends the session on the server (migrations/0200_ended_sessions.sql). Before, POST /api/auth/logout only
 // cleared the cookies: a copy of the token left in a shared browser (another tab, a saved account, an older renewal)
 // could still POST /oauth/confirm and sign that account back in to a site.
 //   node test/logout-ends-session.test.js
