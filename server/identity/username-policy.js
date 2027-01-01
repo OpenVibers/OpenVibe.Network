@@ -17,6 +17,12 @@ const special = [
     'accounts', 'anonymous', 'auth', 'my', 'me', 'www', 'robots', 'sitemap',
     ...contracts.services.manifests.flatMap(m => [m.id.replace(/-/g, ''), 'openvibe' + m.id.replace(/-/g, '')]),
 ];
+// A provider's, a company's or a site's name, with any number behind it (google, google7, steam_2), is nobody's
+// username from now on: a new one reads as that company's account. Accounts that already have one keep it (a refused
+// spelling is checked at a claim or a rename, never at a sign-in or a lookup).
+const BRANDS = new Set(['google', 'twitch', 'kick', 'discord', 'github', 'apple', 'youtube', 'microsoft', 'steam',
+    'robotstreamer', 'openvibe', 'x', 'roblox', 'facebook', ...require('../auth/providers/presets').BY_ID.keys()].map(s => skeleton(s)));
+const brandLike = (key, brands = BRANDS) => brands.has(skeleton(key.replace(/[0-9_]+$/, '')));
 function list(text) { return String(text || '').split(',').map(s => s.trim()).filter(Boolean); }
 // ASCII is not a complete anti-confusables strategy. Guard high-risk forms only; do not
 // conflate ordinary users with each other (nor ever use a skeleton for lookup or login).
@@ -73,6 +79,7 @@ function policy(explicitEnv) {
         fresh_seconds: n('FRESH_SECONDS', 600, 1, 3600),
         receipt_days: n('RECEIPT_DAYS', 2, 1, 90),
         system: new Set(names.map(skeleton)),
+        brands: BRANDS,
         restricted: new Set(list(env.NETWORK_USERNAME_RESTRICTED_NAMES).map(skeleton)),
         blocked: new Set(list(env.NETWORK_USERNAME_BLOCKED_SUBJECTS)),
         extended: new Set(list(env.NETWORK_USERNAME_EXTENDED_SUBJECTS)),
@@ -94,7 +101,7 @@ function validation(value, p = policy()) {
     if (key.startsWith('anon')) return 'Usernames cannot start with "anon".';
     if (GUEST_LABEL_LIKE.test(key)) return 'Usernames cannot look like a guest label.';
     const risk = skeleton(key);
-    if (p.system.has(risk) || p.restricted.has(risk) || risk.startsWith('openvibe')) return 'That username is unavailable.';
+    if (p.system.has(risk) || p.restricted.has(risk) || risk.startsWith('openvibe') || brandLike(key, p.brands)) return 'That username is unavailable.';
     return null;
 }
 function protection(row, user, p) {
@@ -114,4 +121,4 @@ async function setReuse(db, p = policy()) {
     await db.prepare("SELECT set_config('openvibe.username_reuse', CASE WHEN ? THEN pg_current_xact_id()::text ELSE '' END, true)")
         .get(p.enabled === true);
 }
-module.exports = { DAY, NAME_RE, LEVELS, administrative, policy, enabled, initializeActivation, activationRefused, publicPolicy, canonical, validation, protection, deadline, setReuse };
+module.exports = { DAY, NAME_RE, LEVELS, administrative, brandLike, policy, enabled, initializeActivation, activationRefused, publicPolicy, canonical, validation, protection, deadline, setReuse };

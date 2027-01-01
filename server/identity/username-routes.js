@@ -38,21 +38,31 @@ const route = fn => async (req, res) => {
     try { res.json(await fn(req, req.app.locals.db)); }
     catch (e) { names.handleError(e, res); }
 };
+// `visit`: the names dealt to this account are free for it (name-deal.js holderOf: held by account, not by a cookie
+// openvibe.my never sends), also in a rename.
+const holderOf = req => require('./name-deal').holderOf(req);
 function options(req, mode) {
-    return { actorId: req.user.id, claims: req.tokenClaims, body: req.body, mode };
+    return { actorId: req.user.id, claims: req.tokenClaims, body: req.body, mode, visit: holderOf(req) };
 }
 function personal(requireAuth) {
     const r = express.Router();
-    r.get('/policy', (_req, res) => res.json(names.publicFields));
+    // names_dealt: the sign-up form deals its cards (name-deal.js, switch on); absent, the form is exactly as before.
+    r.get('/policy', async (req, res) => {
+        let dealt = false;
+        try { dealt = await require('./name-deal').mode(req.app.locals.db) === 'on'; } catch { /* the form as before */ }
+        res.json(dealt ? { ...names.publicFields, names_dealt: true } : names.publicFields);
+    });
     r.use(requireAuth, guard);
     r.get('/', route(async (req, db) => {
         await ensureUserSubject(db, req.user);
         const current = await names.status(db, req.user.id);
         const legacy = await db.prepare('SELECT legacy_value FROM username_legacy_display WHERE user_id = ? AND acknowledged_at IS NULL').get(req.user.id);
-        return legacy ? { ...current, account_notice: { previous_display_name: legacy.legacy_value } } : current;
+        const shown = legacy ? { ...current, account_notice: { previous_display_name: legacy.legacy_value } } : current;
+        // The one change of a made-up name is offered with the dealt cards (my/made-up.js) while the switch allows it.
+        return current.made_up && await require('./name-deal').allowed(db, req.user) ? { ...shown, names_dealt: true } : shown;
     }));
     r.get('/availability', limit(p.availability_per_minute * 2), limit(p.availability_per_minute, true),
-        route((req, db) => names.availability(db, req.user, req.query.username)));
+        route((req, db) => names.availability(db, req.user, req.query.username, holderOf(req))));
     r.use(limit(p.writes_per_minute * 2), limit(p.writes_per_minute, true));
     r.post('/notice/dismiss', route(async (req, db) => {
         if (!req.user.subject_id || req.body.subject_id !== req.user.subject_id) {
@@ -61,7 +71,20 @@ function personal(requireAuth) {
         await db.prepare('UPDATE username_legacy_display SET acknowledged_at = ov_now() WHERE user_id = ? AND acknowledged_at IS NULL').run(req.user.id);
         return { ok: true, subject_id: req.user.subject_id };
     }));
-    r.post('/', route((req, db) => names.change(db, req.user.id, options(req, 'self'))));
+    // The one-time made-up-name line on /my, pressed away (server/identity/made-up.js).
+    r.post('/made-up/dismiss', route(async (req, db) => {
+        if (!req.user.subject_id || req.body.subject_id !== req.user.subject_id) {
+            names.fail(409, 'account_mismatch', 'Your signed-in account changed.');
+        }
+        return { ok: true, dismissed: await require('./made-up').dismiss(db, req.user.id), subject_id: req.user.subject_id };
+    }));
+    r.post('/', route(async (req, db) => {
+        const done = await names.change(db, req.user.id, options(req, 'self'));
+        // A name is chosen: the account's other dealt names go back, and this visit's first-sign-in cards are forgotten.
+        const nameDeal = require('./name-deal');
+        await nameDeal.release(db, { holder: holderOf(req), visit: nameDeal.visitOf(req) });
+        return done;
+    }));
     r.post('/recover', route((req, db) => names.change(db, req.user.id, options(req, 'recover'))));
     return r;
 }

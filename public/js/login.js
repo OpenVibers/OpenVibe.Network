@@ -1212,6 +1212,16 @@ function togglePw(btn) {
     btn.setAttribute('aria-label', input.type === 'password' ? 'Show password' : 'Hide password');
 }
 
+// The dealt names' cards (names-first.js) are fetched only by a page that shows them: nobody else loads any of it.
+function withNames(then, failed = () => {}) {
+    if (typeof firstNames === 'function') return then();
+    const s = document.createElement('script');
+    s.src = '/js/names-first.js';
+    s.onload = () => (typeof firstNames === 'function' ? then() : failed());
+    s.onerror = failed;
+    document.head.appendChild(s);
+}
+
 let registrationPolicy;
 async function loadUsernamePolicy() {
     if (registrationPolicy) return;
@@ -1222,6 +1232,8 @@ async function loadUsernamePolicy() {
         if (!Number.isInteger(data.min_length) || !Number.isInteger(data.max_length)) return;
         registrationPolicy = data;
         document.getElementById('register-username-rule').textContent = usernameInput.hint(data) + ' You can edit capitalization later.';
+        // Names dealt (switch on): the cards above the form, the field filled from them (names-first.js).
+        if (data.names_dealt === true) withNames(() => signupNames(document.getElementById('register-username')));
     } catch { /* The registration endpoint still checks the authoritative policy. */ }
 }
 
@@ -1717,6 +1729,22 @@ window.addEventListener('pageshow', refreshProvidersOnShow);
     // Before any panel is chosen (first paint); setPrimaryExtrasVisible keeps it so on every later panel.
     hideGuestOnAccountReturn();
 
+    // A new account's cards (names-first.js), then on exactly as without them: an app's confirm, or the return. Only
+    // with the session the provider's callback set: a crafted link without one is the ordinary sign-in, never a bounce.
+    if (window.location.pathname === '/admin/names-preview') return void withNames(() => firstNames(null, { preview: true }));
+    if (params.get('names') === 'first' && pageCookieToken()) {
+        const goOn = () => {
+            if (!isOAuth) return goBack();
+            params.delete('names');
+            params.delete('signed_in');
+            window.history.replaceState({}, '', window.location.pathname + '?' + params.toString());
+            adoptSignedInProvider();
+        };
+        // Without the cards' script the page goes on at once, as without cards.
+        withNames(() => firstNames(goOn), goOn);
+        return;
+    }
+
     if (window.location.pathname === '/forgot-password') {
         showForgotForm();
         return;
@@ -1831,7 +1859,7 @@ async function adoptSignedInProvider() {
     } catch { return false; }
 }
 // A provider's callback with an app's query comes back with signed_in=1: continue for that app without another click.
-if (params.get('signed_in') === '1' && isOAuth) {
+if (params.get('signed_in') === '1' && isOAuth && !(params.get('names') === 'first' && pageCookieToken())) {
     params.delete('signed_in');
     window.history.replaceState({}, '', window.location.pathname + (params.toString() ? '?' + params.toString() : ''));
     adoptSignedInProvider();
