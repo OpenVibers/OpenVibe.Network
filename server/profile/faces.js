@@ -41,18 +41,18 @@ async function mode(db, lib = library()) {
     return MODES.has(value) ? value : 'letters';
 }
 
-/** The first rasteriser the host has: (svg, px) → PNG bytes, or null. Looked for once. */
+/** The first rasteriser the host has: (svg, px) → PNG bytes, or null. Looked for once: every caller, also one that
+ *  comes while the first is still asking the tools, awaits the same look (never reads "none" before it has ended). */
 function hostRasteriser({ tools = [
     ['rsvg-convert', (px) => ['-w', px, '-h', px, '-f', 'png']],
     ['resvg', (px) => ['-w', px, '-h', px, '-', '-c']],
 ], timeout = 5000 } = {}) {
-    let found;
+    let looking;   // the promise of the first tool the host has, or of null
     const has = (bin) => new Promise((ok) => execFile(bin, ['--version'], { timeout: 2000 }, (err) => ok(!err)));
+    const look = async () => { for (const t of tools) if (await has(t[0])) return t; return null; };
     return async function rasterise(svg, px) {
-        if (found === undefined) {
-            found = null;
-            for (const t of tools) if (await has(t[0])) { found = t; break; }
-        }
+        if (!looking) looking = look();
+        const found = await looking;
         if (!found) return null;
         return new Promise((ok) => {
             const child = execFile(found[0], found[1](String(px)), { encoding: 'buffer', timeout, maxBuffer: 8 << 20 },

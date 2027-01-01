@@ -141,10 +141,43 @@ const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
         // The host's rasteriser: the first tool it has, the drawing on stdin and a PNG on stdout; none, no PNG.
         const none = faces.hostRasteriser({ tools: [['ov-no-such-rasteriser', () => []]] });
         assert.strictEqual(await none('<svg/>', 64), null, 'no rasteriser on the host');
-        const echo = faces.hostRasteriser({ tools: [['ov-no-such-rasteriser', () => []], [process.execPath, (px) => ['-e',
-            `let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),Buffer.from(process.argv[1]+':'+d.length)])))`, px]]] });
+        const echoArgs = (px) => ['-e',
+            `let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),Buffer.from(process.argv[1]+':'+d.length)])))`, px];
+        const echo = faces.hostRasteriser({ tools: [['ov-no-such-rasteriser', () => []], [process.execPath, echoArgs]] });
         const out = await echo('<svg></svg>', 128);
         assert.ok(out && out.subarray(0, 8).equals(PNG) && out.subarray(8).toString() === '128:11', 'the drawing goes in, the PNG comes out');
+
+        // cold-two-sizes: on a cold host rasteriser, two callers at once both wait for the one look for the tool (the
+        // second used to read "none" while the first was still asking --version, and answered SVG).
+        const ECHO = [process.execPath, echoArgs];
+        const cold = async (tools, paths, { together = true } = {}) => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-avatar-faces-cold-'));
+            const coldApp = express();
+            coldApp.use('/avatar', createAvatarService({ db, config: { services: {} }, requireAuth: (_q, _s, next) => next(),
+                faces: faces.createFaces({ lib: LIB, cacheDir: dir, rasterise: faces.hostRasteriser({ tools }) }) }).pub);
+            const coldSrv = coldApp.listen(0);
+            const at = `http://127.0.0.1:${coldSrv.address().port}/avatar/`;
+            const one = async (p) => { const res = await fetch(at + p, { redirect: 'manual', headers: { accept: '*/*' } }); return { type: res.headers.get('content-type').split(';')[0], body: Buffer.from(await res.arrayBuffer()) }; };
+            try {
+                if (together) return await Promise.all(paths.map(one));
+                const got = [];
+                for (const p of paths) got.push(await one(p));
+                return got;
+            } finally { coldSrv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+        };
+        const MISSING = ['ov-no-such-rasteriser', () => []];
+        let pair = await cold([MISSING, ECHO], ['quietharbor?s=200', `u/${S.velvet}.png?s=257`]);
+        assert.deepStrictEqual(pair.map((x) => x.type), ['image/png', 'image/png'], 'cold, 200 and 257 at once: both PNG');
+        assert.deepStrictEqual(pair.map((x) => x.body.subarray(8).toString().split(':')[0]), ['512', '1024'], 'each at its own size');
+        for (const second of [255, 256]) {
+            pair = await cold([MISSING, ECHO], ['quietharbor?s=200', `u/${S.velvet}.png?s=${second}`]);
+            assert.deepStrictEqual(pair.map((x) => x.type), ['image/png', 'image/png'], `cold, 200 and ${second} at once: both PNG`);
+            assert.ok(pair[0].body.equals(pair[1].body), `200 and ${second}: one key, one PNG`);
+        }
+        pair = await cold([MISSING, ECHO], ['quietharbor?s=200', `u/${S.velvet}.png?s=257`], { together: false });
+        assert.deepStrictEqual(pair.map((x) => x.type), ['image/png', 'image/png'], 'cold, 200 then 257: both PNG');
+        pair = await cold([MISSING], ['quietharbor?s=200', `u/${S.velvet}.png?s=257`]);
+        assert.deepStrictEqual(pair.map((x) => [x.type, x.body.toString()]), [['image/svg+xml', drawingOf('QuietHarbor', 200)], ['image/svg+xml', drawingOf('QuietHarbor', 257)]], 'no tool on the host: both the drawing as SVG');
         console.log('avatar-faces: all checks passed');
     } finally {
         srv.close();
