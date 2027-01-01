@@ -106,6 +106,19 @@ async function reconcilePending(db, { limit = 200 } = {}) {
     return n;
 }
 
+/**
+ * The address a stand-in row keeps: the report's own, while a live account holds it (its main address, or a verified
+ * one on its Email addresses card); else none. A report that lands after the account was erased (its send's row went
+ * with it) writes no address back into the log.
+ */
+async function standInRecipient(db, to) {
+    const addr = String(to || '').toLowerCase();
+    const held = addr && await db.prepare(`SELECT 1 FROM users WHERE LOWER(email) = ? AND deleted_at IS NULL
+        UNION SELECT 1 FROM account_emails ae JOIN users o ON o.id = ae.user_id WHERE LOWER(ae.email) = ? AND ae.verified = 1 AND o.deleted_at IS NULL
+        LIMIT 1`).get(addr, addr);
+    return held ? addr : '';
+}
+
 /** Keep the strongest report for its message id, then reconcile it with the send's row, in one transaction. */
 async function recordReport(db, evt, outcome, to, type) {
     const id = String(evt?.data?.email_id || '').slice(0, 100);
@@ -122,7 +135,7 @@ async function recordReport(db, evt, outcome, to, type) {
         if (FAILED_OUTCOMES.includes(outcome) && to.length
             && !(await db.prepare("SELECT 1 FROM email_delivery_log WHERE provider_id = ? AND email_type NOT LIKE 'webhook:%' LIMIT 1").get(id))) {
             await db.prepare(`INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata, provider_id)
-                VALUES (?, ?, NULL, 'failed', ?, ?, ?) ON CONFLICT DO NOTHING`).run(`webhook:${type}`, to[0], reason || outcome, JSON.stringify({ event: type }), id);
+                VALUES (?, ?, NULL, 'failed', ?, ?, ?) ON CONFLICT DO NOTHING`).run(`webhook:${type}`, await standInRecipient(db, to[0]), reason || outcome, JSON.stringify({ event: type }), id);
         }
         await reconcileReport(db, id);
     });
@@ -161,7 +174,7 @@ module.exports = function resendWebhook() {
         }
         const linked = OUTCOMES[type] ? await recordReport(db, evt, OUTCOMES[type], to, type) : false;
         // A report without a message id cannot be tied to a send: it keeps its own row, as before.
-        if (suppress && !linked) try { await db.prepare("INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata) VALUES (?, ?, ?, 'failed', ?, ?)").run(`webhook:${type}`, to[0], null, String(reason).slice(0, 200), JSON.stringify({ event: type })); } catch { /* */ }
+        if (suppress && !linked) try { await db.prepare("INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata) VALUES (?, ?, ?, 'failed', ?, ?)").run(`webhook:${type}`, await standInRecipient(db, to[0]), null, String(reason).slice(0, 200), JSON.stringify({ event: type })); } catch { /* */ }
         res.json({ ok: true });
     });
     return router;
