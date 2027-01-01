@@ -10,7 +10,15 @@ const vm = require('vm');
 
 const dir = path.join(__dirname, '..', 'public', 'js', 'admin');
 const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
+// A day is written "Nov 7" in its own year and "Nov 7, 2025" in another (setupDay), so the scripts run on a fixed
+// clock: the same words whatever year, or time zone, the test runs in.
+const NOW = Date.parse('2026-12-06T12:00:00Z');
+class FixedDate extends Date {
+    constructor(...a) { super(...(a.length ? a : [NOW])); }
+    static now() { return NOW; }
+}
 const ctx = {
+    Date: FixedDate,
     esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
     timeAgo: () => '5m ago', currentUser: null, console,
     document: { addEventListener() {} }, location: { hash: '' },
@@ -35,6 +43,8 @@ assert.strictEqual(S.setupStateLine({ ...key, state: 'needed', required_for: 'GP
 assert.strictEqual(S.setupStateLine({ ...key, state: 'optional' }), '', 'optional says nothing: the chip says it (12-05)');
 assert.strictEqual(S.setupStateLine({ ...key, state: 'not_working', set: true, hint: 'WXYZ', set_at: '2026-11-07', last_test: { passed: false, message: 'Telegram answered 401', at: 'x' } }),
     '••••WXYZ · set Nov 7 · test failed 5m ago: Telegram answered 401');
+assert.strictEqual(S.setupStateLine({ ...key, state: 'connected', set: true, hint: 'WXYZ', set_at: '2025-11-07', last_test: null }),
+    '••••WXYZ · set Nov 7, 2025 · not tested yet', 'a day in another year keeps its year');
 assert.strictEqual(S.setupStateLine({ ...key, state: 'connected', set: true, hint: 'a1b2', last_test: null }), '••••a1b2 · not tested yet');
 assert.strictEqual(S.setupStateLine({ ...key, state: 'untested', set: true, hint: 'a1b2', last_test: null }), '••••a1b2 · saved, not tested yet: press Test');
 assert.strictEqual(S.SETUP_STATE.untested.label, 'Not tested', 'its own chip, not Connected');
