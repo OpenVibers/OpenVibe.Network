@@ -547,6 +547,8 @@ const qrSignin = require('./auth/qr-signin').createQrSignin({
 app.locals.qrSignin = qrSignin;
 // The moderation audit log for staff (staff.moderation.logs): server/admin/moderation-audit.js.
 app.use('/api/v1/staff/moderation-audit', requireAuth, moderationAudit.router());
+// The OpenVibe exit's abuse log, for staff who handle abuse only (server/link/exit.js staffRouter).
+app.use('/api/v1/staff/exit-log', requireAuth, require('./link/exit').staffRouter());
 // The shared composer (composer.prefs@1, composer.mention@1): a person's settings on every site, revision-checked,
 // and the @ menu (people they follow first, then public people; OpenVibe Git repositories; first-party sites).
 // Its 240-a-minute limit is the composer's own (/me/composer, /mentions): mounted on all of /api/v1 it counted every
@@ -1026,6 +1028,8 @@ app.use('/api/auth', require('./auth/email-verify').routes(requireAuth));
 app.use('/chat-apps', require('./chat-apps/links').pageRouter(requireAuth));
 // The account page's chat-app list and removal (the person's own links; no token is returned).
 app.use('/api/v1/me/chat-apps', rateLimit({ windowMs: 60_000, max: 60 }), require('./chat-apps/links').userRouter(requireAuth));
+// Linked Services by a one-time code: a profile elsewhere, proved by a code on it; never a way in (server/identity/code-links.js).
+app.use('/api/v1/me/code-links', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/code-links').router({ requireAuth }));
 
 // OAuth2 authorization endpoints (token issuance counted by grant type: server/observability.js).
 // The app limit is per address AND client (server/auth/oauth-limit.js); nginx keeps its own per-address zone.
@@ -1222,6 +1226,7 @@ function requireAdmin(req, res, next) {
                 .replace('<meta name="twitter:card" content="summary">', '<meta name="twitter:card" content="summary_large_image">')
                 .replace('try{OpenVibeNavbar.init({service:', `try{OpenVibeNavbar.init({links:${navLinks},service:`)
                 .replace('</head>', `${tags}</head>`);
+            html = require('./privacy/exit-log').insert(html);   // the exit's abuse log in "How long we keep things"
             const list = res.locals.aiCompanies;
             if (list) {
                 html = aiCompanies.insert(html, aiCompanies.render(list));
@@ -1583,6 +1588,15 @@ app.use('/admin/review', require('./admin/review-queue').createReviewQueueRouter
 // a server-rendered staff page, read-only, before the admin SPA's catch-all.
 app.use('/admin/crawlers', require('./admin/crawlers').createCrawlersRouter({ requireAuth, config }));
 
+// The names preview (item 124): the cards a new person sees after a first sign-in, drawn on the sign-in page with real
+// dealt names that are held for nobody (login.js, GET /api/auth/names/preview answers staff only, switch staff or on).
+app.get('/admin/names-preview', async (req, res, next) => {
+    try {
+        const { html } = await require('./auth/providers/page').signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: false, path: req.path });
+        res.type('html').set({ 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex' }).send(html);
+    } catch (err) { next(err); }
+});
+
 // Admin panel — serve the SPA for /admin and any client-routed sub-path
 // (e.g. /admin/settings, /admin/analytics/overview). Auth is checked client-side.
 app.get(['/admin', '/admin/*'], (req, res) => {
@@ -1639,6 +1653,8 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
     // ── Periodic Maintenance ─────────────────────────────────
     // Clean expired notifications every hour
     timers.push(setInterval(() => require('./identity/usernames').maintenance(db).catch((e) => console.warn('[Username] upkeep failed:', e.code)), 60_000));
+    // The OpenVibe exit's abuse log: 30 days after a stream's last bytes, unless a complaint holds it (server/link/exit.js).
+    timers.push(setInterval(() => require('./link/exit').prune(db, Date.now()).catch((e) => console.warn('[Exit log] prune failed:', e.message)), 60 * 60 * 1000));
     timers.push(setInterval(() => notificationService.maintenance().catch((e) => console.warn('[Notifications] maintenance failed:', e.message)), 60 * 60 * 1000));
 
     // Process email queue every 2 minutes
@@ -1672,6 +1688,8 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
         } catch (e) { console.warn('[Modules] retired-owner sweep:', e.message); }
     };
     timers.push(setTimeout(sweepModules, 5 * 60 * 1000), setInterval(sweepModules, 24 * 60 * 60 * 1000));
+    // Profiles linked by a code: each looked up again about once a month, twenty an hour (server/identity/code-links.js).
+    timers.push(setInterval(() => require('./identity/code-links').recheck(db).catch((e) => console.warn('[Code links] recheck failed:', e.message)), 60 * 60 * 1000));
     // Exports past their deadline are built, archives past 7 days deleted, deletions past their 30-day grace carried out (ADR-033).
     const sweepAccountData = async () => {
         try {

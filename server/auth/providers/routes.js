@@ -10,6 +10,7 @@
  *   GET  /api/auth/connect/:id/status            the person's own link state for this provider
  *   POST /api/auth/connect/:id/link              start a link (a session is required)
  *   DELETE /api/auth/connect/:id/link            unlink, unless it is the last way in
+ *   PUT  /api/auth/connect/:id/in-chats          { on }: a linked Twitch, Kick, YouTube or Discord is known in stream chats
  *   GET  /api/auth/discord/link                  the old Discord path, kept as an alias of the sign-in start
  *   GET  /api/auth/discord/callback              and its callback
  *
@@ -31,10 +32,14 @@ const { createRegistry } = require('./index');
 const { requireOwner } = require('../owner-guard');
 const subjects = require('../../identity/subjects');
 const usernames = require('../../identity/usernames');
+const policyOf = require('../../identity/username-policy');
+const { transliterate } = require('../../identity/transliterate');
+const inChatsOf = require('../../identity/in-chats');
 
 // A sentinel that bcrypt never matches: an account made by a provider has no password until the person sets one.
 const NO_PASSWORD = '!provider';
 const SIGNIN_SWITCH = 'signin_switch';
+const MADE_UP_DAYS = 30;
 
 /** The identity shape the provider layer returns, trimmed to what is safe to store and compare. */
 function cleanIdentity(id) {
@@ -49,30 +54,55 @@ function cleanIdentity(id) {
     };
 }
 
-/** A username from a provider's name: ASCII letters, digits and underscores, 3 to 24, never the reserved prefixes. */
-function suggestUsername(identity, providerId) {
-    const raw = String(identity.username || identity.display_name || providerId || 'vibe');
-    let base = raw.normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
-    const p = usernames.policy();
-    if (base.length < p.min_length) base = (base + providerId).replace(/[^A-Za-z0-9_]/g, '');
-    base = base.slice(0, p.max_length);
-    // A provider label is only a suggestion, never a trusted identity or a display override.
-    if (usernames.validation(base, p)) base = ('v_' + base).slice(0, p.max_length);
-    if (usernames.validation(base, p)) base = ('v' + crypto.randomBytes(12).toString('hex')).slice(0, p.max_length);
-    return base;
+// Made-up names are friendly and neutral: "vibe_" and four letters or digits, none that are easy to misread.
+const NEUTRAL = 'abcdefghjkmnpqrstuvwxyz23456789';
+function neutralName(length = 4) {
+    let tail = '';
+    for (let i = 0; i < length; i++) tail += NEUTRAL[crypto.randomInt(NEUTRAL.length)];
+    return 'vibe_' + tail;
 }
+const lettersOf = (text) => text.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
 
-/** Bounded attempts. Check every suffix, including the random fallback, against the same policy. */
-async function uniqueUsername(db, suggestion, userId = null) {
+/**
+ * A first username from the person's own name → { username, madeUp }. The provider's handle, then the name it gave,
+ * read in Latin letters when it is written in another script (Cyrillic, Greek, kana, Hangul, Arabic, Hebrew, Thai,
+ * Devanagari); 3 to 24 letters, digits and underscores. A name with no reading, a refused one (a provider's, a
+ * company's, a reserved word) and a provider's own placeholder ("Google account") give a neutral made-up name, never
+ * the provider's. `madeUp` is true whenever the letters are not the person's own spelling.
+ */
+function suggestName(identity, providerId) {
+    const p = usernames.policy();
+    const placeholder = (t) => /^\S+ account$/i.test(t) && policyOf.brandLike(t.split(' ')[0].toLowerCase());
+    // A provider that has no name sends the address in its place (Google): a username is public, an address never is.
+    const address = (t) => /[^\s@]+@[^\s@]+\.[^\s@]+/.test(t);
+    for (const raw of [identity.username, identity.display_name]) {
+        const text = typeof raw === 'string' ? raw.trim() : '';
+        if (!text || placeholder(text) || address(text)) continue;
+        let base = lettersOf(transliterate(text));
+        let madeUp = base !== lettersOf(text);
+        if (!base) continue;
+        if (base.length < p.min_length) { base += '_vibe'; madeUp = true; }
+        base = base.slice(0, p.max_length).replace(/_+$/, '');
+        // A provider label is only a suggestion, never a trusted identity or a display override.
+        if (!usernames.validation(base, p)) return { username: base, madeUp };
+    }
+    return { username: neutralName(), madeUp: true, neutral: true };
+}
+function suggestUsername(identity, providerId) { return suggestName(identity, providerId).username; }
+
+/** Bounded attempts. Check every suffix, including the neutral fallback, against the same policy. → { username, madeUp } */
+async function uniqueName(db, made, userId = null) {
     const p = usernames.policy();
     for (let i = 0; i < 12; i++) {
         const suffix = i === 0 ? '' : String(i + 1);
-        const candidate = i < 4
-            ? suggestion.slice(0, p.max_length - suffix.length) + suffix
-            : ('v' + crypto.randomBytes(12).toString('hex')).slice(0, p.max_length);
-        if (!(await usernames.problemWith(db, candidate, userId, p))) return candidate;
+        const fresh = i >= 4;
+        const candidate = fresh ? neutralName(6) : made.username.slice(0, p.max_length - suffix.length) + suffix;
+        if (!(await usernames.problemWith(db, candidate, userId, p))) return { username: candidate, madeUp: made.madeUp || fresh };
     }
     throw new Error('Provider username unavailable');
+}
+async function uniqueUsername(db, suggestion, userId = null) {
+    return (await uniqueName(db, { username: suggestion, madeUp: false }, userId)).username;
 }
 
 /** The audit line every sign-in path writes: the provider and the outcome, never a token, a code or a secret. */
@@ -90,10 +120,10 @@ async function audit(db, action, { userId = null, provider = null, outcome = nul
  *   { emailTaken: { user } }       a verified address already on an account: not an error, a sentence and a way in
  */
 async function lookup(db, providerId, identity) {
-    const linked = await db.prepare('SELECT user_id FROM linked_accounts WHERE service = ? AND service_user_id = ?').get(providerId, identity.provider_user_id);
+    const linked = await db.prepare('SELECT user_id, service_username FROM linked_accounts WHERE service = ? AND service_user_id = ?').get(providerId, identity.provider_user_id);
     if (linked) {
         const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(linked.user_id);
-        return user ? { user: await require('../../identity/account-aliases').effectiveUser(db, user) } : { newAccount: true };
+        return user ? { user: await require('../../identity/account-aliases').effectiveUser(db, user), handle: linked.service_username } : { newAccount: true };
     }
     return { newAccount: true };
 }
@@ -117,8 +147,9 @@ async function waysIn(db, userId, { usable = null } = {}) {
     const user = await db.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(userId);
     // Only a sign-in provider is a way in. linked_accounts also holds the sites a person has signed in to (Live,
     // Tools, and the `network:<id>` row the code exchange writes): those are not accounts anyone can sign in with,
-    // and counting them would let the last provider be removed as if two were left.
-    const providerIds = [...presets.BY_ID.keys()];
+    // and counting them would let the last provider be removed as if two were left. Nor is a place that is only
+    // linked (TikTok, Spotify, …): it never signs anyone in.
+    const providerIds = presets.PROVIDERS.filter(presets.signsIn).map((p) => p.id);
     const rows = await db.prepare(`SELECT service FROM linked_accounts WHERE user_id = ? AND service IN (${providerIds.map(() => '?').join(', ')})`).all(userId, ...providerIds);
     let passkeys = 0;
     try { passkeys = (await require('../passkeys').list(db, userId)).length; } catch { /* no passkeys table in an old database */ }
@@ -150,8 +181,15 @@ function removalUnknown(w, id) {
  * Make a new account from a provider identity: the username made unique, the provider's picture and (only when the
  * provider verified it) the address, the no-password sentinel, and a default preferences row like registration's.
  */
-async function createAccount(db, providerId, identity, { ip } = {}) {
-    const username = await uniqueUsername(db, suggestUsername(identity, providerId));
+async function createAccount(db, providerId, identity, { ip, dealt = null } = {}) {
+    // Names dealt (identity/name-deal.js, switch on): the first of three names held for this visit, never the
+    // provider's; the other two stay held for the visit. A deal that cannot be made falls back to today's way.
+    let first = null;
+    if (dealt) {
+        try { dealt.cards = (await require('../../identity/name-deal').deal(db, dealt)).names; } catch (e) { if (e.code !== 'names.limit') throw e; }
+        first = (dealt.cards || [])[0] || null;
+    }
+    const { username, madeUp } = first ? { username: first.name, madeUp: true } : await uniqueName(db, suggestName(identity, providerId));
     const linked = identity.email && identity.email_verified ? identity.email : null;
     const result = await db.prepare(`
         INSERT INTO users (username, email, password_hash, display_name, avatar_url, profile_color, subject_id, email_verified, email_verified_at, is_test)
@@ -160,6 +198,12 @@ async function createAccount(db, providerId, identity, { ip } = {}) {
         subjects.newUserSubjectId(), linked ? 1 : 0, linked ? new Date().toISOString() : null, subjects.isTestUsername(username) ? 1 : 0);
     const userId = result.lastInsertRowid;
     await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(userId);
+    // A name we made up may be changed once, within 30 days (migration 0195); a name the person spelled is theirs.
+    if (madeUp) {
+        const at = 'floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint';
+        await db.prepare(`INSERT INTO username_made_up (user_id, made_at, offer_until) VALUES (?, ${at}, ${at} + ?::bigint)`)
+            .run(userId, MADE_UP_DAYS * 86400000);
+    }
     if (linked) {
         // A verified address collision aborts account creation; do not continue in a failed transaction.
         await require('../../identity/emails').freeErased(db, linked);
@@ -178,7 +222,8 @@ async function link(db, userId, providerId, identity) {
     const mine = await db.prepare('SELECT service_user_id FROM linked_accounts WHERE user_id = ? AND service = ?').get(userId, providerId);
     const handle = String(identity.username || identity.display_name || '').slice(0, 100);
     if (mine) {
-        await db.prepare('UPDATE linked_accounts SET service_user_id = ?, service_username = ?, linked_at = ov_now(), last_used_at = ov_now() WHERE user_id = ? AND service = ?')
+        // Another account of the same place: "known in stream chats" was said of the old one, so it starts off again.
+        await db.prepare('UPDATE linked_accounts SET service_user_id = ?, service_username = ?, linked_at = ov_now(), last_used_at = ov_now(), in_chats_at = NULL WHERE user_id = ? AND service = ?')
             .run(identity.provider_user_id, handle, userId, providerId);
         return { ok: true, replaced: mine.service_user_id };
     }
@@ -259,6 +304,11 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         const db = dbOf(req);
         const p = presets.BY_ID.get(providerId);
         if (!p) return res.status(404).json({ ok: false, error: 'No such sign-in provider', code: 'unknown_provider' });
+        // Signing in stays with the providers it has (12-31): a place that is only linked never starts a sign-in, so
+        // its identity can never make, find or take over an account.
+        if (!presets.signsIn(p) && !(forceMode === 'link' || String(req.query.mode || '') === 'link')) {
+            return res.status(400).json({ ok: false, error: `${p.name} links to your account but does not sign you in`, code: 'link_only' });
+        }
         const s = await registry.settings(db, providerId);
         // The provider switched the owner's app off (plan new 31): its own page would only say "disabled_client", so the
         // person stays here and reads why, with every other way in still on the page.
@@ -335,16 +385,24 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
             const ids = [...offered, ...presets.PROVIDERS.filter((p) => mine.includes(p.id) && !offered.includes(p.id)).sort((a, b) => a.rank - b.rank).map((p) => p.id)];
             const apps = {};
             for (const id of ids) {
-                const linked = await db.prepare('SELECT service_user_id, service_username, linked_at, last_used_at FROM linked_accounts WHERE user_id = ? AND service = ?').get(req.user.id, id);
+                const linked = await db.prepare('SELECT service_user_id, service_username, linked_at, last_used_at, in_chats_at FROM linked_accounts WHERE user_id = ? AND service = ?').get(req.user.id, id);
+                // Known in stream chats: only for a linked place Chat relays (true/false), otherwise not there at all.
+                const inChats = linked && inChatsOf.isPlatform(id) ? { in_chats: linked.in_chats_at != null } : {};
+                if (linked) delete linked.in_chats_at;
+                const p = presets.BY_ID.get(id);
+                const linkOnly = !presets.signsIn(p);
                 apps[id] = {
-                    name: presets.BY_ID.get(id).name,
+                    name: p.name,
+                    // false: a place only linked (Connected accounts), never a way in; its kind and mark for the page.
+                    signin: !linkOnly, group: p.group || null, icon: p.icon || { brand: null, icon: 'globe' },
                     linked: linked || null,
                     // Whether it signs anyone in today (null: it cannot be told right now); a linked one that does
                     // not is shown, not offered.
                     usable: seen.usable(id),
                     // Whether this one can be unlinked: some other way in that works today has to stay (a password,
                     // a passkey, or a second linked app confirmed usable now).
-                    can_unlink: !!linked && canRemove(w, id),
+                    can_unlink: !!linked && (linkOnly || canRemove(w, id)),
+                    ...inChats,
                 };
             }
             if (only) {
@@ -386,6 +444,8 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
             const back = safeReturn(row.return_to);
             return res.redirect(302, `${baseUrl()}/login?error=${encodeURIComponent(outcome)}&provider=${encodeURIComponent(providerId)}&return=${encodeURIComponent(back)}`);
         };
+        // A place only linked never answers a sign-in, not even one whose state says so: refused before the code is used.
+        if (row.mode !== 'link' && !presets.signsIn(p)) return fail('link_only');
         // Error coming back from the provider itself (access_denied, and the like).
         const provErr = String(body.error !== undefined ? body.error : query.error || '');
         if (provErr) return fail(`provider_${provErr}`.slice(0, 60));
@@ -440,7 +500,9 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
             await db.prepare('UPDATE linked_accounts SET last_used_at = ov_now() WHERE service = ? AND service_user_id = ?').run(providerId, identity.provider_user_id);
             const token = signToken(found.user, req.app.locals.privateKey, req.app.locals.config);
             require('../session').setSessionCookies(res, token);
-            await audit(db, 'signin', { userId: found.user.id, provider: providerId, outcome: 'ok', detail: identity.username || null });
+            // The handle the link keeps: a dealt account's link keeps none, so no sign-in writes the provider's name.
+            await audit(db, 'signin', { userId: found.user.id, provider: providerId, outcome: 'ok', detail: found.handle || null });
+            try { await require('../../identity/made-up').offerProviderNamed(db, found.user); } catch { /* offered again at /api/auth/me */ }
             return res.redirect(302, afterSignIn(req, token, found.user, row));
         }
 
@@ -455,12 +517,18 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
                 return res.redirect(302, `${baseUrl()}/login?error=${owner === 'shared' ? 'email_shared' : 'email_taken'}&provider=${encodeURIComponent(providerId)}${owner === 'shared' ? '' : `&email=${encodeURIComponent(identity.email)}`}&return=${encodeURIComponent(safeReturn(row.return_to))}`);
             }
         }
+        const nameDeal = require('../../identity/name-deal');
+        const dealt = await nameDeal.mode(db) === 'on' ? { visit: nameDeal.visitOf(req, res), address: nameDeal.addressOf(req),
+            site: nameDeal.siteOf(row.return_to) || nameDeal.siteOf(new URLSearchParams(String(row.app_query || '')).get('redirect_uri')) } : null;
         let user;
         try {
             user = await db.tx(async () => {
                 await usernames.setReuse(db);
-                const created = await createAccount(db, providerId, identity, { ip: req.ip });
-                const linked = await link(db, created.id, providerId, identity);
+                const created = await createAccount(db, providerId, identity, { ip: req.ip, dealt });
+                // Signed in from here on: its dealt names are held for the account (Deal again, the rename, /my).
+                if (dealt) await nameDeal.adopt(db, dealt.visit, nameDeal.accountOf(req, created.id));
+                // The public card lists a link's handle: a dealt account's link keeps none of the provider's names.
+                const linked = await link(db, created.id, providerId, dealt ? { ...identity, username: null, display_name: null } : identity);
                 // A callback racing a winning link must roll back the losing account and its name.
                 if (!linked.ok) throw new Error('Provider identity already linked');
                 return created;
@@ -470,8 +538,15 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         }
         const token = signToken(user, req.app.locals.privateKey, req.app.locals.config);
         require('../session').setSessionCookies(res, token);
-        await audit(db, 'signin', { userId: user.id, provider: providerId, outcome: 'new_account', detail: identity.username || null });
-        return res.redirect(302, afterSignIn(req, token, user, row, { created: true }));
+        // A dealt account keeps no trace of the provider's name, not even in the audit line.
+        await audit(db, 'signin', { userId: user.id, provider: providerId, outcome: 'new_account', detail: dealt ? null : identity.username || null });
+        // The cards (item 124): its three names, and the provider's name offered to this visit alone (name-deal.js).
+        const cards = !!(dealt && dealt.cards && dealt.cards.length);
+        if (cards) {
+            const own = suggestName(identity, providerId);
+            nameDeal.rememberFirst(dealt.visit, user.id, dealt.cards, own.neutral ? null : { name: own.username, from: p.name });
+        }
+        return res.redirect(302, afterSignIn(req, token, user, row, { created: true, cards }));
     }
 
     /**
@@ -479,17 +554,21 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
      * the session just set and confirms it for the app exactly as a password sign-in does (its chooser, its consent,
      * its code); anything else goes back to `?return=`, with a note when the account is new.
      */
-    function afterSignIn(req, token, user, row, { created = false } = {}) {
+    function afterSignIn(req, token, user, row, { created = false, cards = false } = {}) {
         if (row.app_query) {
             const q = new URLSearchParams(String(row.app_query));
             // The provider's answer set the session cookie and this page reads it (login.js adoptSignedInProvider):
             // the app gets its code through the same confirm a password sign-in uses.
             q.set('signed_in', '1');
+            // A new account's cards come first on that page (login.js firstNames), then the app's confirm as above.
+            if (cards) q.set('names', 'first');
             return `${baseUrl()}/login?${q.toString()}`;
         }
         const back = safeReturn(row.return_to);
         const u = new URL(back, baseUrl());
         if (created) u.searchParams.set('welcome', '1');
+        // The cards are on /login, in this window (a popup keeps its opener); then on to the same place as without them.
+        if (cards) return `${baseUrl()}/login?names=first&return=${encodeURIComponent(u.toString())}`;
         return u.toString();
     }
 
@@ -503,7 +582,8 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         if (!p) return res.status(404).json({ ok: false, error: 'No such sign-in provider', code: 'unknown_provider' });
         const mine = await db.prepare('SELECT service_user_id FROM linked_accounts WHERE user_id = ? AND service = ?').get(req.user.id, id);
         if (!mine) return res.json({ ok: true, unlinked: false });
-        const w = await waysIn(db, req.user.id, { usable: (await registry.snapshot(db)).usable });
+        // A place only linked is never a way in: it goes whenever the person says.
+        const w = presets.signsIn(p) ? await waysIn(db, req.user.id, { usable: (await registry.snapshot(db)).usable }) : { password: true };
         // This row is one of the ways in: after removing it, something that works today must remain (a password, a
         // passkey, or one more linked sign-in provider confirmed usable now: one switched off at the provider or by the
         // owner signs nobody in). sites in linked_accounts are not ways in. The same rule as can_unlink (canRemove).
@@ -527,6 +607,21 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         return res.json({ ok: true, unlinked: true });
     }
     r.delete('/:id/link', requireAuth, (req, res) => unlink(req, res, String(req.params.id || '').toLowerCase()));
+
+    // ── Known in stream chats: the person's own switch for one linked account (server/identity/in-chats.js) ──
+    r.put('/:id/in-chats', requireAuth, express.json({ limit: '1kb' }), async (req, res, next) => {
+        try {
+            const id = String(req.params.id || '').toLowerCase();
+            res.set('Cache-Control', 'no-store');
+            if (!inChatsOf.isPlatform(id)) return res.status(404).json({ ok: false, error: 'Only a Twitch, Kick, YouTube or Discord account can be known in stream chats', code: 'not_a_chat' });
+            if (typeof (req.body || {}).on !== 'boolean') return res.status(400).json({ ok: false, error: 'Say on: true or on: false', code: 'bad_request' });
+            const db = dbOf(req);
+            const out = await inChatsOf.setShown(db, req.user.id, id, req.body.on);
+            if (!out) return res.status(404).json({ ok: false, error: 'Link that account first', code: 'not_linked' });
+            await audit(db, 'signin_in_chats', { userId: req.user.id, provider: id, outcome: out.in_chats ? 'on' : 'off' });
+            return res.json({ ok: true, ...out });
+        } catch (err) { return next(err); }
+    });
 
     // ── The owner's "verify": one cheap read of the provider's own endpoints with the stored keys ──
     // Owner only: it names the provider's endpoints and makes an outbound call, which is a diagnostic for the person
@@ -580,4 +675,4 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
     return { router: r, discordAlias, list, registry, fetch: fetchImpl };
 }
 
-module.exports = { createRouter, NO_PASSWORD, SIGNIN_SWITCH, cleanIdentity, suggestUsername, uniqueUsername, waysIn, canRemove, removalUnknown, createAccount, link, safeReturn, audit };
+module.exports = { createRouter, NO_PASSWORD, SIGNIN_SWITCH, cleanIdentity, suggestName, suggestUsername, uniqueName, uniqueUsername, neutralName, waysIn, canRemove, removalUnknown, createAccount, link, safeReturn, audit };

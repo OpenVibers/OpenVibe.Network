@@ -91,6 +91,23 @@
         <p class="mail-dead-said" id="mail-dead-said" role="status" aria-live="polite"></p>
     </section>
 
+    <!-- A username Network made up at sign-in (vibe_k3x9, or one named after the provider): one line, once, until it is
+         changed or pressed away, at most 30 days (GET /api/auth/username made_up; my/made-up.js). The bell's notice: #made-up. -->
+    <section class="made-up" id="made-up" hidden aria-labelledby="made-up-t">
+        <form id="made-up-form" novalidate>
+            <label id="made-up-t" for="made-up-input">Your name here is <b id="made-up-name"></b>. Change it?</label>
+            <!-- Names dealt (switch names_dealt on): the same living cards as the first sign-in, held for this account. -->
+            <div class="made-up-cards" id="made-up-cards" hidden></div>
+            <span class="made-up-row">
+                <input id="made-up-input" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" autocorrect="off"
+                       maxlength="24" aria-describedby="made-up-said">
+                <button type="submit" class="ovk-btn ovk-btn--primary" id="made-up-save" disabled>Change</button>
+                <button type="button" class="ovk-btn ovk-btn--quiet" id="made-up-keep">Keep it</button>
+            </span>
+        </form>
+        <p class="made-up-said" id="made-up-said" role="status" aria-live="polite"></p>
+    </section>
+
     <section class="ny" id="needs-you" hidden aria-labelledby="needs-you-h">
         <div class="ny-h">
             <h2 id="needs-you-h"><span class="ny-dot" aria-hidden="true"></span>Needs you</h2>
@@ -630,10 +647,23 @@
 
     <div class="section" id="sec-linked">
         <div class="card">
+            <!-- One search over every place below: the sign-in apps first, then the places linked by a code (my/code-links.js). -->
+            <div class="ls-find"><input id="ls-search" type="search" placeholder="Find a place: GitHub, Mastodon…" aria-label="Find a place" autocomplete="off" spellcheck="false" oninput="lsFilter()"></div>
+            <p class="muted ls-none" id="ls-none" role="status" hidden>No place by that name.</p>
             <!-- Sign-in with other apps (plan §AB.20): link, unlink, and the one you cannot remove (your last way in). -->
+            <div id="ls-signin">
             <h3><span class="icon"><i data-ov-icon="key" aria-hidden="true"></i></span> Ways to sign in</h3>
             <p style="margin-bottom:12px;color:var(--text-secondary);font-size:13px">Sign in with Google, Discord, Twitch or another app, with your password, or with a passkey. A linked app signs you straight in; you can remove one as long as something else is left.</p>
             <div id="sign-in-methods"><p class="muted" style="font-size:13px">Loading your sign-in apps…</p></div>
+            </div>
+            <!-- Connected accounts (12-31): places you link to show who you are there; they never sign you in. -->
+            <div id="connected-accounts" hidden>
+                <h3 style="margin-top:16px"><span class="icon"><i data-ov-icon="link" aria-hidden="true"></i></span> Connected accounts</h3>
+                <p style="margin-bottom:12px;color:var(--text-secondary);font-size:13px">Link the places you are elsewhere, through their own page or with a code you put on your profile there. A linked account never signs you in and is never merged into another one.</p>
+                <div id="connected-accounts-list"></div>
+                <!-- Linked with a code (server/identity/code-links.js): places with no app here; the sheet below. -->
+                <div id="code-places-list"></div>
+            </div>
             <hr style="border:none;border-top:1px solid var(--border);margin:16px 0">
             <h3><span class="icon"><i class="fa-solid fa-link"></i></span> Linked Services</h3>
             <p style="margin-bottom:12px;color:var(--text-secondary);font-size:13px">Every OpenVibe site you have signed in to with this account. Sign in once here and the network signs you in everywhere; sign out everywhere with one click.</p>
@@ -752,6 +782,42 @@
     </div>
 </div>
 
+<!-- Link a profile with a code (my/code-links.js): 1 the profile, 2 copy the code onto it, 3 Check. One step in view. -->
+<dialog class="cl-sheet" id="cl-sheet" aria-labelledby="cl-title">
+    <div class="qr-dialog-head">
+        <h2 id="cl-title" tabindex="-1">Link a profile</h2>
+        <button class="qr-close" type="button" aria-label="Close" onclick="clClose()">×</button>
+    </div>
+    <ol class="cl-steps" aria-label="Steps">
+        <li data-step="1"><span class="qr-step-n" aria-hidden="true">1</span>Profile</li>
+        <li data-step="2"><span class="qr-step-n" aria-hidden="true">2</span>Copy</li>
+        <li data-step="3"><span class="qr-step-n" aria-hidden="true">3</span>Check</li>
+    </ol>
+    <form class="cl-panel" id="cl-panel-1" onsubmit="clGetCode(event)">
+        <label class="cl-label" for="cl-profile" id="cl-profile-label">Your profile</label>
+        <input id="cl-profile" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" autocorrect="off" maxlength="300" aria-describedby="cl-hint">
+        <p class="cl-hint" id="cl-hint"></p>
+        <button class="btn btn-primary cl-go" type="submit" id="cl-get">Get a code</button>
+    </form>
+    <div class="cl-panel" id="cl-panel-2" hidden>
+        <p class="cl-where" id="cl-where"></p>
+        <div class="cl-code"><code id="cl-code"></code><button class="btn" type="button" id="cl-copy" onclick="clCopy()">Copy</button></div>
+        <p class="cl-hint" id="cl-expires"></p>
+        <div class="cl-acts">
+            <a class="btn btn-outline" id="cl-open" target="_blank" rel="noopener noreferrer">Open your profile</a>
+            <button class="btn btn-primary" type="button" onclick="clStep(3)">Next</button>
+        </div>
+    </div>
+    <div class="cl-panel" id="cl-panel-3" hidden>
+        <p class="cl-where" id="cl-ready">Saved it there? Check looks for the code on your profile.</p>
+        <div class="cl-acts">
+            <button class="btn btn-outline" type="button" onclick="clStep(2)">Back</button>
+            <button class="btn btn-primary" type="button" id="cl-check" onclick="clCheck()">Check</button>
+        </div>
+    </div>
+    <p class="cl-msg" id="cl-msg" role="alert" hidden></p>
+</dialog>
+
 <!-- Sign in on another device (server/auth/qr-signin.js; entry revealed only when /api/auth/me says the feature is on). -->
 <dialog class="qr-dialog" id="qr-dialog" aria-labelledby="qr-title">
     <div class="qr-dialog-head">
@@ -824,6 +890,7 @@
 <script src="/js/my/export-status.js" defer></script>
 <script src="/js/email-check.js" defer></script>
 <script src="/js/my/profile.js" defer></script>
+<script src="/js/my/made-up.js" defer></script>
 <script src="/js/my/username.js" defer></script>
 <script src="/js/my/standing.js" defer></script>
 <script src="/js/my/emails.js" defer></script>
@@ -831,6 +898,7 @@
 <script src="/js/my/consent.js" defer></script>
 <script src="/js/my/labels.js" defer></script>
 <script src="/js/my/security.js" defer></script>
+<script src="/js/my/code-links.js" defer></script>
 <script src="/js/my/topics.js" defer></script>
 <script src="/js/passkeys.js" defer></script>
 <script src="/js/my/passkeys.js" defer></script>

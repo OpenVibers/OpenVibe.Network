@@ -726,7 +726,7 @@ async function loadAudit() {
     try {
         const data = await api(`/api/admin/audit?limit=50&offset=${auditOffset}${auditSignins ? '' : '&signins=0'}`);
         const entries = data.entries || [];
-        const toggle = `<label class="admin-filter" style="display:inline-flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" ${auditSignins ? 'checked' : ''} onchange="auditSignins=this.checked;auditOffset=0;loadAudit()"> Show sign-ins</label>`;
+        const toggle = `<label class="admin-check"><input type="checkbox" ${auditSignins ? 'checked' : ''} onchange="auditSignins=this.checked;auditOffset=0;loadAudit()"> Show sign-ins</label>`;
         if (!entries.length) { c.innerHTML = toggle + '<p class="muted">No administrative changes recorded here. Return after a settings or account change.</p>'; pager.innerHTML = ''; return; }
         c.innerHTML = toggle + `
             <table class="admin-table" data-title-col="1">

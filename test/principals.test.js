@@ -280,7 +280,10 @@ const server = http.createServer(app);
     assert.strictEqual(t.status, 400); assert.strictEqual(t.body.error, 'invalid_scope', 'asking for an ungranted capability fails');
     await db.prepare("UPDATE oauth_clients SET client_secret = 'openre-secret' WHERE client_id = 'openre'").run();
     t = await token({ client_id: 'openre', client_secret: 'openre-secret', audience: 'openvibe.network' });
-    assert.strictEqual(t.status, 400); assert.strictEqual(t.body.error, 'invalid_scope', 'a client with no grants gets no token');
+    assert.strictEqual(t.status, 200, JSON.stringify(t.body));
+    assert.deepStrictEqual(t.body.scope.split(' '), ['network.account.deletion.confirm', 'network.account.export.contribute'], 'OpenRestream answers account export and deletion at Network, and nothing else there');
+    t = await token({ client_id: 'openre', client_secret: 'openre-secret', audience: 'openvibe.ai' });
+    assert.strictEqual(t.status, 400); assert.strictEqual(t.body.error, 'invalid_scope', 'a client with no grants for an audience gets no token');
     // The canonical channel/owner resolver on Live (D20-R1): OpenRestream, Media and Community hold it, nobody else.
     await db.prepare("UPDATE oauth_clients SET client_secret = 'community-secret' WHERE client_id = 'community'").run();
     for (const [client, secret] of [['openre', 'openre-secret'], ['media', 'media-secret'], ['community', 'community-secret']]) {
@@ -472,6 +475,10 @@ const server = http.createServer(app);
     const bo = await token({ client_id: 'bot', client_secret: 'bot-secret', audience: 'openvibe.openre' });
     assert.strictEqual(bo.status, 200, JSON.stringify(bo.body));
     assert.deepStrictEqual(bo.body.scope.split(' ').sort(), ['openre.key.rotate', 'openre.output.read', 'openre.output.write', 'openre.session.read', 'openre.stream.read', 'openre.stream.write'], "Bot runs its robots' OpenRestream streams");
+    // OpenRestream does Live's restreaming (2027-01-01): Live may end its session, and read and change destinations in the person's name.
+    const lo = await token({ client_id: 'live', client_secret: 'live-secret', audience: 'openvibe.openre' });
+    assert.strictEqual(lo.status, 200, JSON.stringify(lo.body));
+    assert.deepStrictEqual(lo.body.scope.split(' ').sort(), ['openre.key.rotate', 'openre.output.read', 'openre.output.write', 'openre.session.end', 'openre.session.read', 'openre.stream.read', 'openre.stream.write'], 'Live runs its restreams on OpenRestream');
     // Coupons subscribes to its Events sources with its own token (OpenVibe.Coupons scripts/subscribe.js).
     await db.prepare("UPDATE oauth_clients SET client_secret = 'coupons-secret' WHERE client_id = 'coupons'").run();
     const cps = await token({ client_id: 'coupons', client_secret: 'coupons-secret', audience: 'openvibe.events', scope: 'events.subscription.manage' });

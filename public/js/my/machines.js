@@ -100,7 +100,7 @@ function mcCard(read, t) {
 
     // What it does for you, and, kept apart, what it does for other people (2026-11-12).
     const forYou = mcForYou(card, m);
-    const forOthers = mcForOthers(m);
+    const forOthers = mcOthersDrawn(saver, () => mcForOthers(m));
     const screen = mcScreenBlock(card, m);
     const links = mcSharesBlock(m);
     const desks = mcDesksBlock(card, m);
@@ -260,9 +260,12 @@ function mcOnNow(m) {
     const out = Object.keys(MC_SHORT).filter((id) => roles.includes(id) && (id !== 'ai.host' || c.ai_models)).map((id) => MC_SHORT[id]);
     if (roles.includes('ai.host') !== (c.ai_models === true)) out.push('My AI models: partly on');
     if (c.agent_computer) out.push('My agents may use it');
-    if (c.shared_desks) out.push('Lends browsers to others');
-    if (c.shared_desktops) out.push('Lends desktops to others');
-    if (c.shared_jobs) out.push('Runs other people\u2019s tasks and tools');
+    // A connection only for the owner's jobs lends nothing that browses, and runs only other people's tools (Bot #968).
+    const own = c.network_for === 'owner';
+    if (c.shared_desks && !own) out.push('Lends browsers to others');
+    if (c.shared_desktops && !own) out.push('Lends desktops to others');
+    if (c.shared_jobs) out.push(own ? 'Runs other people\u2019s tools' : 'Runs other people\u2019s tasks and tools');
+    if (c.network_for === 'everyone') out.push('Its connection is for everybody\u2019s jobs');
     if (c.computer && c.ai && c.ai.offered) out.push('Shares its AI models');
     return out;
 }
@@ -273,10 +276,11 @@ function mcRow(id, icon, label, note, checked, onChange, opts) {
     box.checked = checked === true;
     if (o.disabled) box.disabled = true;
     if (onChange) box.addEventListener('change', () => onChange(box));
-    const text = mcEl('span', 'mc-role-t', [mcEl('b', '', [label]), mcEl('small', '', [note])]);
+    const name = mcEl('b', '', [label]);
+    const text = mcEl('span', 'mc-role-t', [name, mcEl('small', '', [note])]);
     if (o.hint) text.append(mcEl('small', 'mc-hint', [o.hint]));
     const row = mcEl('label', `mc-role${o.disabled ? ' is-off' : ''}`, [box, mcEl('span', 'mc-role-ic', [mcIcon(icon)]), text], { for: id });
-    if (o.saves) mcSaves(o.saves, { row, box, text });
+    if (o.saves) mcSaves(o.saves, { row, box, text, name });
     return row;
 }
 
@@ -293,7 +297,9 @@ function mcRow(id, icon, label, note, checked, onChange, opts) {
    clock: a read takes its time when it starts, a save when it ends, and a read never undoes a save that ended after it
    started, however late its answer comes.
    A switch is made of parts: 'role:<id>', 'sw:<route>' or 'acc:<key>' (access.js); "AI models" is two. */
-const MC_FIELD = { 'agent-computer': 'agent_computer', 'watch-probe': 'watch_probe', 'ai-models': 'ai_models', 'shared-desks': 'shared_desks', 'shared-desktops': 'shared_desktops', 'shared-jobs': 'shared_jobs' };
+const MC_FIELD = { 'agent-computer': 'agent_computer', 'watch-probe': 'watch_probe', 'ai-models': 'ai_models', 'shared-desks': 'shared_desks', 'shared-desktops': 'shared_desktops', 'shared-jobs': 'shared_jobs', 'network-for': 'network_for' };
+// A switch whose value is a word rather than true or false: [on, off]. Whose jobs may use the internet connection.
+const MC_WORDS = { 'network-for': ['everyone', 'owner'] };
 const MC_PASSING = new Set([408, 425, 429, 500, 502, 503, 504]);
 const MC_TRIES = 6;            // about 20 seconds of trying again
 const mcSavers = new Map();    // machine id → its saver: a card drawn again keeps what is still saving
@@ -318,14 +324,23 @@ function mcHas(s, part) {
     const id = mcPartId(part);
     if (part.startsWith('role:')) return (s.m.roles || []).includes(id);
     if (part.startsWith('acc:')) return (s.m.access || {})[id] === true;
-    return (s.m.controls || {})[MC_FIELD[id]] === true;
+    const v = (s.m.controls || {})[MC_FIELD[id]];
+    return MC_WORDS[id] ? v === MC_WORDS[id][0] : v === true;
 }
 /** A part as a save's answer said it. */
 function mcSet(s, part, on) {
     const id = mcPartId(part);
     if (part.startsWith('role:')) s.m.roles = [...(s.m.roles || []).filter((r) => r !== id), ...(on ? [id] : [])];
     else if (part.startsWith('acc:')) s.m.access = { ...s.m.access, [id]: on };
-    else s.m.controls = { ...s.m.controls, [MC_FIELD[id]]: on };
+    else s.m.controls = { ...s.m.controls, [MC_FIELD[id]]: MC_WORDS[id] ? MC_WORDS[id][on ? 0 : 1] : on };
+}
+/** A part as asked, or else as the server said. */
+const mcWants = (s, part) => (s.want.has(part) ? s.want.get(part).on : mcHas(s, part));
+/** Ask for parts on or off, and save each. */
+function mcAsk(s, parts, on) {
+    for (const p of parts) { s.want.set(p, { on, seq: ++mcSeq }); s.why.delete(p); }
+    mcPaint(s);
+    for (const p of parts) mcSavePart(s, p);
 }
 /**
  * A read that started at `t` (a machine from the list, or { access } from its access switches) into the card. A part
@@ -365,20 +380,41 @@ function mcTake(s, snap, t) {
     for (const [p, when] of s.unsure) if (when < t && said(p)) { s.unsure.delete(p); s.why.delete(p); }
 }
 
-/** A row that saves: { m, parts, side: 'you' | 'others', said: (on) => the sentence once it is saved, names? }. */
-function mcSaves({ m, parts, side, said, names }, { row, box, text }) {
+/**
+ * A row that saves: { m, parts, side: 'you' | 'others', said: (on) => the sentence once it is saved, names?, labels?,
+ * needs? }. `labels` is [off, on]: the bold words as the switch stands. `needs` is { part, note, offer? }: another switch
+ * this one works only with. While that one is off, an On row says `note`; with `offer`, turning the row on first asks
+ * in the page (`row.mcOffer`, for the caller to place after the row) and turns both on in one press.
+ */
+function mcSaves({ m, parts, side, said, names, labels, needs }, { row, box, text, name }) {
     const s = mcSaver(m);
     const line = mcEl('span', 'mc-save', [], { 'aria-hidden': 'true' });
     row.append(line);
-    const r = { row, box, text, line, parts, side, said, names: names || {}, asked: false };
+    const r = { row, box, text, name, line, parts, side, said, names: names || {}, labels: labels || null, needs: needs || null, asked: false };
     s.rows.push(r);
+    if (r.needs && r.needs.offer) {
+        const id = `${box.getAttribute('id')}-offer`;
+        const yes = mcEl('button', 'btn btn-primary btn-small', ['Turn on both'], { type: 'button', id: `${id}-yes` });
+        const no = mcEl('button', 'btn btn-outline btn-small', ['Not now'], { type: 'button', id: `${id}-no` });
+        r.offer = row.mcOffer = mcEl('div', 'mc-offer', [mcEl('p', '', [r.needs.offer], { id }), mcEl('div', 'mc-acts', [yes, no])], { role: 'group', 'aria-describedby': id });
+        r.offer.hidden = true;
+        r.offerYes = yes;
+        r.offerNo = no;
+        yes.addEventListener('click', () => { r.offer.hidden = true; mcAsk(s, [...parts, r.needs.part], true); box.focus(); });
+        no.addEventListener('click', () => { r.offer.hidden = true; box.focus(); });
+    }
     mcShow(s, r);
     box.addEventListener('change', () => {
         // A row that is partly on, or not sure, shows on: so the one tap it takes is Off, for every part (privacy first).
         const on = box.checked;
-        for (const p of parts) { s.want.set(p, { on, seq: ++mcSeq }); s.why.delete(p); }
-        mcPaint(s);
-        for (const p of parts) mcSavePart(s, p);
+        if (on && r.offer && !mcWants(s, r.needs.part)) {
+            mcShow(s, r);
+            r.offer.hidden = false;
+            r.offerYes.focus();
+            return;
+        }
+        if (r.offer) r.offer.hidden = true;
+        mcAsk(s, parts, on);
     });
 }
 
@@ -393,11 +429,55 @@ function mcShow(s, r) {
     const st = mcRowState(s, r);
     r.box.checked = st.checked;
     r.box.indeterminate = st.mixed || st.unsure.length > 0;
+    if (r.labels) r.name.textContent = r.labels[st.checked ? 1 : 0];
     return st;
+}
+
+/** Whether Bot says whose jobs may use the machine's connection: only then has "For others" its switch (mcForOthers). */
+const mcNetSaid = (m) => typeof ((m && m.controls) || {}).network_for === 'string';
+/** "For others" as drawn by `draw`, remembered with its rows and what it was drawn for, so a read can draw it again. */
+function mcOthersDrawn(s, draw) {
+    const from = s.rows.length;
+    const field = draw();
+    s.others = { field, net: mcNetSaid(s.m), rows: s.rows.slice(from) };
+    return field;
+}
+/**
+ * A read that adds or takes away Bot's word on the connection (a Bot updated, or rolled back, while the page was away)
+ * changes what "For others" holds: its switch, and whether lending asks first. So it is drawn again from the saver:
+ * taps still saving stay asked (they live in the saver, not the rows), a row that was saving still says when it saved,
+ * and the focus stays on the same switch (a button of an offer that is gone hands it to that offer's switch).
+ */
+function mcRedrawOthers(s) {
+    const was = s.others;
+    if (!was || mcNetSaid(s.m) === was.net) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusId = active && active !== was.field && was.field.contains(active) ? active.getAttribute('id') || '' : null;
+    const old = new Map(was.rows.map((r) => [r.box.getAttribute('id'), r]));
+    s.rows = s.rows.filter((r) => !was.rows.includes(r));
+    const field = mcOthersDrawn(s, () => mcForOthers(s.m));
+    for (const r of s.others.rows) {
+        const o = old.get(r.box.getAttribute('id'));
+        if (!o) continue;
+        r.asked = o.asked;
+        // A "Saved" still shown goes when it would have on the row it replaces: its expiry moves over with it (review of
+        // #1965 on 43c287ba: the old row's timer cleared only the row no longer on the page).
+        if (o.state === 'saved' && o.saved) { r.state = 'saved'; r.saved = o.saved; r.timer = o.timer; o.saved = null; }
+    }
+    was.field.replaceWith(field);
+    if (focusId === null) return;
+    const places = s.others.rows.flatMap((r) => [r.box, r.offerYes, r.offerNo]).filter(Boolean);
+    const at = (id) => places.find((n) => n.getAttribute('id') === id);
+    const to = at(focusId) || at(focusId.replace(/-offer-(yes|no)$/, '')) || (s.others.rows[0] && s.others.rows[0].box);
+    if (!to) return;
+    // An access switch drawn again waits for the answer already read (access.js) before it can take the focus.
+    if (to.disabled && s.draw.access) s.draw.access.then(() => to.focus(), () => {});
+    else to.focus();
 }
 
 /** The card as it is now: each switch, how its save goes, the words at the top and the numbers on the tabs. */
 function mcPaint(s) {
+    mcRedrawOthers(s);
     for (const r of s.rows) {
         const st = mcShow(s, r);
         const why = r.parts.map((p) => s.why.get(p)).find(Boolean) || '';
@@ -405,7 +485,7 @@ function mcPaint(s) {
         if (r.parts.some((p) => s.want.has(p))) { r.asked = true; state = r.parts.some((p) => s.again.has(p)) ? 'again' : 'saving'; }
         else if (st.unsure.length) { r.asked = false; state = 'unsure'; }
         else if (why) { r.asked = false; state = 'failed'; }
-        else if (r.asked) { r.asked = false; state = 'saved'; mcSay(r.said(st.all)); clearTimeout(r.timer); r.timer = setTimeout(() => mcMark(r, 'saved', ''), 2600); }
+        else if (r.asked) { r.asked = false; state = 'saved'; mcSay(r.said(st.all)); mcSavedFor(s, r); }
         else if (r.state === 'saved') state = 'saved';
         mcMark(r, null, state);
         if (st.mixed && !r.parts.some((p) => s.want.has(p))) r.row.setAttribute('data-mixed', '');
@@ -421,11 +501,25 @@ function mcPaint(s) {
             notes.push(`Only partly on: ${onNames.join(' and ')} on, ${offNames.join(' and ')} off. Tap to turn it all off.`);
         }
         if (notes.length) r.text.append(r.why = mcEl('small', 'mc-why', [notes.join(' ')]));
+        if (r.wait) { r.wait.remove(); r.wait = null; }
+        if (r.offer && mcWants(s, r.needs.part)) r.offer.hidden = true;   // turned on some other way meanwhile
+        if (r.needs && st.checked && !mcWants(s, r.needs.part)) r.text.append(r.wait = mcEl('small', 'mc-hint mc-wait', [r.needs.note]));
     }
     mcPaintNow(s);
     const on = mcOnNow(s.m);
     if (s.chips) s.chips.replaceChildren(...(on.length ? on.map((t) => mcEl('span', 'mc-role-chip', [t])) : [mcEl('span', 'mc-role-chip is-empty', ['Nothing turned on yet'])]));
     if (s.tabs) for (const side of ['you', 'others']) s.tabs.count(side, s.rows.filter((r) => r.side === side && r.box.checked).length + (side === 'others' && ((s.m.controls || {}).ai || {}).offered ? 1 : 0));
+}
+/** "Saved" beside a row for 2.6 s; it clears the row that holds it by then, which a redraw may have replaced. */
+function mcSavedFor(s, r) {
+    clearTimeout(r.timer);
+    const mark = r.saved = {};
+    r.timer = setTimeout(() => {
+        const now = s.rows.find((x) => x.saved === mark);
+        if (!now) return;
+        now.saved = null;
+        mcMark(now, 'saved', '');
+    }, 2600);
 }
 /** How one row's save goes, beside its switch (only from the state `from`, when one is given). */
 function mcMark(r, from, state) {
@@ -500,8 +594,10 @@ async function mcSend(s, part, intent) {
         const out = await send('PUT', `/api/v1/me/nodes/${encodeURIComponent(s.m.principal_id)}/access-settings`, { [id]: intent.on });
         return said(((out && out.settings) || {})[id]);
     }
-    const out = await send('POST', `${at}/${id}`, { on: intent.on });
-    return said(((out && out.machine && out.machine.controls) || {})[MC_FIELD[id]]);
+    const words = MC_WORDS[id];
+    const out = await send('POST', `${at}/${id}`, words ? { network_for: words[intent.on ? 0 : 1] } : { on: intent.on });
+    const v = ((out && out.machine && out.machine.controls) || {})[MC_FIELD[id]];
+    return said(words && words.includes(v) ? v === words[0] : v);
 }
 
 /** The access switches of a machine (access.js), read now; their rows follow when the answer comes. */
@@ -599,24 +695,47 @@ function mcForYou(card, m) {
 /** For other people: what this computer lends to people other than you. Off unless turned on. */
 function mcForOthers(m) {
     const c = m.controls || {};
-    const saves = (route, yes, no) => ({ m, parts: [`sw:${route}`], side: 'others', said: (on) => `Saved. ${m.name || 'This computer'} ${on ? yes : no}` });
+    const saves = (route, yes, no) => ({ m, parts: [`sw:${route}`], side: 'others', said: (on) => `Saved. ${m.name || 'This computer'} ${on ? (typeof yes === 'function' ? yes() : yes) : no}` });
     const field = mcEl('fieldset', 'mc-roles mc-switches mc-others', [mcEl('legend', '', ['For other people'])]);
     // 12-12 (the owner: "make sure we're clear, transparent"): each switch says what it shares, the connection included.
     field.append(mcEl('p', 'mc-lede', ['Everything here is off until you turn it on, and each needs its setup on this computer first. Other people never see your files, your screen, your programs or your sign-ins. ',
         mcEl('a', '', ['How sharing works'], { href: 'https://openvibe.network/how-it-works' })]));
+    const put = (row) => field.append(row, ...(row.mcOffer ? [row.mcOffer] : []));
+    // Whose jobs may use its internet connection (Bot #968), shown only where Bot says: a lent browser or desktop browses
+    // through it, so lending one needs it, and the switch to lend offers both in one press.
+    const net = typeof c.network_for === 'string';
+    const needs = (note, offer) => (net ? { needs: { part: 'sw:network-for', note, ...(offer ? { offer } : {}) } } : {});
+    if (net) {
+        const name = m.name || 'This computer';
+        const said = (on) => {
+            if (on) return `Saved. Everybody\u2019s jobs on ${name} may use its internet connection.`;
+            const now = mcSaver(m).m.controls || {};
+            const lent = [now.shared_desks && 'browsers', now.shared_desktops && 'desktops'].filter(Boolean);
+            return [`Saved. Only your own jobs use the internet connection of ${name}.`,
+                lent.length ? `Other people\u2019s agents no longer borrow ${lent.join(' or ')} here.` : '',
+                now.shared_jobs ? 'Other people\u2019s coding tasks and agents no longer run here; their tools, which have no network, still do.' : ''].filter(Boolean).join(' ');
+        };
+        put(mcRow(`mc-${m.id}-net`, 'fa-globe', 'Its internet connection: only for your own jobs', 'Sites they open see this connection\u2019s address.',
+            false, null, { saves: { m, parts: ['sw:network-for'], side: 'others', said,
+                labels: ['Its internet connection: only for your own jobs', 'Its internet connection: for everybody\u2019s jobs'] } }));
+    }
+    const waits = 'Nobody borrows one now: its internet connection is only for your own jobs.';
+    // Lending saved while the connection is (or is being turned) only for your own jobs says it waits, as its note does.
+    const lends = (what) => () => `lends ${what} to other people\u2019s agents${net && !mcWants(mcSaver(m), 'sw:network-for') ? ' once its internet connection is for everybody\u2019s jobs' : ''}.`;
+    const asks = (what) => `Lending ${what} needs its internet connection for everybody\u2019s jobs too: their visits go out through it, and sites they open see its address.`;
     if (c.computer) {
         const desk = c.desk || {};
         const can = desk.available === true && desk.sandboxed === true;
-        field.append(mcRow(`mc-${m.id}-lend`, 'fa-people-arrows', 'Lend browsers to other people’s agents',
+        put(mcRow(`mc-${m.id}-lend`, 'fa-people-arrows', 'Lend browsers to other people’s agents',
             'Agents that other people run may borrow a browser here, each one locked in its own box that reaches only the public internet, never your home network. Their visits go out through this computer\u2019s internet connection, so the websites they open see its address.',
             false, null,
-            { saves: saves('shared-desks', 'lends browsers to other people’s agents.', 'no longer lends browsers.'), disabled: !can && !c.shared_desks, hint: can ? (desk.max ? `Up to ${desk.max} browsers at once, yours and theirs together.` : '') : 'This computer keeps no locked box for each browser, so it cannot lend them. Set it up again with: openvibe-link install --desk-host --shared' }));
+            { saves: { ...saves('shared-desks', lends('browsers'), 'no longer lends browsers.'), ...needs(waits, asks('browsers')) }, disabled: !can && !c.shared_desks, hint: can ? (desk.max ? `Up to ${desk.max} browsers at once, yours and theirs together.` : '') : 'This computer keeps no locked box for each browser, so it cannot lend them. Set it up again with: openvibe-link install --desk-host --shared' }));
         // A whole desktop (2026-11-14, Link v0.65.0): a screen, a browser and a terminal, for agents that work a computer.
         const canDesktop = can && Array.isArray(desk.kinds) && desk.kinds.includes('desktop');
-        field.append(mcRow(`mc-${m.id}-lend-desktops`, 'fa-tv', 'Lend desktops to other people\u2019s agents',
+        put(mcRow(`mc-${m.id}-lend-desktops`, 'fa-tv', 'Lend desktops to other people\u2019s agents',
             'Agents that other people run may borrow a whole desktop here (a screen, a browser and a terminal), each locked in its own box that reaches only the public internet, never your home network. Their visits go out through this computer\u2019s internet connection, so the websites they open see its address.',
             false, null,
-            { saves: saves('shared-desktops', 'lends desktops to other people\u2019s agents.', 'no longer lends desktops.'), disabled: !canDesktop && !c.shared_desktops, hint: canDesktop ? (desk.max ? `A desktop counts as a whole desk: up to ${desk.max} at once.` : '') : 'This computer lends no desktops yet. Set it up again with: openvibe-link install --desk-host --shared --desktops' }));
+            { saves: { ...saves('shared-desktops', lends('desktops'), 'no longer lends desktops.'), ...needs(waits, asks('desktops')) }, disabled: !canDesktop && !c.shared_desktops, hint: canDesktop ? (desk.max ? `A desktop counts as a whole desk: up to ${desk.max} at once.` : '') : 'This computer lends no desktops yet. Set it up again with: openvibe-link install --desk-host --shared --desktops' }));
         const ai = c.ai || {};
         if (ai.available) {
             field.append(mcEl('p', `mc-status-line${ai.offered ? ' is-on' : ''}`, [mcIcon(ai.offered ? 'fa-circle-check' : 'fa-circle'), ' ',
@@ -627,11 +746,15 @@ function mcForOthers(m) {
     // same sandbox as yours, never with your sign-ins. Shown wherever the machine has a job worker or could have one.
     const w = c.worker || null;
     if (w || (m.roles || []).includes('codes.worker')) {
+        // As its note says: while the connection is only for your own jobs, only their tools (with no network) run.
+        const jobsYes = () => ((mcSaver(m).m.controls || {}).network_for === 'owner'
+            ? 'runs other people\u2019s tools, with no network. Their coding tasks and agents run here once its internet connection is for everybody\u2019s jobs.'
+            : 'runs other people\u2019s coding tasks, agents and tools.');
         const canJobs = !!(w && w.serve_others && w.classes && w.classes.length);
         field.append(mcRow(`mc-${m.id}-jobs`, 'fa-people-group', 'Run other people\u2019s coding tasks, agents and tools',
             'Coding tasks, agents and the tools people make on openvibe.tools may run here, each in its own locked box: tasks and agents with only the public internet (through this computer\u2019s connection), tools with no network at all. They never get your files, your sign-ins or your keys.',
             false, null,
-            { saves: saves('shared-jobs', 'runs other people\u2019s coding tasks, agents and tools.', 'runs only yours.'), disabled: !canJobs && !c.shared_jobs, hint: canJobs ? '' : 'This computer runs only your own tasks. Set it up again with: openvibe-link install --worker --serve-others' }));
+            { saves: { ...saves('shared-jobs', jobsYes, 'runs only yours.'), ...needs('Only their tools run now, with no network: its internet connection is only for your own jobs.') }, disabled: !canJobs && !c.shared_jobs, hint: canJobs ? '' : 'This computer runs only your own tasks. Set it up again with: openvibe-link install --worker --serve-others' }));
     }
     if (typeof mcAccessSwitches === 'function') field.append(...[mcAccessSwitches(m, 'others')].filter(Boolean));
     return field;

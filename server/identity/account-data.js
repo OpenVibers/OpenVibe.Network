@@ -235,6 +235,7 @@ async function networkPart(db, userId) {
     add('account.json', account);
     const byUser = async (name, table, opts) => { const r = await rowsOf(db, table, 'user_id = ?', [u.id], opts); add(name, r.rows, r.truncated); };
     await byUser('sign_in_providers.json', 'linked_accounts');
+    await byUser('link_codes.json', 'link_codes');
     await byUser('sessions.json', 'user_sessions');
     const subjects = await foldedSubjects(db, u.id);
     if (subjects.length) {
@@ -320,6 +321,7 @@ async function networkPart(db, userId) {
     add('consents.json', await require('../consent').exportOf(db, u.subject_id));
     add('username_legacy_display.json', (await rowsFor('username_legacy_display.json', 'username_legacy_display', 'user_id = ?', [u.id])).rows);
     add('username_history.json', (await rowsFor('username_history.json', 'username_history', 'user_id = ?', [u.id], { omit: ['changed_by'] })).rows);
+    await byUser('username_made_up.json', 'username_made_up');
     await byUser('profile_changes.json', 'user_profile_changes');
     await byUser('sign_in_log.json', 'ip_log');
     await byUser('emails_sent.json', 'email_delivery_log');
@@ -376,6 +378,14 @@ async function networkPart(db, userId) {
     });
     // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
     add('today_streams.json', (await rowsFor('today_streams.json', 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
+    // The OpenVibe exit's rows (server/link/exit.js) for the person and every account folded into it, the same rows
+    // erasure deletes. Their bytes through an exit, one row a day (kept two days):
+    const inExit = `(${subjects.map(() => '?').join(',')})`;
+    const exitRows = async (name, table, where, opts) => (subjects.length ? (await rowsFor(name, table, `${where} IN ${inExit}`, subjects, opts)).rows : []);
+    add('browsing_exit.json', await exitRows('browsing_exit.json', 'link_exit_usage', "scope = 'person' AND holder"));
+    // The abuse log's streams of theirs (the last 30 days, or longer under a complaint's hold). Whether and when a
+    // complaint holds a row, and its words, are staff's handling of someone else's report: they stay out.
+    add('browsing_exit_log.json', await exitRows('browsing_exit_log.json', 'link_exit_log', 'owner_subject', { omit: ['held_for', 'held_at'] }));
     add('developer_projects.json', {
         owned: (await rowsFor('developer_projects.json', 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
         memberships: (await rowsFor('developer_projects.json', 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
@@ -671,9 +681,19 @@ async function eraseOnce(db, candidate, at, now) {
         const del = async (table, where, params, key = table) => { if (await tableExists(db, table)) count(key, (await db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...params)).changes); };
 
         await require('./usernames').retire(db, locked, now);
+        // The log's rows that name no account (a link or a reset sent to the address, a bounce's stand-in row) went to the
+        // person's addresses: they go too, unless another live account still holds that address. Read before the loop
+        // below removes account_emails.
+        const addresses = [...new Set([...locked.map((u) => u.email), ...(await tableExists(db, 'account_emails')
+            ? await db.prepare(`SELECT email FROM account_emails WHERE user_id IN ${inU}`).pluck().all(...userIds) : [])]
+            .filter(Boolean).map((e) => String(e).toLowerCase()))];
+        if (addresses.length) await del('email_delivery_log', `user_id IS NULL AND LOWER(recipient) IN (${addresses.map(() => '?').join(',')})
+            AND NOT EXISTS (SELECT 1 FROM users o WHERE LOWER(o.email) = LOWER(recipient) AND o.deleted_at IS NULL AND o.id NOT IN ${inU})
+            AND NOT EXISTS (SELECT 1 FROM account_emails ae JOIN users o ON o.id = ae.user_id WHERE LOWER(ae.email) = LOWER(recipient)
+                AND ae.verified = 1 AND o.deleted_at IS NULL AND ae.user_id NOT IN ${inU})`, [...addresses, ...userIds, ...userIds]);
         // The account's email addresses go too (their per-app grants with them, ON DELETE CASCADE): a deleted account
         // does not stay verified for an address, so the person can use it again on a new account.
-        for (const t of ['account_restart_tokens', 'username_legacy_display', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'account_emails', 'password_reset_tokens', 'notifications',
+        for (const t of ['account_restart_tokens', 'username_legacy_display', 'username_made_up', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'link_codes', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'account_emails', 'password_reset_tokens', 'notifications',
             'notification_preferences', 'notification_quiet_hours', 'notification_digest_runs', 'user_preferences', 'user_effects', 'push_subscriptions', 'user_history', 'username_history', 'user_profile_changes',
             'ip_log', 'email_delivery_log', 'user_theme_history', 'user_theme_site_overrides']) await del(t, `user_id IN ${inU}`, userIds);
         await del('stream_live_ends', `streamer_key IN ${inK}`, userKeys, 'stream_live_ends');
@@ -736,6 +756,10 @@ async function eraseOnce(db, candidate, at, now) {
         await del('feed_item_authors', `actor_subject IN ${inS}`, subjects, 'feed_item_authors');
         // The kept versions of their Today streams (the events consumer's today_event_states): gone with the streamer.
         await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');
+        // Their daily bytes through an OpenVibe exit (server/link/exit.js); the exit's own total names nobody and stays.
+        await del('link_exit_usage', `scope = 'person' AND holder IN ${inS}`, subjects, 'browsing_exit');
+        // Their streams in the exit's abuse log, except those a complaint holds: those stay until it is released.
+        await del('link_exit_log', `held_for IS NULL AND owner_subject IN ${inS}`, subjects, 'browsing_exit_log');
         // Their cards in the network feed (a Live "<name> went live: …" card keeps the name in its title, and its first
         // frame): gone with them, with the saved place of a removed Today card of theirs and the handles that named them.
         // A collector's write after this finds the account erased and stores nothing (feed/store.js erasedActor).

@@ -49,58 +49,72 @@
     <div class="page-title">
         <h1><i class="fa-solid fa-shield-halved" style="color:var(--accent)"></i> Admin Panel</h1>
         <span class="badge" id="admin-role-badge">ADMIN</span>
-        <button type="button" class="btn btn-sm btn-outline admin-sections-btn" id="admin-sections-btn" aria-haspopup="dialog"><i class="fa-solid fa-layer-group"></i> Sections</button>
+        <button type="button" class="btn btn-sm btn-outline admin-sections-btn" id="admin-sections-btn" aria-haspopup="dialog" aria-label="Sections"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> <span id="admin-sections-current">Sections</span></button>
     </div>
     <dialog class="admin-sections" id="admin-sections" aria-labelledby="admin-sections-title">
         <div class="admin-sections-head"><b id="admin-sections-title">Sections</b><button type="button" class="btn btn-sm btn-outline" id="admin-sections-close"><i class="fa-solid fa-xmark"></i> Close</button></div>
         <div class="admin-sections-grid" id="admin-sections-grid"></div>
     </dialog>
 
-    <div class="section-tabs-shell">
-        <button class="tabs-scroll-btn" id="main-tabs-left" onclick="scrollMainTabs(-1)" title="Scroll left" aria-label="Scroll left">
-            <i class="fa-solid fa-chevron-left"></i>
-        </button>
-        <div class="section-tabs-wrap">
-            <div class="section-tabs" id="main-tabs">
+    <div class="admin-layout">
+    <!-- The sections (01-01): one grouped list with a search ("/" opens it), on the left on a computer; on a phone the
+         Sections sheet shows this same list. Each tab keeps its address (/admin/<tab>). -->
+    <nav class="admin-nav" id="admin-nav" aria-label="Admin sections">
+        <label class="admin-nav-find"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" id="admin-nav-search" placeholder="Find a section" aria-label="Find a section" autocomplete="off" aria-keyshortcuts="/"><kbd aria-hidden="true">/</kbd></label>
+        <div class="section-tabs" id="main-tabs">
+            <div class="admin-nav-group" role="group" aria-label="Start">
                 <button class="admin-tab-btn owner-only" onclick="showTab('setup',this)"><i class="fa-solid fa-list-check"></i> Setup</button>
                 <button class="admin-tab-btn owner-only" onclick="showTab('guide',this)"><i class="fa-solid fa-compass"></i> Guided setup</button>
                 <button class="admin-tab-btn active" onclick="showTab('dashboard',this)"><i class="fa-solid fa-chart-line"></i> Dashboard</button>
-                <button class="admin-tab-btn" onclick="location.href='/admin/review'"><i class="fa-solid fa-inbox"></i> Review queue <span class="tab-count" id="review-count" hidden></span></button>
-                <button class="admin-tab-btn" onclick="location.href='/admin/crawlers'"><i class="fa-solid fa-globe"></i> Crawlers</button>
+            </div>
+            <div class="admin-nav-group" role="group" aria-labelledby="nav-people"><p class="admin-nav-head" id="nav-people">People</p>
                 <button class="admin-tab-btn owner-only" onclick="showTab('users',this)"><i class="fa-solid fa-users"></i> Users</button>
+                <button class="admin-tab-btn" onclick="showTab('moderators',this)"><i class="fa-solid fa-shield-halved"></i> Moderators</button>
+                <button class="admin-tab-btn" onclick="showTab('team',this)"><i class="fa-solid fa-people-group"></i> Team</button>
+            </div>
+            <div class="admin-nav-group" role="group" aria-labelledby="nav-content"><p class="admin-nav-head" id="nav-content">Streams and content</p>
                 <button class="admin-tab-btn" onclick="showTab('streams',this)"><i class="fa-solid fa-broadcast-tower"></i> Streams</button>
                 <button class="admin-tab-btn" onclick="showTab('lineage',this)"><i class="fa-solid fa-diagram-project"></i> Lineage</button>
+                <button class="admin-tab-btn" onclick="showTab('tts',this)"><i class="fa-solid fa-volume-high"></i> TTS</button>
+                <button class="admin-tab-btn" onclick="showTab('pastes',this)"><i class="fa-solid fa-paste"></i> Pastes</button>
+                <button class="admin-tab-btn" onclick="location.href='/admin/review'"><i class="fa-solid fa-inbox"></i> Review queue <span class="tab-count" id="review-count" hidden></span></button>
+                <button class="admin-tab-btn" onclick="showTab('themes',this)"><i class="fa-solid fa-palette"></i> Theme review</button>
+                <button class="admin-tab-btn" onclick="showTab('term-requests',this)"><i class="fa-solid fa-paste"></i> Term requests</button>
+            </div>
+            <div class="admin-nav-group" role="group" aria-labelledby="nav-safety"><p class="admin-nav-head" id="nav-safety">Safety</p>
                 <button class="admin-tab-btn" onclick="showTab('bans',this)"><i class="fa-solid fa-ban"></i> Bans</button>
                 <button class="admin-tab-btn" onclick="showTab('flagged-speech',this)"><i class="fa-solid fa-flag"></i> Flagged speech</button>
                 <button class="admin-tab-btn" onclick="showTab('user-reports',this)"><i class="fa-solid fa-flag"></i> User reports</button>
                 <button class="admin-tab-btn" onclick="showTab('archive-requests',this)"><i class="fa-solid fa-gavel"></i> Archive removals</button>
                 <button class="admin-tab-btn" onclick="showTab('chat-logs',this)"><i class="fa-solid fa-message"></i> Chat Logs</button>
-                <button class="admin-tab-btn" onclick="showTab('moderators',this)"><i class="fa-solid fa-shield-halved"></i> Moderators</button>
-                <button class="admin-tab-btn owner-only" onclick="showTab('settings',this)"><i class="fa-solid fa-gear"></i> Settings</button>
-                <button class="admin-tab-btn" onclick="showTab('tts',this)"><i class="fa-solid fa-volume-high"></i> TTS</button>
-                <button class="admin-tab-btn owner-only" onclick="showTab('cashouts',this)"><i class="fa-solid fa-money-bill-transfer"></i> Cashouts</button>
-                <button class="admin-tab-btn owner-only" onclick="showTab('payments',this)"><i class="fa-solid fa-credit-card"></i> Payments</button>
-                <button class="admin-tab-btn" onclick="showTab('ai',this)"><i class="fa-solid fa-robot"></i> AI</button>
-                <button class="admin-tab-btn" onclick="showTab('pastes',this)"><i class="fa-solid fa-paste"></i> Pastes</button>
-                <button class="admin-tab-btn owner-only" onclick="showTab('storage',this)"><i class="fa-solid fa-hard-drive"></i> Storage</button>
-                <button class="admin-tab-btn" onclick="showTab('notifications',this)"><i class="fa-solid fa-bell"></i> Notifications</button>
-                <button class="admin-tab-btn owner-only" onclick="showTab('email',this)"><i class="fa-solid fa-envelope"></i> Email</button>
                 <button class="admin-tab-btn" onclick="showTab('activity',this)"><i class="fa-solid fa-clock-rotate-left"></i> Activity</button>
-                <button class="admin-tab-btn owner-only" onclick="showTab('grants',this)"><i class="fa-solid fa-key"></i> Service grants</button>
-                <button class="admin-tab-btn" onclick="showTab('themes',this)"><i class="fa-solid fa-palette"></i> Theme review</button>
-                <button class="admin-tab-btn" onclick="showTab('term-requests',this)"><i class="fa-solid fa-paste"></i> Term requests</button>
-                <button class="admin-tab-btn" onclick="showTab('checklist',this)"><i class="fa-solid fa-clipboard-check"></i> Operator checklist</button>
+            </div>
+            <div class="admin-nav-group" role="group" aria-labelledby="nav-money"><p class="admin-nav-head" id="nav-money">Money</p>
+                <button class="admin-tab-btn owner-only" onclick="showTab('payments',this)"><i class="fa-solid fa-credit-card"></i> Payments</button>
+                <button class="admin-tab-btn owner-only" onclick="showTab('cashouts',this)"><i class="fa-solid fa-money-bill-transfer"></i> Cashouts</button>
+            </div>
+            <div class="admin-nav-group" role="group" aria-labelledby="nav-ai"><p class="admin-nav-head" id="nav-ai">AI</p>
+                <button class="admin-tab-btn" onclick="showTab('ai',this)"><i class="fa-solid fa-robot"></i> AI</button>
+            </div>
+            <div class="admin-nav-group" role="group" aria-labelledby="nav-mail"><p class="admin-nav-head" id="nav-mail">Mail and notices</p>
+                <button class="admin-tab-btn owner-only" onclick="showTab('email',this)"><i class="fa-solid fa-envelope"></i> Email</button>
+                <button class="admin-tab-btn owner-only" onclick="showTab('notifications',this)"><i class="fa-solid fa-bell"></i> Notifications</button>
                 <button class="admin-tab-btn owner-only" onclick="showTab('eventsops',this)"><i class="fa-solid fa-paper-plane"></i> Event deliveries</button>
+            </div>
+            <div class="admin-nav-group" role="group" aria-labelledby="nav-system"><p class="admin-nav-head" id="nav-system">System</p>
+                <button class="admin-tab-btn owner-only" onclick="showTab('settings',this)"><i class="fa-solid fa-gear"></i> Settings</button>
                 <button class="admin-tab-btn" onclick="showTab('analytics',this)"><i class="fa-solid fa-chart-column"></i> Analytics</button>
                 <button class="admin-tab-btn owner-only" onclick="showTab('domains',this)"><i class="fa-solid fa-globe"></i> Domains</button>
                 <button class="admin-tab-btn" onclick="showTab('hosting',this)"><i class="fa-solid fa-server"></i> Hosting</button>
-                <button class="admin-tab-btn" onclick="showTab('team',this)"><i class="fa-solid fa-people-group"></i> Team</button>
+                <button class="admin-tab-btn owner-only" onclick="showTab('storage',this)"><i class="fa-solid fa-hard-drive"></i> Storage</button>
+                <button class="admin-tab-btn owner-only" onclick="showTab('grants',this)"><i class="fa-solid fa-key"></i> Service grants</button>
+                <button class="admin-tab-btn" onclick="location.href='/admin/crawlers'"><i class="fa-solid fa-globe"></i> Crawlers</button>
+                <button class="admin-tab-btn" onclick="showTab('checklist',this)"><i class="fa-solid fa-clipboard-check"></i> Operator checklist</button>
             </div>
         </div>
-        <button class="tabs-scroll-btn" id="main-tabs-right" onclick="scrollMainTabs(1)" title="Scroll right" aria-label="Scroll right">
-            <i class="fa-solid fa-chevron-right"></i>
-        </button>
-    </div>
+        <p class="admin-nav-none" id="admin-nav-none" hidden>No section has that name.</p>
+    </nav>
+    <main class="admin-main">
 
     <!-- Setup (owner only): everything only the owner can give the network, from every service (js/admin/setup.js) -->
     <!-- The guided setup (/admin/guide): everything, one step at a time, with the setting we recommend (js/admin/guide.js). -->
@@ -649,6 +663,8 @@
     <div class="section admin-clarity" id="sec-domains">
         <p class="admin-intro">These addresses route people to tools across OpenVibe. Add or change an address when introducing a domain; remove the saved override to return to the built-in routing.</p>
         <div id="domains-content"><div class="loading">Loading...</div></div>
+    </div>
+    </main>
     </div>
 </div>
 

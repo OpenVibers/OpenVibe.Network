@@ -229,6 +229,8 @@ function rightNow(a) {
     };
     const face = (src) => (src ? img(src, null, 36, 36) : '<span class="vc-noface"></span>');
     const viewAttrs = (viewRef) => (viewRef ? ` data-ov-view="${esc(viewRef)}" data-ov-view-site="network"` : '');
+    // Hand the existing Shared count place its already-read public count.
+    const blogCount = (p) => p.viewRef ? `<span class="now-post-views"${Number.isSafeInteger(p.views) && p.views >= 0 ? ` data-ov-views="${p.views}"` : ''} data-ov-view-count>${esc(views(p.views))}</span>` : '';
     const card = ({ url, thumb, badge, len, about, avatar, title, who, whoUser, line, cls = '', viewRef = null }) => {
         const whoHtml = !who ? '' : `<small>${/^[A-Za-z0-9_.-]{1,40}$/.test(String(whoUser || '')) ? `<span data-ov-user="${esc(whoUser)}">${esc(who)}</span>` : esc(who)}</small>`;
         return `<li><a class="vcard${cls}" href="${esc(url)}"${viewAttrs(viewRef)}>
@@ -255,7 +257,7 @@ function rightNow(a) {
     const cols = [
         col(texts, 'New pastes', (p) => `<li><a href="${esc(p.url)}"${viewAttrs(p.viewRef)}><b>${esc(p.title)}</b><small>${[p.kind, views(p.views), p.summary].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.community/', 'OpenVibe.Community'),
         // A post with its cover beside it (12-12, UI note 598).
-        col(a.posts, 'From the blog', (p) => `<li><a${p.image ? ' class="now-post"' : ''} href="${esc(p.url)}">${p.image ? `<span class="now-post-pic">${img(p.image, null, 112, 63)}</span>` : ''}<span class="now-post-t"><b>${esc(p.title)}</b>${p.summary ? `<small>${esc(p.summary)}</small>` : ''}</span></a></li>`, 'https://openvibe.blog/', 'OpenVibe.Blog'),
+        col(a.posts, 'From the blog', (p) => `<li><a${p.image ? ' class="now-post"' : ''} href="${esc(p.url)}"${viewAttrs(p.viewRef)}>${p.image ? `<span class="now-post-pic">${img(p.image, null, 112, 63)}</span>` : ''}<span class="now-post-t"><b>${esc(p.title)}</b>${p.summary ? `<small>${esc(p.summary)}</small>` : ''}${blogCount(p)}</span></a></li>`, 'https://openvibe.blog/', 'OpenVibe.Blog'),
         col(a.jobs || [], 'New jobs', (j) => `<li><a href="${esc(j.url)}"><b>${esc(j.title)}</b><small>${[j.where, j.board ? `via ${j.board}` : ''].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.work/', 'Every job on OpenVibe.Work'),
         // 12-18 (the owner: "data aggregates sites, deals, compare, reviews"): deals and places beside the coupon codes.
         col(a.deals || [], 'Fresh deals', (d) => `<li><a href="${esc(d.url)}"><b>${esc(d.title)}</b>${d.store ? `<small>${esc(d.store)}</small>` : ''}</a></li>`, 'https://openvibe.deals/', 'OpenVibe.Deals'),
@@ -394,7 +396,8 @@ body.is-resting .now-dot::after{animation:none}
 .now-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .now-list a{display:block;color:inherit;text-decoration:none}.now-list b{display:block;font-size:14px;line-height:1.35}
 .now-list a.now-post{display:grid;grid-template-columns:112px minmax(0,1fr);gap:12px;align-items:center}.now-post-pic{display:block;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:var(--bg-tertiary,#1c2230)}.now-post-pic img{display:block;width:100%;height:100%;object-fit:cover}.now-post-t{display:block;min-width:0}
-.now-list small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--text-secondary,#a8b3c4);font-size:12.5px;line-height:1.4;margin-top:2px}
+.now-post-views{display:block}.now-post-views:empty{display:none}
+.now-list small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.now-list small,.now-post-views{color:var(--text-secondary,#a8b3c4);font-size:12.5px;line-height:1.4;margin-top:2px}
 .now-more{margin-top:auto;font-size:13px;font-weight:600;color:var(--accent-light,#60a5fa);text-decoration:none}
 .now-rec{display:flex!important;gap:10px;align-items:flex-start}.now-rec img,.now-rec .now-noimg{flex:none;width:112px;height:63px;object-fit:cover;border-radius:8px;background:var(--bg-hover,#1c2a44);display:block}
 .now-rec>span{min-width:0}.now-rec b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
@@ -637,7 +640,9 @@ ${chips(SOON.map((site) => [`https://${site.host}/`, site.tagline, site.icon, si
             { icon: 'ov:code', title: 'Build on OpenVibe', text: 'Sign in with OpenVibe (OAuth 2.0 and FedCM), the API, SDK and webhooks: all on OpenVibe.Services.', href: 'https://openvibe.services/' },
             { icon: 'ov:tools', title: 'Tool catalog', text: 'Every tool with its description, keywords and addresses as JSON.', href: 'https://openvibe.tools/api/catalog.json' },
             { icon: 'ov:blog', title: 'llms.txt', text: 'A plain-text map of the network for AI assistants, with the full text beside it.', href: '/llms.txt' },
-            { icon: 'fa-code-branch', title: 'Source on GitHub', text: 'Every OpenVibe service is open source under the OpenVibers organization.', href: 'https://github.com/OpenVibers' },
+            // The Design "branch" glyph, drawn on the server: a Font Awesome name drew an empty tile, since no icon font
+            // loads on this page (plan new 148).
+            { icon: 'ov:branch', title: 'Source on GitHub', text: 'Every OpenVibe service is open source under the OpenVibers organization.', href: 'https://github.com/OpenVibers' },
         ],
     }), '<p class="home-more">Machine-readable: <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="https://openvibe.tools/llms.txt">openvibe.tools/llms.txt</a> · <a href="/agents">For AI agents</a></p>');
     const dev = `<section class="sc-sec home-dev" id="developers" aria-label="For developers"><details class="home-fold"><summary>For developers and crawlers<span>API, SDK, llms.txt, source</span></summary>${devCards.replace(/^<section[^>]*>/, '<div>').replace(/<\/section>$/, '</div>')}</details></section>`;

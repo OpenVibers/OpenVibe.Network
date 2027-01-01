@@ -281,12 +281,16 @@ const DEFAULT_GRANTS = [
     // a way to ask for them. Zone subscribes to the account topics at its next boot; Tools already subscribes
     // for the sign-out cutoffs.
     // Report since 2026-12-09 (a person's agent session reports, their default and share rows; Report#341, plan 7.10).
+    // OpenRestream since 2027-01-01 (streams, destinations, connected accounts, chat places, own machines, live posts,
+    // polls, kept chat lines and recordings' rows; OpenRestream#707). It subscribes at boot once OPENRE_EVENTS_SECRET
+    // is set there (the grant is below with its other Events one); until then an export shows its part as missing
+    // at the 30-minute deadline and a deletion lists it as outstanding.
     ...['ai', 'coupons', 'news', 'run', 'search', 'sources', 'events', 'zone', 'tools', 'report'].flatMap((svc) => [
         [svc, 'network.account.export.contribute', SELF_AUDIENCE, []],
         [svc, 'network.account.deletion.confirm', SELF_AUDIENCE, []],
     ]),
     ...['live', 'chat', 'community', 'media', 'games', 'actor', 'food', 'help', 'work', 'quest', 'rent', 'media-hub',
-        'deals', 'trade', 'tips', 'vip', 'watch', 'services', 'wiki', 'blog', 'bot', 'inventory', 'codes', 'play', 'space', 'billing', 'reviews', 'host', 'domains', 'meme', 'vision', 'exchange', 'fun', 'cam', 'bench', 'casino', 'tours', 'shoes', 'connect'].flatMap((svc) => [
+        'deals', 'trade', 'tips', 'vip', 'watch', 'services', 'wiki', 'blog', 'bot', 'inventory', 'codes', 'play', 'space', 'billing', 'reviews', 'host', 'domains', 'meme', 'vision', 'exchange', 'fun', 'cam', 'bench', 'casino', 'tours', 'shoes', 'connect', 'openre'].flatMap((svc) => [
         [svc, 'network.account.export.contribute', SELF_AUDIENCE, []],
         [svc, 'network.account.deletion.confirm', SELF_AUDIENCE, []],
     ]),
@@ -307,11 +311,27 @@ const DEFAULT_GRANTS = [
     ['live', 'tips.interaction.get', 'openvibe.tips', []],
     // Wave 7: Live manages its slots' streams, keys and sessions on OpenRestream; OpenRestream publishes
     // session/output events (Live consumes openre.session.* by webhook).
-    ...['openre.stream.read', 'openre.stream.write', 'openre.key.rotate', 'openre.session.read'].map(c => ['live', c, 'openvibe.openre', []]),
+    // Since 2027-01-01 OpenRestream does Live's restreaming: Live ends the session of a stream that ended (else it ran on for
+    // 15 s), and its Restream tab reads and changes the person's destinations there, in their name (X-OV-Subject).
+    ...['openre.stream.read', 'openre.stream.write', 'openre.key.rotate', 'openre.session.read', 'openre.session.end', 'openre.output.read', 'openre.output.write']
+        .map(c => ['live', c, 'openvibe.openre', []]),
     ['openre', 'events.event.publish', 'openvibe.events', []],
+    // OpenRestream answers account export and deletion (its pair is with the other services' above): it subscribes to
+    // network.account.export_requested and network.account.deleted at boot, through openvibe-sdk/account-data.
+    ['openre', 'events.subscription.manage', 'openvibe.events', []],
     // OpenVibe Live on by default (contracts 0.126.0): OpenRestream asks Live for a slot on the person's channel bound to
     // their OpenRestream stream, so its sessions show on openvibe.live through Live's mirror.
     ['openre', 'live.openre.slot.bind', 'openvibe.live', []],
+    // One chat with every outside platform (2027-01-01, contracts 0.524.0): a new OpenRestream worker asks Live to send the
+    // one feed to it, so a deploy drops nobody's stream; OpenVibe.Chat reads the lines of a streamer's Twitch, Kick and
+    // YouTube chats there and hands over the lines it cleared to go out.
+    ['openre', 'live.openre.feed.write', 'openvibe.live', []],
+    ...['openre.chat.read', 'openre.chat.write'].map(c => ['chat', c, 'openvibe.openre', []]),
+    // Ban once (2027-01-01, a deliberate grant of its own): a ban, time-out or lift by a streamer or their channel moderator
+    // in OpenVibe.Chat also counts on Twitch and Kick. Chat always names the streamer (X-OV-Subject), only for a streamer who
+    // switched it on, never for staff acting alone; OpenRestream acts as the streamer's own connected account
+    // (OPENRE_CHAT_MODERATION there, Chat server/chat/ban-once.js).
+    ['chat', 'openre.chat.moderate', 'openvibe.openre', []],
     // Wave 16: Wiki publishes events, attaches Community discussion, cites Sources items, reads its Media.
     // Wiki (12-10): people's public names in a page's history (it stores only the subject; plan 10.2, UI note #238), and
     // its sharing notifications, whose token asked for both scopes and was refused ("not granted"), so no share,
@@ -1191,6 +1211,9 @@ const NODE_GRANTS = [
     ['openvibe.live', 'live.agent_stream.publish'],
     // Agent Streams S4: a desk asks OpenVibe.Chat for the sound of a line, in the owner's own voice.
     ['openvibe.chat', 'chat.tts.speak'],
+    // Your own machine restreams for you (2027-01-01): it takes its owner's outputs, their keys sealed to it. OpenRestream
+    // opens only its /own-machine routes to a machine's token; every other route answers openre.machine_only.
+    ['openvibe.openre', 'openre.output.write'],
 ];
 
 // Grants withdrawn by decision; applied at every boot so an old default can't come back.

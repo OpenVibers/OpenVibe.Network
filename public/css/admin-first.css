@@ -8,7 +8,7 @@ html[data-admin-boot="loading"] :is(#navbar-mount,.page,.toast-container){visibi
 .admin-style-line:nth-child(2){max-width:260px}
 html[data-admin-styles="degraded"] .page{max-width:1200px;margin:0 auto;padding:16px}
 html[data-admin-styles="degraded"] .section:not(.active){display:none}
-html[data-admin-styles="degraded"] .section-tabs{display:flex;overflow-x:auto;gap:6px}
+html[data-admin-styles="degraded"] .section-tabs{display:flex;flex-wrap:wrap;gap:6px}
 html[data-admin-styles="degraded"] .admin-tab-btn{flex:none;min-height:44px}
 html[data-admin-styles="degraded"] .page :is(button,input,select,textarea){max-width:100%}
 html[data-admin-styles="degraded"] .admin-table{max-width:100%;display:block;overflow-x:auto}

@@ -169,7 +169,16 @@ function blogPosts(body) {
         .filter((i) => i && i.url && abs(PUBLIC.blog, i.url))
         // With its picture (JSON Feed's image: the post's cover), 12-12 (Codex, UI note 598: the post showed no cover though
         // its feed item supplies one). Only an https address.
-        .map((i) => ({ title: clip(i.title || 'Untitled', 80), url: abs(PUBLIC.blog, i.url), summary: clip(i.summary || '', 120), date: i.date_published || null, image: typeof i.image === 'string' && /^https:\/\/[^\s"'<>]+$/.test(i.image) ? i.image : null }))
+        .map((i) => {
+            const url = abs(PUBLIC.blog, i.url);
+            // Blog's JSON Feed id (publication.feedId) is stable across a post's slug changes.
+            // Match Blog's own view-key id bound; never count a guessed URL or an older item without its id.
+            const id = typeof i.id === 'string' && i.id === i.id.trim()
+                ? /^tag:openvibe\.blog,2026:post\/([A-Za-z0-9_-]{1,120})$/.exec(i.id)?.[1] : null;
+            return { title: clip(i.title || 'Untitled', 80), url, summary: clip(i.summary || '', 120), date: i.date_published || null,
+                image: typeof i.image === 'string' && /^https:\/\/[^\s"'<>]+$/.test(i.image) ? i.image : null,
+                viewRef: id && url.startsWith(PUBLIC.blog + '/') ? `blog:post:${id}` : null, views: null };
+        })
         .slice(0, 3);
 }
 
@@ -284,8 +293,9 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
         const liveNow = live ? liveStreams(live).map(withPictures) : state.live;
         const recordingsNow = vods ? recordings(vods) : state.recordings;
         const pastesNow = pastes ? publicPastes(pastes) : state.pastes;
+        const postsNow = posts ? blogPosts(posts) : state.posts;
         // The one public view store gives the cards their counts; a Media outage keeps each source's own number.
-        await attachPublicViews([...liveNow, ...recordingsNow, ...pastesNow], fetchImpl);
+        await attachPublicViews([...liveNow, ...recordingsNow, ...pastesNow, ...postsNow], fetchImpl);
         state = {
             at: Date.now(),
             version: state.version + 1,
@@ -295,7 +305,7 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
             liveAt: live ? liveAnsweredAt : state.liveAt,
             recordings: recordingsNow,
             pastes: pastesNow,
-            posts: posts ? blogPosts(posts) : state.posts,
+            posts: postsNow,
             jobs: work ? jobs(work) : state.jobs,
             codes: codes ? coupons(codes) : state.codes,
             // These cards describe current offers and review topics: a failed Search read cannot keep showing them.

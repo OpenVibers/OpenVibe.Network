@@ -78,7 +78,7 @@ const machineOf = (id) => {
         agent_computer: s.agent_computer === true, watch_probe: s.watch_probe === true, ai_models: s.ai_models === true, shared_desks: s.shared_desks === true,
         specs_words: 'Intel Core i7-7700 · 8 threads · 16 GB · Ubuntu 26.04',
         specs: { memory_mb: 15932, cpu: { threads: 8, model: 'i7' }, gpus: [{ model: 'FirePro W4100', vram_mb: 2048, serial: 'x' }], disk_free_gb: 12.5, virtualization: { kvm: true }, secret: 'no' },
-        shared_desktops: s.shared_desktops === true, shared_jobs: s.shared_jobs === true, worker: { classes: ['code', 'Bad Class'], serve_others: true, egress: 'public', secret: 'x' },
+        shared_desktops: s.shared_desktops === true, shared_jobs: s.shared_jobs === true, network_for: s.network_for || 'owner', worker: { classes: ['code', 'Bad Class'], serve_others: true, egress: 'public', secret: 'x' },
         computer: {
             level: 'ask', terminal: { level: 'ask' }, files: { level: 'ask' }, screen: { level: 'ask', stream: true },
             probe: { level: 'observe' }, desk: { level: 'ask', max_desks: 2, kinds: ['browser'], isolation: 'sandbox', screen: true, named: true },
@@ -107,6 +107,12 @@ const botServer = http.createServer(async (req, res) => {
         const key = { 'agent-computer': 'agent_computer', 'watch-probe': 'watch_probe', 'ai-models': 'ai_models', 'shared-desks': 'shared_desks', 'shared-desktops': 'shared_desktops', 'shared-jobs': 'shared_jobs' }[m[2]];
         if (typeof body.on !== 'boolean') return answer(422, { code: 'bot.invalid_input' });
         return answer(200, { machine: setFlag(decodeURIComponent(m[1]), key, body.on) });
+    }
+    // Bot #968: whose jobs may use the machine's internet connection, one of two words.
+    if (req.method === 'POST' && (m = /^\/api\/v1\/machines\/([^/]+)\/network-for$/.exec(req.url))) {
+        if (!mineOf(decodeURIComponent(m[1]))) return answer(404, { code: 'bot.device_not_found' });
+        if (!['owner', 'everyone'].includes(body.network_for)) return answer(422, { code: 'bot.invalid_input' });
+        return answer(200, { machine: setFlag(decodeURIComponent(m[1]), 'network_for', body.network_for) });
     }
     if (req.method === 'POST' && (m = /^\/api\/v1\/machines\/([^/]+)\/screen$/.exec(req.url))) {
         if (!mineOf(decodeURIComponent(m[1]))) return answer(404, { code: 'bot.device_not_found' });
@@ -343,6 +349,24 @@ try {
     const badSwitch = await call('POST', `/api/v1/machines/${anaMachine}/agent-computer`, { user: ana, body: { on: 'yes' } });
     assert.strictEqual(badSwitch.status, 422, JSON.stringify(badSwitch.body));
     assert.strictEqual(calls.length, beforeBadSwitch, 'Bot never saw it');
+    {
+        // Whose jobs may use its internet connection (Bot #968): Bot's word on the card, and the owner's choice passed on
+        // as one of the two words; anything else never reaches Bot.
+        assert.strictEqual((await call('GET', '/api/v1/machines', { user: ana })).body.machines[0].controls.network_for, 'owner');
+        const everyone = await call('POST', `/api/v1/machines/${anaMachine}/network-for`, { user: ana, body: { network_for: 'everyone' } });
+        assert.strictEqual(everyone.status, 200, JSON.stringify(everyone.body));
+        assert.strictEqual(everyone.body.machine.controls.network_for, 'everyone');
+        sent = calls.at(-1);
+        assert.deepStrictEqual([sent.method, sent.url, sent.subject, sent.body], ['POST', `/api/v1/machines/${anaMachine}/network-for`, ana.subject_id, { network_for: 'everyone' }]);
+        const beforeBadWord = calls.length;
+        for (const body of [{ network_for: 'all' }, { on: true }, {}]) {
+            const r = await call('POST', `/api/v1/machines/${anaMachine}/network-for`, { user: ana, body });
+            assert.strictEqual(r.status, 422, JSON.stringify(r.body));
+        }
+        assert.strictEqual(calls.length, beforeBadWord, 'Bot never saw a word it does not use');
+        const back = await call('POST', `/api/v1/machines/${anaMachine}/network-for`, { user: ana, body: { network_for: 'owner' } });
+        assert.strictEqual(back.body.machine.controls.network_for, 'owner');
+    }
 
     // The live screen: 10 minutes by Bot's default (the hub sends no seconds), the state, input, stop.
     const started = await call('POST', `/api/v1/machines/${anaMachine}/screen`, { user: ana, body: { desk: 'main' } });
@@ -410,6 +434,7 @@ try {
         for (const [method, url, body, cap] of [
             ['POST', `/api/v1/machines/${anaMachine}/agent-computer`, { on: true }, 'network.machines.manage'],
             ['POST', `/api/v1/machines/${anaMachine}/watch-probe`, { on: true }, 'network.machines.manage'],
+            ['POST', `/api/v1/machines/${anaMachine}/network-for`, { network_for: 'everyone' }, 'network.machines.manage'],
             ['POST', `/api/v1/machines/${anaMachine}/screen`, { desk: 'main' }, 'network.machines.manage'],
             ['GET', `/api/v1/machines/${anaMachine}/screen`, undefined, 'network.machines.read'],
             ['GET', `/api/v1/machines/${anaMachine}/desks`, undefined, 'network.machines.read'],

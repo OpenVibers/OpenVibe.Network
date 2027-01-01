@@ -1006,7 +1006,8 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `oauth_clients` | Registered OAuth2 applications |
 | `oauth_codes` | Authorization codes (5-min TTL) |
 | `refresh_tokens` | Rotating refresh tokens (30-day) |
-| `linked_accounts` | Connected external service accounts |
+| `linked_accounts` | Connected external service accounts; `proof = 'code'` rows are profiles linked by a one-time code (`server/identity/code-links.js`), never a way in |
+| `link_codes` | The one-time code waiting on a profile: one per person and place, a hash only, 30 minutes |
 | `themes` | Theme catalog entries |
 | `user_theme_prefs` | Per-user theme selections |
 | `site_settings` | Key-value admin settings (email config, etc.) |
@@ -1015,6 +1016,8 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `notification_preferences` | Per-user category preferences |
 | `anon_users` | Anonymous user identities |
 | `user_sessions` | Active session tracking for multi-account |
+| `name_holds` | Names dealt to a visit, held ten minutes (hashed visit and address; name-deal.js) |
+| `name_deal_visits` | Deals a visit had, for one hour (the limit of 12) |
 | `user_effects` | Equipped name/particle effects |
 | `follows` | User follow relationships |
 | `wallets` | OpenCoins balance per Network user |
@@ -1243,7 +1246,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.522.0
-- openvibe-sdk: v0.266.0
-- openvibe-shared: v4.590.0
+- openvibe-contracts: v0.525.0
+- openvibe-sdk: v0.273.0
+- openvibe-shared: v4.600.0
 <!-- versions:end -->

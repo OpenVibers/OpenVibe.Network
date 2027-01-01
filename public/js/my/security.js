@@ -419,8 +419,8 @@ const SIGNIN_ICONS = {
     apple: { brand: 'apple' }, steam: { brand: 'steam' }, kick: { brand: 'kick' }, x: { brand: 'x' },
     facebook: { brand: 'facebook' }, microsoft: { icon: 'window' }, roblox: { icon: 'gamepad' },
 };
-function signInGlyph(id) {
-    const g = SIGNIN_ICONS[id] || { icon: 'globe' };
+function signInGlyph(id, icon) {
+    const g = SIGNIN_ICONS[id] || icon || { icon: 'globe' };
     return g.brand ? `<i data-ov-brand="${g.brand}" aria-hidden="true"></i>` : `<i data-ov-icon="${g.icon}" aria-hidden="true"></i>`;
 }
 async function loadSignInMethods() {
@@ -438,9 +438,12 @@ async function loadSignInMethods() {
         // The offered apps, then any the person has linked that are not offered today (switched off at the provider or
         // by the owner): still theirs, shown as not working, so they know it is not a way in right now.
         const providers = (listed.providers || []).slice();
+        // The places only linked (Connected accounts, below) come from the status too: offered once their keys are set.
         for (const [id, st] of Object.entries(apps)) {
-            if (st && st.linked && !providers.some((p) => p.id === id)) providers.push({ id, name: st.name || id });
+            if (st && (st.linked || st.signin === false) && !providers.some((p) => p.id === id)) providers.push({ id, name: st.name || id });
         }
+        drawConnectedAccounts(providers.filter((p) => (apps[p.id] || {}).signin === false), apps);
+        for (let i = providers.length - 1; i >= 0; i--) if ((apps[providers[i].id] || {}).signin === false) providers.splice(i, 1);
         const unread = '<p class="muted" style="font-size:13px">Which sign-in apps are linked to your account could not be read just now. Reload the page to try again.</p>';
         if (!providers.length) {
             el.innerHTML = known ? '<p class="muted" style="font-size:13px">No sign-in apps are set up on this network yet. Your password and passkeys still work.</p>' : unread;
@@ -473,20 +476,60 @@ async function loadSignInMethods() {
                         : '<span class="svc-status" title="Set a password or link another app that works first">Your only working way in</span>';
             return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
                 <span class="svc-icon">${signInGlyph(p.id)}</span>
-                <div><div class="svc-name">${name}</div><div class="svc-user">${who}${down}</div></div>
+                <div class="svc-text"><div class="svc-name">${name}</div><div class="svc-user">${who}${down}</div>${inChatsSwitch(p.id, st)}</div>
                 ${remove}</div>`;
         }).join('');
         el.innerHTML = rows + (known ? '' : unread);
+        if (typeof lsFilter === 'function') lsFilter();
     } catch (err) {
         el.innerHTML = '<p class="muted" style="font-size:13px">Your sign-in apps could not be read just now. Reload the page to try again.</p>';
     }
+}
+// Places a person links but never signs in with (TikTok, Spotify, …): link and unlink, nothing about ways in.
+function drawConnectedAccounts(list, apps) {
+    const box = document.getElementById('connected-accounts');
+    if (!box) return;
+    box.dataset.apps = list.length ? '1' : '';
+    box.hidden = !list.length && !box.dataset.code;
+    const rows = document.getElementById('connected-accounts-list');
+    rows.innerHTML = list.map((p) => {
+        const st = apps[p.id] || {};
+        const name = esc(p.name);
+        const who = st.linked ? (st.linked.service_username ? esc(st.linked.service_username) : 'linked') : 'not linked';
+        const act = st.linked
+            ? `<button class="btn" type="button" onclick="unlinkSignInApp('${esc(p.id)}', true)">Unlink</button>`
+            : `<button class="btn" type="button" onclick="linkSignInApp('${esc(p.id)}')">Link ${name}</button>`;
+        return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
+            <span class="svc-icon">${signInGlyph(p.id, st.icon)}</span>
+            <div class="svc-text"><div class="svc-name">${name}</div><div class="svc-user">${who}</div>${inChatsSwitch(p.id, st)}</div>
+            ${act}</div>`;
+    }).join('');
+}
+// Known in stream chats (a linked Twitch, Kick, YouTube or Discord only; in_chats is there only for those): off until the
+// person turns it on. On, a stream's chat shows what they write there as them, with their look; off, it is a name only.
+function inChatsSwitch(id, st) {
+    if (!st || typeof st.in_chats !== 'boolean') return '';
+    return `<button type="button" role="switch" class="in-chats" aria-checked="${st.in_chats ? 'true' : 'false'}" data-provider="${esc(id)}" onclick="setInChats(this)"
+        title="On: in a stream's chat, what you write with this account shows as you, with your look. Off: only its name.">
+        <span class="track" aria-hidden="true"></span><span>Show as me in stream chats</span></button>`;
+}
+async function setInChats(btn) {
+    const on = btn.getAttribute('aria-checked') !== 'true';
+    btn.disabled = true;
+    try {
+        const out = await apiFetch('/api/auth/connect/' + encodeURIComponent(btn.dataset.provider) + '/in-chats', { method: 'PUT', body: JSON.stringify({ on }) });
+        btn.setAttribute('aria-checked', out.in_chats ? 'true' : 'false');
+        toast(out.in_chats ? 'Stream chats now show this account as you.' : 'Stream chats now show only its name.', 'success');
+    } catch (err) {
+        toast(err.message || 'That was not saved. Try again.', 'error');
+    } finally { btn.disabled = false; }
 }
 function linkSignInApp(id) {
     // A full navigation, not a fetch: the provider's own page has to be shown, and it comes back to /my.
     window.location.href = API + '/api/auth/connect/' + encodeURIComponent(id) + '?mode=link';
 }
-async function unlinkSignInApp(id) {
-    if (!confirm('Remove this way of signing in? You can add it again any time.')) return;
+async function unlinkSignInApp(id, linkOnly = false) {
+    if (!confirm(linkOnly ? 'Unlink this account? You can link it again any time.' : 'Remove this way of signing in? You can add it again any time.')) return;
     try {
         const out = await apiFetch('/api/auth/connect/' + encodeURIComponent(id) + '/link', { method: 'DELETE' });
         toast(out.unlinked ? 'Removed.' : 'That was not linked.', 'success');
@@ -533,7 +576,8 @@ async function loadLinked() {
     const ago = (iso) => { if (!iso) return ''; const d = (Date.now() - new Date(String(iso).replace(' ', 'T') + (String(iso).endsWith('Z') ? '' : 'Z')).getTime()) / 1000; if (d < 90) return 'just now'; if (d < 3600) return Math.round(d / 60) + 'm ago'; if (d < 86400) return Math.round(d / 3600) + 'h ago'; return Math.round(d / 86400) + 'd ago'; };
     try {
         const card = await apiFetch('/api/auth/users/' + currentUser.id + '/card');
-        const linked = card.user?.linked_services || [];
+        // The OpenVibe sites only: a profile linked by a code is drawn with its place, under Connected accounts.
+        const linked = (card.user?.linked_services || []).filter((l) => l.proof !== 'code');
         const known = new Set(linked.map(l => l.service));
         const rows = linked.map(l => {
             const site = SITES[l.service] || { name: l.service, icon: 'fa-link', url: null };

@@ -62,7 +62,7 @@ async function exchangeCode({ provider, values, code, redirectUri, verifier, fet
 
 /** The signed-in identity: the profile read with the access token, through the preset's mapper. */
 async function profile({ provider, values, token, fetch: fetchImpl = globalThis.fetch }) {
-    const headers = { accept: 'application/json', authorization: `Bearer ${token.access_token}`, 'user-agent': 'OpenVibe.Network sign-in' };
+    const headers = { accept: 'application/json', authorization: `${provider.profileAuth || 'Bearer'} ${token.access_token}`, 'user-agent': 'OpenVibe.Network sign-in' };
     let res;
     try {
         res = await fetchImpl(provider.profile, { headers, signal: AbortSignal.timeout(PROFILE_TIMEOUT_MS), redirect: 'error' });

@@ -1,0 +1,17 @@
+{
+  "since": "2027-01-01",
+  "window": "24h",
+  "by_provider": [
+    { "provider": "shared", "calls": 5096, "cost": 3.41, "tokens_in": 2100000, "tokens_out": 410000, "failures": 4, "stepped_in": 0, "failed": 4,
+      "by_model": [{ "model": "gpt-oss-120b", "calls": 5096, "cost": 3.41, "tokens_in": 2100000, "tokens_out": 410000, "failures": 4, "stepped_in": 0, "failed": 4 }] },
+    { "provider": "whisper", "calls": 128, "cost": 0, "tokens_in": 0, "tokens_out": 0, "failures": 32, "stepped_in": 30, "failed": 2,
+      "by_model": [{ "model": "whisper-large-v3", "calls": 128, "cost": 0, "tokens_in": 0, "tokens_out": 0, "failures": 32, "stepped_in": 30, "failed": 2 }] },
+    { "provider": "gemini", "calls": 53, "cost": 0.0021, "tokens_in": 61000, "tokens_out": 9000, "failures": 142, "stepped_in": 142, "failed": 0,
+      "by_model": [
+        { "model": "gemma-4-26b-a4b-it", "calls": 40, "cost": 0.0016, "tokens_in": 46000, "tokens_out": 7000, "failures": 120, "stepped_in": 120, "failed": 0 },
+        { "model": "gemma-4-31b-it", "calls": 13, "cost": 0.0005, "tokens_in": 15000, "tokens_out": 2000, "failures": 22, "stepped_in": 22, "failed": 0 }
+      ] },
+    { "provider": "local2", "calls": 1, "cost": 0, "tokens_in": 300, "tokens_out": 40, "failures": 6, "stepped_in": 6, "failed": 0,
+      "by_model": [{ "model": "qwen3-8b", "calls": 1, "cost": 0, "tokens_in": 300, "tokens_out": 40, "failures": 6, "stepped_in": 6, "failed": 0 }] }
+  ]
+}
