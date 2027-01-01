@@ -86,7 +86,8 @@ async function _bootAdmin() {
             OpenVibeNotifications.init({ mountEl: bellMount, apiBase: API, token });
         }
     }
-    initMainTabsOverflow();
+    // A group whose every tab is the owner's (Money for another admin) goes with them.
+    filterAdminNav('');
     // Open the tab from the URL slug (or restore the last-visited location).
     routeFromUrl();
     loadReviewCount();
@@ -141,47 +142,93 @@ async function init() {
 
 
 /**
- * The Sections sheet (a phone): every tab this person may open, as a grid; a tap opens it and brings it into the strip.
- * Built from the strip itself, so an owner-only tab another admin cannot see never shows here either.
+ * The section list (01-01): the tabs in groups, with a search. A computer shows it on the left; a phone opens the same
+ * list in the Sections sheet, so there is one list and one set of addresses. A tab another admin may not open (an
+ * owner's, hidden by its inline display:none) is never found, and a group left with none goes with it.
  */
-function openAdminSections() {
+function filterAdminNav(query) {
+    const words = String(query || '').trim().toLowerCase();
+    let found = 0;
+    document.querySelectorAll('#main-tabs .admin-nav-group').forEach((group) => {
+        const head = (group.querySelector('.admin-nav-head')?.textContent || '').toLowerCase();
+        let shown = 0;
+        group.querySelectorAll('.admin-tab-btn').forEach((tab) => {
+            const name = [...tab.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').toLowerCase();
+            tab.hidden = !!words && !(name + ' ' + head).includes(words);
+            if (!tab.hidden && tab.style.display !== 'none') shown++;
+        });
+        group.hidden = shown === 0;
+        found += shown;
+    });
+    const none = document.getElementById('admin-nav-none');
+    if (none) none.hidden = found > 0;
+    return found;
+}
+function _adminNavFirst() {
+    return [...document.querySelectorAll('#main-tabs .admin-tab-btn')].find((tab) => !tab.hidden && tab.style.display !== 'none' && !tab.closest('[hidden]')) || null;
+}
+const _adminPhone = () => !!(window.matchMedia && window.matchMedia('(max-width:900px)').matches);
+
+function openAdminSections(findFirst) {
     const dlg = document.getElementById('admin-sections');
     const grid = document.getElementById('admin-sections-grid');
-    if (!dlg || !grid) return;
-    grid.replaceChildren();
-    document.querySelectorAll('#main-tabs .admin-tab-btn').forEach((tab) => {
-        if (getComputedStyle(tab).display === 'none' || tab.hidden) return;
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = 'admin-sections-item' + (tab.classList.contains('active') ? ' is-active' : '');
-        const ico = tab.querySelector('i');
-        if (ico) item.appendChild(ico.cloneNode(true));
-        const name = document.createElement('span');
-        // The tab's own words (its text, not a count beside it); a count comes along as its own badge.
-        name.textContent = [...tab.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim();
-        item.appendChild(name);
-        const count = tab.querySelector('.tab-count');
-        if (count && !count.hidden) {
-            const copy = count.cloneNode(true);
-            copy.removeAttribute('id');
-            item.appendChild(copy);
-        }
-        item.addEventListener('click', () => {
-            if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
-            tab.click();
-            try { tab.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch { /* an old browser */ }
-        });
-        grid.appendChild(item);
-    });
-    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    const nav = document.getElementById('admin-nav');
+    if (!dlg || !grid || !nav) return;
+    grid.appendChild(nav);
+    if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); } else dlg.setAttribute('open', '');
+    if (findFirst) document.getElementById('admin-nav-search')?.focus();
+    else nav.querySelector('.admin-tab-btn.active')?.scrollIntoView({ block: 'nearest' });
+}
+/** The list goes back to its place on the left (closing by Escape, the backdrop, Close or a chosen tab). */
+function _adminSectionsClosed() {
+    const nav = document.getElementById('admin-nav');
+    const home = document.querySelector('.admin-layout');
+    const search = document.getElementById('admin-nav-search');
+    if (search && search.value) { search.value = ''; filterAdminNav(''); }
+    if (nav && home && nav.parentElement !== home) home.insertBefore(nav, home.firstChild);
+}
+function closeAdminSections() {
+    const dlg = document.getElementById('admin-sections');
+    if (!dlg) return;
+    if (typeof dlg.close === 'function' && dlg.open) dlg.close(); else { dlg.removeAttribute('open'); _adminSectionsClosed(); }
 }
 document.addEventListener('DOMContentLoaded', () => {
     const open = document.getElementById('admin-sections-btn');
     const close = document.getElementById('admin-sections-close');
     const dlg = document.getElementById('admin-sections');
-    if (open) open.addEventListener('click', openAdminSections);
-    if (close && dlg) close.addEventListener('click', () => { if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open'); });
-    if (dlg) dlg.addEventListener('click', (e) => { if (e.target === dlg && typeof dlg.close === 'function') dlg.close(); });
+    const search = document.getElementById('admin-nav-search');
+    const tabs = document.getElementById('main-tabs');
+    if (open) open.addEventListener('click', () => openAdminSections(false));
+    if (close) close.addEventListener('click', closeAdminSections);
+    if (dlg) {
+        dlg.addEventListener('click', (e) => { if (e.target === dlg) closeAdminSections(); });
+        dlg.addEventListener('close', _adminSectionsClosed);
+    }
+    if (search) {
+        search.addEventListener('input', () => filterAdminNav(search.value));
+        search.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); _adminNavFirst()?.click(); }
+            else if (e.key === 'Escape' && search.value) { e.preventDefault(); e.stopPropagation(); search.value = ''; filterAdminNav(''); }
+        });
+    }
+    // A chosen tab closes the sheet, and a search that found it is done.
+    if (tabs) tabs.addEventListener('click', (e) => {
+        if (!e.target.closest('.admin-tab-btn')) return;
+        if (dlg && dlg.open) closeAdminSections();
+        else if (search && search.value) { search.value = ''; filterAdminNav(''); }
+    });
+    // "/" finds a section from anywhere on the page but a field being typed in or another open dialog. Here it is the
+    // section search, not the Frame's: this listener is added before the navbar's and keeps the key; Ctrl+K still opens
+    // the OpenVibe search.
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+        const t = e.target;
+        if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+        if (document.querySelector('dialog[open]:not(#admin-sections)')) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (_adminPhone()) openAdminSections(true); else search?.focus();
+    });
 });
 
 init();

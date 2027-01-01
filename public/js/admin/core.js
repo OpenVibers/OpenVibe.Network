@@ -156,11 +156,16 @@ function showTab(id, btn) {
     document.querySelectorAll('#main-tabs .admin-tab-btn').forEach(b => b.classList.remove('active'));
     document.getElementById('sec-' + id)?.classList.add('active');
     btn?.classList.add('active');
+    // The phone's Sections button names where the person is (the tab's own words, not its count).
+    const here = document.getElementById('admin-sections-current');
+    if (here && btn) {
+        here.textContent = [...btn.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() || 'Sections';
+        here.parentElement.setAttribute('aria-label', 'Sections: ' + here.textContent);
+    }
     centerActiveTab(true);
-    // Again once the phone layout has settled: opened straight from /admin/email the strip was not laid out yet and the
-    // tab stayed off screen (UI note #313, Codex 12-09: Email at x499-577 in a strip of x66-324).
+    // Again once the layout has settled: opened straight from /admin/email the list was not laid out yet and the tab
+    // stayed out of sight (UI note #313, Codex 12-09).
     setTimeout(() => centerActiveTab(false), 350);
-    setTimeout(checkMainTabsOverflow, 180);
     tabLoaders[id]?.();
     _syncAdminUrl();
 }
@@ -171,13 +176,14 @@ function showTab(id, btn) {
    last-visited location is restored from localStorage. */
 let _applyingRoute = false;
 
-/** Scrolls the tab strip (only the strip, never the page) so the active tab sits in its middle. */
+/** Scrolls the section list (only the list, never the page) so the open tab is in its middle when it was out of sight. */
 function centerActiveTab(smooth) {
-    const strip = document.getElementById('main-tabs');
-    const b = strip && strip.querySelector('.admin-tab-btn.active');
-    if (!strip || !b || strip.scrollWidth <= strip.clientWidth) return;
-    const sr = strip.getBoundingClientRect(), br = b.getBoundingClientRect();
-    strip.scrollBy({ left: (br.left + br.width / 2) - (sr.left + sr.width / 2), behavior: smooth ? 'smooth' : 'auto' });
+    const list = document.getElementById('admin-nav');
+    const b = list && list.querySelector('.admin-tab-btn.active');
+    if (!list || !b || list.scrollHeight <= list.clientHeight) return;
+    const lr = list.getBoundingClientRect(), br = b.getBoundingClientRect();
+    if (br.top >= lr.top && br.bottom <= lr.bottom) return;
+    list.scrollBy({ top: (br.top + br.height / 2) - (lr.top + lr.height / 2), behavior: smooth ? 'smooth' : 'auto' });
 }
 if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('load', () => centerActiveTab(false));
 
@@ -264,39 +270,3 @@ function routeFromUrl() {
 }
 
 window.addEventListener('popstate', () => routeFromUrl());
-
-function checkMainTabsOverflow() {
-    const tabs = document.getElementById('main-tabs');
-    if (!tabs) return;
-    const left = document.getElementById('main-tabs-left');
-    const right = document.getElementById('main-tabs-right');
-    const hasOverflow = tabs.scrollWidth > tabs.clientWidth + 2;
-    const atStart = tabs.scrollLeft <= 1;
-    const atEnd = tabs.scrollLeft >= tabs.scrollWidth - tabs.clientWidth - 1;
-    left?.classList.toggle('visible', hasOverflow && !atStart);
-    right?.classList.toggle('visible', hasOverflow && !atEnd);
-}
-
-function scrollMainTabs(dir) {
-    const tabs = document.getElementById('main-tabs');
-    if (!tabs) return;
-    tabs.scrollBy({ left: dir * 180, behavior: 'smooth' });
-    let checks = 0;
-    let lastPos = tabs.scrollLeft;
-    const poll = setInterval(() => {
-        checkMainTabsOverflow();
-        if (tabs.scrollLeft === lastPos || ++checks > 12) clearInterval(poll);
-        lastPos = tabs.scrollLeft;
-    }, 60);
-}
-
-function initMainTabsOverflow() {
-    const tabs = document.getElementById('main-tabs');
-    if (!tabs) return;
-    tabs.addEventListener('scroll', checkMainTabsOverflow, { passive: true });
-    if (typeof ResizeObserver !== 'undefined') {
-        new ResizeObserver(checkMainTabsOverflow).observe(tabs);
-    }
-    window.addEventListener('resize', checkMainTabsOverflow);
-    setTimeout(checkMainTabsOverflow, 100);
-}
