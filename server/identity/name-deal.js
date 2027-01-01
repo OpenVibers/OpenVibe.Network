@@ -88,12 +88,14 @@ async function sweep(db) {
  * Three free names for a visit, held for it. → { names: [{ name, words, from }], held_until }. Throws LimitError past
  * the limits. `site` is a manifest id (siteOf) or null; `at`/`offset` pick the moment in the person's own time.
  */
-async function deal(db, { visit, address, site = null, at = Date.now(), offset = 0 }) {
+async function deal(db, { visit, address, site = null, at = Date.now(), offset = 0, hold = true }) {
     const names = library();
-    if (!names || !visit || !address) throw new Error('names.deal: no library, visit or address');
+    if (!names || (hold && (!visit || !address))) throw new Error('names.deal: no library, visit or address');
     const usernames = require('./usernames');
     return db.tx(async () => {
         await sweep(db);
+        // The staff preview (hold: false): names checked like any deal, but nothing is counted or held, so none is used.
+        if (!hold) return { names: await free(names, usernames, db, { site, at, offset }), held_until: null };
         const now = Number((await db.prepare(`SELECT ${CLOCK_SQL} AS now`).get()).now);
         const counted = await db.prepare(`INSERT INTO name_deal_visits (visit_hash, deals, until) VALUES (?, 1, ?)
             ON CONFLICT (visit_hash) DO UPDATE SET deals = name_deal_visits.deals + 1 RETURNING deals`).get(visit, now + VISIT_MS);
@@ -114,11 +116,47 @@ async function deal(db, { visit, address, site = null, at = Date.now(), offset =
                 const took = await db.prepare(`INSERT INTO name_holds (name_key, visit_hash, address_hash, held_until) VALUES (?, ?, ?, ?)
                     ON CONFLICT (name_key) DO UPDATE SET visit_hash = excluded.visit_hash, address_hash = excluded.address_hash,
                     held_until = excluded.held_until WHERE name_holds.held_until <= ?`).run(key, visit, address, until, now);
-                if (took.changes === 1) out.push({ name: card.name, words: card.words, from: card.from });
+                if (took.changes === 1) out.push({ name: card.name, words: card.words, from: card.from, family: card.family || null });
             }
         }
         return { names: out, held_until: new Date(until).toISOString() };
     });
+}
+async function free(names, usernames, db, { site, at, offset }) {
+    const out = [], refused = new Set();
+    for (let round = 0; round < 6 && out.length < 3; round++) {
+        for (const card of names.deal({ site, at, offset, seed: crypto.randomBytes(16).toString('hex'), taken: refused })) {
+            refused.add(card.name.toLowerCase());
+            if (out.length < 3 && !out.some((c) => c.words.some((w) => card.words.includes(w))) &&
+                !await usernames.problemWith(db, card.name)) out.push({ name: card.name, words: card.words, from: card.from, family: card.family || null });
+        }
+    }
+    return out;
+}
+
+/**
+ * The cards after a first sign-in: the three names dealt to the new account and the name its sign-in gave (shown only
+ * to this person, "Or use the name from Google"). Kept in this process's memory for the visit, ten minutes at most:
+ * never a row, an event, a log line or an answer to any other session, and gone once a name is chosen.
+ */
+const firsts = new Map();
+const FIRSTS_MOST = 5000;
+function rememberFirst(visit, userId, cards, suggested = null) {
+    const now = Date.now();
+    for (const [k, v] of firsts) if (v.until <= now) firsts.delete(k);
+    while (firsts.size >= FIRSTS_MOST) firsts.delete(firsts.keys().next().value);
+    firsts.set(visit, { userId: String(userId), cards, suggested, until: now + HOLD_MS });
+}
+function firstOf(visit, userId) {
+    const f = visit ? firsts.get(visit) : null;
+    if (f && f.until <= Date.now()) firsts.delete(visit);
+    return f && f.until > Date.now() && f.userId === String(userId) ? f : null;
+}
+/** A name was chosen (a rename of this visit): its other names are let go and the cards are forgotten. */
+async function release(db, visit) {
+    if (!visit) return;
+    firsts.delete(visit);
+    await db.prepare('DELETE FROM name_holds WHERE visit_hash = ?').run(visit);
 }
 
 /**
@@ -165,7 +203,23 @@ function router(requireAuth) {
             res.status(503).json({ status: 503, code: 'names.unavailable', error: 'Names could not be dealt. Type one instead.' });
         }
     });
+    // GET /first: the cards of the account this visit has just made (rememberFirst), for its own session only.
+    r.get('/first', requireAuth, async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        const db = req.app.locals.db, f = firstOf(visitOf(req), req.user.id);
+        if (!f || !await allowed(db, req.user)) return res.status(404).json({ status: 404, code: 'names.none', error: 'Not found.' });
+        res.json({ cards: f.cards, suggested: f.suggested, subject_id: req.user.subject_id, identity_version: req.user.identity_version,
+            held_until: new Date(f.until).toISOString() });
+    });
+    // GET /preview: the same screen for staff (switch staff or on), with real dealt names that are held for nobody.
+    r.get('/preview', requireAuth, async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        const db = req.app.locals.db;
+        if (await mode(db) === 'off' || !(staffClaims(req.user).staff_caps || []).length) return res.status(404).json({ status: 404, code: 'names.off', error: 'Not found.' });
+        res.json({ cards: (await deal(db, { hold: false, site: siteOf(req.query.return) })).names, suggested: { name: req.user.username, from: 'Google' } });
+    });
     return r;
 }
 
-module.exports = { router, COOKIE, HOLD_MS, DEALS_PER_VISIT, HELD_PER_ADDRESS, LimitError, library, mode, allowed, visitOf, addressOf, siteOf, sweep, deal, take };
+module.exports = { router, COOKIE, HOLD_MS, DEALS_PER_VISIT, HELD_PER_ADDRESS, LimitError, library, mode, allowed, visitOf, addressOf, siteOf, sweep, deal, take,
+    rememberFirst, firstOf, release };

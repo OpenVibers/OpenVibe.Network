@@ -165,12 +165,12 @@ async function historyOf(db, userId, before = Number.MAX_SAFE_INTEGER) {
     return db.prepare(`SELECT id, old_username, new_username, changed_at, change_type FROM username_history
                        WHERE user_id = ? AND id < ? ORDER BY id DESC LIMIT 100`).all(userId, before);
 }
-async function availability(db, user, requested) {
+async function availability(db, user, requested, visit = null) {
     const key = canonical(requested);
     if (key && key === user.username.toLowerCase()) {
         return { available: true, kind: requested === who(user) ? 'noop' : 'capitalization' };
     }
-    const issue = await problemWith(db, requested, user.id);
+    const issue = await problemWith(db, requested, user.id, undefined, { visit });
     if (issue) return { available: false, kind: 'rename', error: issue };
     const recovery = await db.prepare(`SELECT 1 FROM username_eligibility e JOIN username_history h ON e.recovery_id = h.id
         JOIN username_registry r ON r.user_id = e.user_id AND r.canonical = lower(h.old_username) AND r.state = 'reserved'

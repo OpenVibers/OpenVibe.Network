@@ -326,3 +326,10 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .email-check[data-state="error"]{color:var(--danger-text,var(--danger))}
 .email-check-use{font:inherit;font-weight:600;color:var(--accent);background:none;border:1px solid var(--border);border-radius:6px;padding:2px 10px;margin-left:4px;cursor:pointer}
 @media (pointer:coarse){.email-check-use{min-height:44px;padding:0 14px}}
+
+/* The cards after a first sign-in (js/names-first.js, openvibe-shared name-cards.css): room for three side by side. */
+.login-card:has(#panel-names.active){max-width:840px}
+.names-note{margin-top:12px;text-align:center}
+.names-close{display:flex;justify-content:center;width:100%;min-height:44px;margin-top:4px;background:none;border:0;font-size:14px}
+@media (max-width:480px){.login-card:has(#panel-names.active){padding:28px 16px}}
+#panel-names .ovnc-acts{background:var(--bg-card)}

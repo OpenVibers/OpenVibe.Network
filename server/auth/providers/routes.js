@@ -84,7 +84,7 @@ function suggestName(identity, providerId) {
         // A provider label is only a suggestion, never a trusted identity or a display override.
         if (!usernames.validation(base, p)) return { username: base, madeUp };
     }
-    return { username: neutralName(), madeUp: true };
+    return { username: neutralName(), madeUp: true, neutral: true };
 }
 function suggestUsername(identity, providerId) { return suggestName(identity, providerId).username; }
 
@@ -118,10 +118,10 @@ async function audit(db, action, { userId = null, provider = null, outcome = nul
  *   { emailTaken: { user } }       a verified address already on an account: not an error, a sentence and a way in
  */
 async function lookup(db, providerId, identity) {
-    const linked = await db.prepare('SELECT user_id FROM linked_accounts WHERE service = ? AND service_user_id = ?').get(providerId, identity.provider_user_id);
+    const linked = await db.prepare('SELECT user_id, service_username FROM linked_accounts WHERE service = ? AND service_user_id = ?').get(providerId, identity.provider_user_id);
     if (linked) {
         const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(linked.user_id);
-        return user ? { user: await require('../../identity/account-aliases').effectiveUser(db, user) } : { newAccount: true };
+        return user ? { user: await require('../../identity/account-aliases').effectiveUser(db, user), handle: linked.service_username } : { newAccount: true };
     }
     return { newAccount: true };
 }
@@ -183,7 +183,8 @@ async function createAccount(db, providerId, identity, { ip, dealt = null } = {}
     // provider's; the other two stay held for the visit. A deal that cannot be made falls back to today's way.
     let first = null;
     if (dealt) {
-        try { first = (await require('../../identity/name-deal').deal(db, dealt)).names[0] || null; } catch (e) { if (e.code !== 'names.limit') throw e; }
+        try { dealt.cards = (await require('../../identity/name-deal').deal(db, dealt)).names; } catch (e) { if (e.code !== 'names.limit') throw e; }
+        first = (dealt.cards || [])[0] || null;
     }
     const { username, madeUp } = first ? { username: first.name, madeUp: true } : await uniqueName(db, suggestName(identity, providerId));
     const linked = identity.email && identity.email_verified ? identity.email : null;
@@ -480,7 +481,8 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
             await db.prepare('UPDATE linked_accounts SET last_used_at = ov_now() WHERE service = ? AND service_user_id = ?').run(providerId, identity.provider_user_id);
             const token = signToken(found.user, req.app.locals.privateKey, req.app.locals.config);
             require('../session').setSessionCookies(res, token);
-            await audit(db, 'signin', { userId: found.user.id, provider: providerId, outcome: 'ok', detail: identity.username || null });
+            // The handle the link keeps: a dealt account's link keeps none, so no sign-in writes the provider's name.
+            await audit(db, 'signin', { userId: found.user.id, provider: providerId, outcome: 'ok', detail: found.handle || null });
             try { await require('../../identity/made-up').offerProviderNamed(db, found.user); } catch { /* offered again at /api/auth/me */ }
             return res.redirect(302, afterSignIn(req, token, found.user, row));
         }
@@ -517,7 +519,13 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         require('../session').setSessionCookies(res, token);
         // A dealt account keeps no trace of the provider's name, not even in the audit line.
         await audit(db, 'signin', { userId: user.id, provider: providerId, outcome: 'new_account', detail: dealt ? null : identity.username || null });
-        return res.redirect(302, afterSignIn(req, token, user, row, { created: true }));
+        // The cards (item 124): its three names, and the provider's name offered to this visit alone (name-deal.js).
+        const cards = !!(dealt && dealt.cards && dealt.cards.length);
+        if (cards) {
+            const own = suggestName(identity, providerId);
+            nameDeal.rememberFirst(dealt.visit, user.id, dealt.cards, own.neutral ? null : { name: own.username, from: p.name });
+        }
+        return res.redirect(302, afterSignIn(req, token, user, row, { created: true, cards }));
     }
 
     /**
@@ -525,17 +533,21 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
      * the session just set and confirms it for the app exactly as a password sign-in does (its chooser, its consent,
      * its code); anything else goes back to `?return=`, with a note when the account is new.
      */
-    function afterSignIn(req, token, user, row, { created = false } = {}) {
+    function afterSignIn(req, token, user, row, { created = false, cards = false } = {}) {
         if (row.app_query) {
             const q = new URLSearchParams(String(row.app_query));
             // The provider's answer set the session cookie and this page reads it (login.js adoptSignedInProvider):
             // the app gets its code through the same confirm a password sign-in uses.
             q.set('signed_in', '1');
+            // A new account's cards come first on that page (login.js firstNames), then the app's confirm as above.
+            if (cards) q.set('names', 'first');
             return `${baseUrl()}/login?${q.toString()}`;
         }
         const back = safeReturn(row.return_to);
         const u = new URL(back, baseUrl());
         if (created) u.searchParams.set('welcome', '1');
+        // The cards are on /login, in this window (a popup keeps its opener); then on to the same place as without them.
+        if (cards) return `${baseUrl()}/login?names=first&return=${encodeURIComponent(u.toString())}`;
         return u.toString();
     }
 

@@ -38,8 +38,10 @@ const route = fn => async (req, res) => {
     try { res.json(await fn(req, req.app.locals.db)); }
     catch (e) { names.handleError(e, res); }
 };
+// `visit`: the names dealt to this browser's visit are free for it (name-deal.js), also in a rename.
+const visitOf = req => require('./name-deal').visitOf(req);
 function options(req, mode) {
-    return { actorId: req.user.id, claims: req.tokenClaims, body: req.body, mode };
+    return { actorId: req.user.id, claims: req.tokenClaims, body: req.body, mode, visit: visitOf(req) };
 }
 function personal(requireAuth) {
     const r = express.Router();
@@ -52,7 +54,7 @@ function personal(requireAuth) {
         return legacy ? { ...current, account_notice: { previous_display_name: legacy.legacy_value } } : current;
     }));
     r.get('/availability', limit(p.availability_per_minute * 2), limit(p.availability_per_minute, true),
-        route((req, db) => names.availability(db, req.user, req.query.username)));
+        route((req, db) => names.availability(db, req.user, req.query.username, visitOf(req))));
     r.use(limit(p.writes_per_minute * 2), limit(p.writes_per_minute, true));
     r.post('/notice/dismiss', route(async (req, db) => {
         if (!req.user.subject_id || req.body.subject_id !== req.user.subject_id) {
@@ -68,7 +70,12 @@ function personal(requireAuth) {
         }
         return { ok: true, dismissed: await require('./made-up').dismiss(db, req.user.id), subject_id: req.user.subject_id };
     }));
-    r.post('/', route((req, db) => names.change(db, req.user.id, options(req, 'self'))));
+    r.post('/', route(async (req, db) => {
+        const done = await names.change(db, req.user.id, options(req, 'self'));
+        // A name is chosen: the visit's other dealt names go back, and its first-sign-in cards are forgotten.
+        await require('./name-deal').release(db, visitOf(req));
+        return done;
+    }));
     r.post('/recover', route((req, db) => names.change(db, req.user.id, options(req, 'recover'))));
     return r;
 }

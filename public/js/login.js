@@ -1717,6 +1717,20 @@ window.addEventListener('pageshow', refreshProvidersOnShow);
     // Before any panel is chosen (first paint); setPrimaryExtrasVisible keeps it so on every later panel.
     hideGuestOnAccountReturn();
 
+    // A new account's cards (names-first.js), then on exactly as without them: an app's confirm, or the return. Only
+    // with the session the provider's callback set: a crafted link without one is the ordinary sign-in, never a bounce.
+    if (window.location.pathname === '/admin/names-preview') return void firstNames(null, { preview: true });
+    if (params.get('names') === 'first' && pageCookieToken()) {
+        firstNames(() => {
+            if (!isOAuth) return goBack();
+            params.delete('names');
+            params.delete('signed_in');
+            window.history.replaceState({}, '', window.location.pathname + '?' + params.toString());
+            adoptSignedInProvider();
+        });
+        return;
+    }
+
     if (window.location.pathname === '/forgot-password') {
         showForgotForm();
         return;
@@ -1831,7 +1845,7 @@ async function adoptSignedInProvider() {
     } catch { return false; }
 }
 // A provider's callback with an app's query comes back with signed_in=1: continue for that app without another click.
-if (params.get('signed_in') === '1' && isOAuth) {
+if (params.get('signed_in') === '1' && isOAuth && !(params.get('names') === 'first' && pageCookieToken())) {
     params.delete('signed_in');
     window.history.replaceState({}, '', window.location.pathname + (params.toString() ? '?' + params.toString() : ''));
     adoptSignedInProvider();

@@ -118,6 +118,13 @@
             <p class="panel-note purposes-foot">Nothing is allowed unless you tick it. You can turn any of these off later under Apps you allowed on your account page.</p>
         </div>
 
+        <!-- The cards after a first sign-in (js/names-first.js, item 124): three dealt names, one tap sets it. -->
+        <div class="form-panel" id="panel-names">
+            <div id="names-cards"></div>
+            <p class="panel-note names-note" id="names-note" role="status" hidden></p>
+            <button type="button" class="inline-link names-close" id="names-close" hidden>Close</button>
+        </div>
+
         <!-- Register Form -->
         <div class="form-panel" id="panel-register">
             <div class="message" id="register-msg"></div>
@@ -212,6 +219,7 @@
 <script src="/js/passkeys.js" defer></script>
 <script src="/js/username-input.js" defer></script>
 <script src="/js/email-check.js" defer></script>
+<script src="/js/names-first.js" defer></script>
 <script src="/js/login.js" defer></script>
   <script src="/js/account-safety.js" defer></script>
   <script src="/shared/ov-mark.js" async></script>

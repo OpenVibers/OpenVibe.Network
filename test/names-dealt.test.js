@@ -175,7 +175,8 @@ function jar() {
         const g = jar();
         profile = { id: 3, login: 'rosq_handle', name: 'Rosalind Quirke', avatar_url: 'https://avatars.test/r.png' };
         try { r = await signInWithGithub(g, 'https://openvibe.live/watch'); } finally { Object.assign(console, saved); }
-        assert.ok(r.location.startsWith('https://openvibe.live/watch'), `back where the person was headed (${r.location})`);
+        // Through the cards on /login (test/names-first-signin.test.js), then back where the person was headed.
+        assert.ok(new URL(r.location).searchParams.get('return').startsWith('https://openvibe.live/watch'), `back where the person was headed (${r.location})`);
         const link = await db.prepare("SELECT * FROM linked_accounts WHERE service = 'github' AND service_user_id = '3'").get();
         const person = await db.prepare('SELECT * FROM users WHERE id = ?').get(link.user_id);
         const read = names.read(person.username);

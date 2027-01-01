@@ -145,6 +145,13 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   change stays open. `POST /api/auth/names/deal` deals three for a visit (cookie `ov_names`, kept as a hash); they are
   held ten minutes and refused to every other visit in sign-up, in a rename and in the next deal. 12 deals a visit,
   30 names held from one address. Sites about private things (sign-in, mail, money) bring no words of their own.
+  Before going on, the new account sees its three names as cards on `/login?names=first` (`public/js/names-first.js`,
+  openvibe-shared name-cards.js; `GET /api/auth/names/first`): tapping one renames it through the ordinary rename,
+  closing keeps the first, then on to exactly the address a sign-in went to before (an app's sign-in: its confirm on
+  the same page, so a popup keeps its opener). The provider's name is offered in one quiet line ("only you see this"):
+  it is kept in the process's memory for that visit and that account only, ten minutes at most, never in a row, an
+  event, a log line or another answer. With `staff`, `/admin/names-preview` shows staff the same screen with real
+  names held for nobody (`GET /api/auth/names/preview`).
   A **verified email that matches an existing account never
   links or merges**: the person is sent back to `/login` with "This email has an OpenVibe account: sign in to it, then
   link <provider>" (ADR-029).
