@@ -126,7 +126,9 @@ function jar() {
         const heldFor = (Date.parse(r.json.held_until) - Date.now()) / 60000;
         assert.ok(heldFor > 9.5 && heldFor <= 10, 'held ten minutes');
         assert.strictEqual(r.json.names[0].from, 'site');
-        assert.ok([names.read(mine[0]).first.family, names.read(mine[0]).second.family].includes('games'), 'one from the site it came from');
+        // The site's card draws from FAMILIES.games, which has the words games borrows too (Trophy is quest's and games').
+        const fromSite = names.read(mine[0]);
+        assert.ok(fromSite.first.family === 'games' || names.FAMILIES.games.some((w) => w.word === fromSite.second.word), `one from the site it came from (${mine[0]})`);
 
         // ── Held names cannot be taken by someone else ──
         const b = jar();
