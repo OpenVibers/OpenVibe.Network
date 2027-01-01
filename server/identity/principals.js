@@ -315,6 +315,11 @@ const DEFAULT_GRANTS = [
     // OpenVibe Live on by default (contracts 0.126.0): OpenRestream asks Live for a slot on the person's channel bound to
     // their OpenRestream stream, so its sessions show on openvibe.live through Live's mirror.
     ['openre', 'live.openre.slot.bind', 'openvibe.live', []],
+    // One chat with every outside platform (2027-01-01, contracts 0.524.0): a new OpenRestream worker asks Live to send the
+    // one feed to it, so a deploy drops nobody's stream; OpenVibe.Chat reads the lines of a streamer's Twitch, Kick and
+    // YouTube chats there and hands over the lines it cleared to go out. Banning there (openre.chat.moderate) is not in it.
+    ['openre', 'live.openre.feed.write', 'openvibe.live', []],
+    ...['openre.chat.read', 'openre.chat.write'].map(c => ['chat', c, 'openvibe.openre', []]),
     // Wave 16: Wiki publishes events, attaches Community discussion, cites Sources items, reads its Media.
     // Wiki (12-10): people's public names in a page's history (it stores only the subject; plan 10.2, UI note #238), and
     // its sharing notifications, whose token asked for both scopes and was refused ("not granted"), so no share,
@@ -1194,6 +1199,9 @@ const NODE_GRANTS = [
     ['openvibe.live', 'live.agent_stream.publish'],
     // Agent Streams S4: a desk asks OpenVibe.Chat for the sound of a line, in the owner's own voice.
     ['openvibe.chat', 'chat.tts.speak'],
+    // Your own machine restreams for you (2027-01-01): it takes its owner's outputs, their keys sealed to it. OpenRestream
+    // opens only its /own-machine routes to a machine's token; every other route answers openre.machine_only.
+    ['openvibe.openre', 'openre.output.write'],
 ];
 
 // Grants withdrawn by decision; applied at every boot so an old default can't come back.
