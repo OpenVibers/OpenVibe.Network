@@ -13,10 +13,10 @@ const holders = (cap) => principals.DEFAULT_GRANTS.filter((g) => g[1] === cap).m
 
 assert.deepStrictEqual(holders('live.openre.feed.write'), [['openre', 'openvibe.live', []]], 'only OpenRestream moves the feed of a live stream');
 for (const cap of ['openre.chat.read', 'openre.chat.write']) assert.deepStrictEqual(holders(cap), [['chat', 'openvibe.openre', []]], `only Chat holds ${cap}`);
-assert.deepStrictEqual(holders('openre.chat.moderate'), [], 'nobody bans on the other platforms yet');
+assert.deepStrictEqual(holders('openre.chat.moderate'), [['chat', 'openvibe.openre', []]], 'only Chat carries a ban to the other platforms (ban once)');
 
 // The rights are the ones the contracts name, and Live's own are what its Restream tab needs.
-for (const cap of ['live.openre.feed.write', 'openre.chat.read', 'openre.chat.write', 'openre.output.write']) {
+for (const cap of ['live.openre.feed.write', 'openre.chat.read', 'openre.chat.write', 'openre.chat.moderate', 'openre.output.write']) {
     const c = contracts.capabilities.get(cap);
     assert.ok(c && c.status === 'active', `${cap} is in the contracts`);
 }
