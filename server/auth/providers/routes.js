@@ -178,8 +178,14 @@ function removalUnknown(w, id) {
  * Make a new account from a provider identity: the username made unique, the provider's picture and (only when the
  * provider verified it) the address, the no-password sentinel, and a default preferences row like registration's.
  */
-async function createAccount(db, providerId, identity, { ip } = {}) {
-    const { username, madeUp } = await uniqueName(db, suggestName(identity, providerId));
+async function createAccount(db, providerId, identity, { ip, dealt = null } = {}) {
+    // Names dealt (identity/name-deal.js, switch on): the first of three names held for this visit, never the
+    // provider's; the other two stay held for the visit. A deal that cannot be made falls back to today's way.
+    let first = null;
+    if (dealt) {
+        try { first = (await require('../../identity/name-deal').deal(db, dealt)).names[0] || null; } catch (e) { if (e.code !== 'names.limit') throw e; }
+    }
+    const { username, madeUp } = first ? { username: first.name, madeUp: true } : await uniqueName(db, suggestName(identity, providerId));
     const linked = identity.email && identity.email_verified ? identity.email : null;
     const result = await db.prepare(`
         INSERT INTO users (username, email, password_hash, display_name, avatar_url, profile_color, subject_id, email_verified, email_verified_at, is_test)
@@ -490,12 +496,16 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
                 return res.redirect(302, `${baseUrl()}/login?error=${owner === 'shared' ? 'email_shared' : 'email_taken'}&provider=${encodeURIComponent(providerId)}${owner === 'shared' ? '' : `&email=${encodeURIComponent(identity.email)}`}&return=${encodeURIComponent(safeReturn(row.return_to))}`);
             }
         }
+        const nameDeal = require('../../identity/name-deal');
+        const dealt = await nameDeal.mode(db) === 'on' ? { visit: nameDeal.visitOf(req, res), address: nameDeal.addressOf(req),
+            site: nameDeal.siteOf(row.return_to) || nameDeal.siteOf(new URLSearchParams(String(row.app_query || '')).get('redirect_uri')) } : null;
         let user;
         try {
             user = await db.tx(async () => {
                 await usernames.setReuse(db);
-                const created = await createAccount(db, providerId, identity, { ip: req.ip });
-                const linked = await link(db, created.id, providerId, identity);
+                const created = await createAccount(db, providerId, identity, { ip: req.ip, dealt });
+                // The public card lists a link's handle: a dealt account's link keeps none of the provider's names.
+                const linked = await link(db, created.id, providerId, dealt ? { ...identity, username: null, display_name: null } : identity);
                 // A callback racing a winning link must roll back the losing account and its name.
                 if (!linked.ok) throw new Error('Provider identity already linked');
                 return created;
@@ -505,7 +515,8 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         }
         const token = signToken(user, req.app.locals.privateKey, req.app.locals.config);
         require('../session').setSessionCookies(res, token);
-        await audit(db, 'signin', { userId: user.id, provider: providerId, outcome: 'new_account', detail: identity.username || null });
+        // A dealt account keeps no trace of the provider's name, not even in the audit line.
+        await audit(db, 'signin', { userId: user.id, provider: providerId, outcome: 'new_account', detail: dealt ? null : identity.username || null });
         return res.redirect(302, afterSignIn(req, token, user, row, { created: true }));
     }
 

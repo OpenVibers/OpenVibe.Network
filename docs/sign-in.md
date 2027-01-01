@@ -137,6 +137,14 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   a provider sign-in) and one notice in the bell; nobody is renamed without them (`server/identity/made-up.js`). Provider, company and site names with any number behind them (`google`,
   `google7`, `steam_2`, every provider id, `openvibe…`) are refused for every new name; accounts that have one keep it
   and may still undo a rename away from it.
+- **Names that are dealt** (`names_dealt` in the admin settings: `off` by default and exactly the above, `staff`, `on`;
+  `server/identity/name-deal.js`, migration 0197). When on, a first provider sign-in is named with the first of three
+  names of two words (openvibe-shared/names: one from the site in the sign-in's return address, one from the moment,
+  one from anywhere), never the provider's: not the username, not the display name, not the link's handle, not the
+  audit line. The other two stay held for the visit; the name has the made-up offer, so closing keeps it and the one
+  change stays open. `POST /api/auth/names/deal` deals three for a visit (cookie `ov_names`, kept as a hash); they are
+  held ten minutes and refused to every other visit in sign-up, in a rename and in the next deal. 12 deals a visit,
+  30 names held from one address. Sites about private things (sign-in, mail, money) bring no words of their own.
   A **verified email that matches an existing account never
   links or merges**: the person is sent back to `/login` with "This email has an OpenVibe account: sign in to it, then
   link <provider>" (ADR-029).
