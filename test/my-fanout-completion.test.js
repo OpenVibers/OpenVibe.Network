@@ -9,7 +9,7 @@ const page = fs.readFileSync(path.join(__dirname, '..', 'public/sso-fanout.html'
 const script = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
 const origin = 'https://openvibe.network';
 const tick = () => new Promise((r) => setImmediate(r));
-async function run(query, { targets = [], logout } = {}) {
+async function run(query, { targets = [], logout, stored = {} } = {}) {
     const nodes = new Map(), timers = new Map(), visits = [], requests = [];
     const doc = { cookie: 'ov_token=fixture', getElementById(id) {
         if (!nodes.has(id)) nodes.set(id, { style: { setProperty() {} }, innerHTML: '', textContent: '', disabled: false,
@@ -18,7 +18,7 @@ async function run(query, { targets = [], logout } = {}) {
     } };
     let seq = 0;
     vm.runInNewContext(script, {
-        URL, URLSearchParams, AbortController, document: doc, localStorage: { setItem() {}, removeItem() {} },
+        URL, URLSearchParams, AbortController, document: doc, localStorage: { getItem: (k) => (k in stored ? stored[k] : null), setItem() {}, removeItem() {} },
         location: { origin, hostname: 'openvibe.network', search: query, replace: (u) => visits.push(u) },
         setTimeout(fn, delay) { const id = ++seq; timers.set(id, { delay, fn }); return id; },
         clearTimeout(id) { timers.delete(id); },
@@ -58,8 +58,11 @@ async function run(query, { targets = [], logout } = {}) {
 
     let done;
     const session = new Promise((resolve) => { done = resolve; });
-    const closing = await run('?action=logout&next=%2Fwallet', { logout: session });
+    const closing = await run('?action=logout&next=%2Fwallet', { logout: session, stored: {
+        ov_token: 'tok-a', openvibe_accounts: JSON.stringify([{ id: 1, token: 'tok-a' }, { id: 2, token: 'tok-b' }, { id: 3 }]) } });
     assert.equal(closing.requests[1][1].method, 'POST');
+    // The sessions this browser held are handed over to be ended, not only forgotten here (each once).
+    assert.deepEqual(JSON.parse(closing.requests[1][1].body), { tokens: ['tok-a', 'tok-b'] });
     assert.deepEqual(closing.visits, [], 'never return while the server cookie-clear response is pending');
     done({ ok: true, json: async () => ({ ok: true }) }); await tick();
     assert.deepEqual(closing.visits, ['/wallet']);

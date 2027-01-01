@@ -646,7 +646,7 @@ function adoptRenewal(sent, fresh) {
     try { stored = localStorage.getItem('ov_token'); } catch { /* private mode */ }
     if (stored !== sent) return;
     // The page cookie must still be this session too: the sent token (the answer was not allowed to write it). An empty
-    // or other cookie is a sign-out (POST /api/auth/logout clears only the cookies and leaves the stored token) or a
+    // or other cookie is a sign-out (POST /api/auth/logout clears the cookies and leaves the stored token) or a
     // switch that landed meanwhile; writing the cookie again here would sign that session back in.
     if (pageCookieToken() !== sent) return;
     sessionRenewals.set(sent, fresh);
@@ -668,8 +668,8 @@ function renewalIn(res) {
 /**
  * The token to confirm with when `token` (or the renewal of it this page took) is still this browser's session: the
  * stored token and the page cookie both hold it. Null otherwise. A switch to another account (here or in another tab)
- * replaces them; a sign-out clears the cookie (POST /api/auth/logout leaves the token itself valid, so asking the server
- * would not tell). Read again before every /oauth/confirm: that confirm issues the app a code for the token's account
+ * replaces them; a sign-out clears the cookie (POST /api/auth/logout with keep_session leaves the token itself valid, so
+ * asking the server would not tell). Read again before every /oauth/confirm: that confirm issues the app a code for the token's account
  * and sets its session cookies again.
  */
 function sessionStillIs(token) {
@@ -1086,7 +1086,9 @@ async function dropSessionCookies() {
     clearAuthCookie();
     let cleared = false;
     try {
-        const res = await fetch(API_BASE + '/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+        // keep_session: only the cookies go; the sessions stay this browser's saved accounts.
+        const res = await fetch(API_BASE + '/api/auth/logout', { method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keep_session: true }) });
         cleared = !!(res && res.ok);
     } catch { /* offline */ }
     if (!cleared) markSsoUnsettled();

@@ -769,10 +769,30 @@ router.post('/sign-out-everywhere', requireAuth, async (req, res) => {
 });
 
 // Server-side sign-out: the page-side storage is cleared by the caller; this drops the cookies
-// only the server can (ov_sso is httpOnly). Idempotent, no auth required.
-router.post('/logout', (req, res) => {
-    require('./session').clearSessionCookies(res);
+// only the server can (ov_sso is httpOnly) and ends the sessions it is handed, so a copy of the token
+// left in this browser can no longer be renewed or confirmed to an app (/oauth/confirm). Those are the
+// Bearer, the page's own `tokens` (the ones it is about to forget) and, unless another site sent the
+// request or it comes from an extension, the two session cookies. `keep_session: true` only drops the
+// cookies (the chooser's "cookies could not follow" path: the sessions stay saved accounts).
+// Idempotent, no auth required. 503 when the sessions could not be ended: not signed out yet.
+router.post('/logout', async (req, res) => {
+    const session = require('./session');
+    session.clearSessionCookies(res);
     res.set('Cache-Control', 'no-store');
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    if (body.keep_session === true) return res.json({ ok: true });
+    const tokens = [];
+    const h = req.headers.authorization;
+    if (h && h.startsWith('Bearer ')) tokens.push(h.slice(7));
+    if (Array.isArray(body.tokens)) tokens.push(...body.tokens.slice(0, 20));
+    if (req.headers['sec-fetch-site'] !== 'cross-site' && !require('./extension-origin').isExtensionOrigin(req.headers.origin)) {
+        tokens.push(req.cookies?.ov_token, req.cookies?.ov_sso);
+    }
+    try {
+        await session.endSessions(await getDb(req), tokens.filter(t => typeof t === 'string' && t && t.length <= 8192), { publicKey: req.app.locals.publicKey, config: getConfig(req) });
+    } catch {
+        return res.status(503).json({ ok: false, error: 'Sign-out could not be finished. Try again.' });
+    }
     res.json({ ok: true });
 });
 

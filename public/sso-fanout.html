@@ -124,6 +124,14 @@ li.now .dot i{animation:breathe 1.2s var(--ov-ease-in-out, ease-in-out) infinite
       let confirmed = false;
       onward.disabled = true;
       onward.textContent = 'Signing out of Network…';
+      // The sessions this browser holds are ended on the server too, not only forgotten here: a copy left in another
+      // tab or a saved account could otherwise sign back in.
+      const held = [];
+      try {
+        held.push(localStorage.getItem('ov_token'));
+        for (const a of JSON.parse(localStorage.getItem('openvibe_accounts') || '[]')) held.push(a && a.token);
+      } catch (e) { /* */ }
+      const tokens = held.filter((t, i) => typeof t === 'string' && t && held.indexOf(t) === i).slice(0, 20);
       try { for (const k of ['ov_token', 'openvibe_accounts', 'openvibe_active_account', 'openvibe_anon_token', 'openvibe_anon_tokens']) localStorage.removeItem(k); } catch (e) { /* */ }
       document.cookie = 'ov_token=;path=/;max-age=0;SameSite=Lax;Secure';
       // The server must clear the HttpOnly SSO cookie too. Don't send the browser back
@@ -133,7 +141,8 @@ li.now .dot i{animation:breathe 1.2s var(--ov-ease-in-out, ease-in-out) infinite
         let timer;
         try {
           confirmed = await Promise.race([
-            fetch('/api/auth/logout', { method: 'POST', credentials: 'include', keepalive: true, signal: service.signal })
+            fetch('/api/auth/logout', { method: 'POST', credentials: 'include', keepalive: true, signal: service.signal,
+              headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tokens }) })
               .then(async (r) => r.ok && (await r.json()).ok === true).catch(() => false),
             new Promise((resolve) => { timer = setTimeout(() => { service.abort(); resolve(false); }, 3000); }),
           ]);

@@ -75,7 +75,51 @@ async function checkSessionUser(db, decoded, { revocation = true } = {}) {
         const validAfter = new Date(user.token_valid_after + (user.token_valid_after.includes('Z') ? '' : 'Z')).getTime();
         if (decoded.iat * 1000 < validAfter) return { error: 'Token revoked', status: 401 };
     }
+    // A session signed out of (POST /api/auth/logout): every copy of it, renewed or not. A failed lookup throws.
+    if (await db.prepare('SELECT 1 AS ended FROM ended_sessions WHERE session_key = ?').get(sessionKey(decoded))) {
+        return { error: 'Session ended', status: 401 };
+    }
     return { user };
+}
+
+/**
+ * The name of the session a token belongs to: its jti, which every sliding renewal keeps (auth/routes.js signToken);
+ * for a token signed before jti, the SHA-256 of its own claims (a renewal of it got a jti of its own).
+ */
+function sessionKey(decoded) {
+    if (decoded && typeof decoded.jti === 'string' && decoded.jti) return `jti:${decoded.jti}`;
+    return `claims:${require('crypto').createHash('sha256').update(JSON.stringify(decoded || {})).digest('base64url')}`;
+}
+
+/**
+ * Sign out: end the sessions of these tokens for good, so a copy left behind (another tab, a saved account, a shared
+ * browser) can no longer be used, renewed or confirmed to an app. Only a person's Network session signed with this key
+ * counts, expired or not; anything else is skipped. Kept until no token of the session could still be renewed: every
+ * one of them was signed by now, with at most this token's lifetime, and renews for GRACE_MS after its exp. A failed
+ * write throws, so the caller never reports a sign-out that did not happen. → the number of sessions ended.
+ */
+async function endSessions(db, tokens, { publicKey, config }) {
+    const algorithm = publicKey.includes('BEGIN') ? 'RS256' : 'HS256';
+    const until = new Map();
+    for (const token of tokens) {
+        let decoded;
+        try { decoded = jwt.verify(String(token), publicKey, { algorithms: [algorithm], issuer: config.jwt.issuer, ignoreExpiration: true }); } catch { continue; }
+        if (!isUserSessionClaims(decoded) || !Number.isFinite(decoded.exp)) continue;
+        const life = Number.isFinite(decoded.iat) && decoded.exp > decoded.iat ? decoded.exp - decoded.iat : 0;
+        const ms = Math.max(decoded.exp * 1000, Date.now() + life * 1000) + GRACE_MS;
+        const key = sessionKey(decoded);
+        until.set(key, Math.max(until.get(key) || 0, ms));
+    }
+    if (!until.size) return 0;
+    await db.tx(async () => {
+        for (const [key, ms] of until) {
+            const secs = Math.max(1, Math.ceil((ms - Date.now()) / 1000));
+            await db.prepare(`INSERT INTO ended_sessions (session_key, expires_at) VALUES (?, now() + CAST(? AS interval))
+                ON CONFLICT (session_key) DO UPDATE SET expires_at = GREATEST(ended_sessions.expires_at, EXCLUDED.expires_at)`).run(key, `${secs} seconds`);
+        }
+        await db.prepare('DELETE FROM ended_sessions WHERE expires_at < now()').run();
+    });
+    return until.size;
 }
 
 /**
@@ -288,4 +332,4 @@ function makeRequireAuth(getCtx, signToken, { dockScope = null } = {}) {
     };
 }
 
-module.exports = { verifySession, checkSessionUser, readyToRenew, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken, silentSignInToken, ssoUnsettled, markSsoUnsettled, markSsoStale, clearSsoMark, ssoMarkFor, ssoMarkNames, SSO_UNSETTLED_COOKIE, SSO_SETTLED_COOKIE, SSO_STALE_MARK };
+module.exports = { verifySession, checkSessionUser, readyToRenew, endSessions, sessionKey, isUserSessionClaims, makeRequireAuth, sessionToken, GRACE_MS, COOKIE, SSO_COOKIE, setSessionCookies, clearSessionCookies, requestToken, silentSignInToken, ssoUnsettled, markSsoUnsettled, markSsoStale, clearSsoMark, ssoMarkFor, ssoMarkNames, SSO_UNSETTLED_COOKIE, SSO_SETTLED_COOKIE, SSO_STALE_MARK };
