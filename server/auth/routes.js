@@ -775,7 +775,8 @@ router.post('/sign-out-everywhere', requireAuth, async (req, res) => {
 // only the server can (ov_sso is httpOnly) and ends the sessions it is handed, so a copy of the token
 // left in this browser can no longer be renewed or confirmed to an app (/oauth/confirm). Those are the
 // Bearer, the page's own `tokens` (the ones it is about to forget) and the two session cookies, the
-// latter only from a same-origin JSON request (sso-check.js sameOriginWrite, as POST /sso/sync): the
+// latter only from a same-origin JSON request (sso-check.js sameOriginWrite, as POST /sso/sync) or one the
+// browser marks Sec-Fetch-Site: same-origin (the Frame's body-less Sign out): the
 // SameSite=None ov_sso rides along with a request from a sibling site, an older browser without
 // Sec-Fetch-Site or an extension page, and none of those may end this browser's session. Such a request
 // only drops the cookies, as before. `keep_session: true` only drops the cookies (the chooser's "cookies
@@ -795,7 +796,11 @@ router.post('/logout', async (req, res) => {
     const h = req.headers.authorization;
     if (h && h.startsWith('Bearer ')) tokens.push(h.slice(7));
     if (Array.isArray(body.tokens)) tokens.push(...body.tokens.slice(0, 20));
-    if (require('./sso-check').sameOriginWrite(req)) tokens.push(req.cookies?.ov_token, req.cookies?.ov_sso);
+    // The Frame's own Sign out on a Network page (openvibe-shared navbar.js signOutOnNetwork, account-switcher.js
+    // serverLogout) posts with no body and clears storage and the page cookie before the fanout, whose request then
+    // carries nothing: Sec-Fetch-Site: same-origin, which only the browser sets, names that page as well.
+    const ownPage = require('./sso-check').sameOriginWrite(req) || req.get('sec-fetch-site') === 'same-origin';
+    if (ownPage) tokens.push(req.cookies?.ov_token, req.cookies?.ov_sso);
     try {
         await session.endSessions(await getDb(req), tokens.filter(t => typeof t === 'string' && t && t.length <= 8192), { publicKey: req.app.locals.publicKey, config: getConfig(req) });
     } catch {

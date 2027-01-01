@@ -135,6 +135,22 @@ try {
     r = await logout({ cookie: { ov_sso: kimTok }, headers: { 'sec-fetch-site': 'same-origin', origin: base } });
     assert.strictEqual((await me(kimTok)).status, 401, 'the sign-out page itself does');
 
+    // ── The Frame's own Sign out on a Network page (openvibe-shared navbar.js signOutOnNetwork, account-switcher.js
+    //    serverLogout): a same-origin fetch with no body, so no JSON type. The browser says Sec-Fetch-Site:
+    //    same-origin, which no other site can send. The Frame then clears storage and the page cookie before the
+    //    fanout, so the fanout's request carries nothing: this first request is the only one that can end it.
+    const lee = await mk('lee'); const leeTok = signIn(lee);
+    r = await logout({ cookie: { ov_token: leeTok, ov_sso: leeTok }, headers: { 'sec-fetch-site': 'same-origin', origin: base }, json: false });
+    assert.deepStrictEqual([r.status, r.body], [200, { ok: true }]);
+    r = await logout({ body: { tokens: [] } });   // the fanout after it: storage and cookies already gone
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual((await confirm(leeTok)).status, 401, 'the Frame\'s Sign out ends the session: a copy cannot confirm');
+    assert.strictEqual((await me(leeTok)).status, 401);
+    // Without Sec-Fetch-Site (an older browser) a body-less request is still only a cookie drop, as above.
+    const mia = await mk('mia'); const miaTok = signIn(mia);
+    await logout({ cookie: { ov_token: miaTok, ov_sso: miaTok }, headers: { origin: base }, json: false });
+    assert.strictEqual((await me(miaTok)).status, 200, 'no Sec-Fetch-Site, no JSON: the cookies only');
+
     // ── Another site cannot end the session through the cookies (logout CSRF), it only drops them as before; the
     //    chooser's cookie-only drop (keep_session) keeps the session for the saved account.
     const eve = await mk('eve'); const eveTok = signIn(eve);
