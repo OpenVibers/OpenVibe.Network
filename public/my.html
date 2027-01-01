@@ -91,6 +91,21 @@
         <p class="mail-dead-said" id="mail-dead-said" role="status" aria-live="polite"></p>
     </section>
 
+    <!-- A username Network made up at sign-in (vibe_k3x9, or one named after the provider): one line, once, until it is
+         changed or pressed away, at most 30 days (GET /api/auth/username made_up; my/made-up.js). -->
+    <section class="made-up" id="made-up" hidden aria-labelledby="made-up-t">
+        <form id="made-up-form" novalidate>
+            <label id="made-up-t" for="made-up-input">Your name here is <b id="made-up-name"></b>. Change it?</label>
+            <span class="made-up-row">
+                <input id="made-up-input" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" autocorrect="off"
+                       maxlength="24" aria-describedby="made-up-said">
+                <button type="submit" class="ovk-btn ovk-btn--primary" id="made-up-save" disabled>Change</button>
+                <button type="button" class="ovk-btn ovk-btn--quiet" id="made-up-keep">Keep it</button>
+            </span>
+        </form>
+        <p class="made-up-said" id="made-up-said" role="status" aria-live="polite"></p>
+    </section>
+
     <section class="ny" id="needs-you" hidden aria-labelledby="needs-you-h">
         <div class="ny-h">
             <h2 id="needs-you-h"><span class="ny-dot" aria-hidden="true"></span>Needs you</h2>
@@ -824,6 +839,7 @@
 <script src="/js/my/export-status.js" defer></script>
 <script src="/js/email-check.js" defer></script>
 <script src="/js/my/profile.js" defer></script>
+<script src="/js/my/made-up.js" defer></script>
 <script src="/js/my/username.js" defer></script>
 <script src="/js/my/standing.js" defer></script>
 <script src="/js/my/emails.js" defer></script>

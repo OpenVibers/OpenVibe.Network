@@ -1117,3 +1117,17 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 .mail-dead-do .ovk-btn{min-height:44px;flex:1 1 140px;max-width:220px}
 .mail-dead-said:empty{display:none}
 @media (max-width:480px){.mail-dead-do .ovk-btn{max-width:none}}
+/* The one-time made-up-name line (my/made-up.js): one card, the field beside its buttons, wrapping on a phone. */
+.made-up{margin:0 0 20px;padding:14px 18px;border-radius:16px;background:var(--bg-card);color:var(--text);border:1px solid var(--border);overflow-wrap:anywhere}
+.made-up[hidden]{display:none}
+.made-up form{display:grid;gap:10px;margin:0}
+.made-up form[hidden]{display:none}
+.made-up label{font-size:14px;line-height:1.5}
+.made-up-row{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+.made-up-row input{flex:1 1 180px;min-width:0;min-height:44px;font-size:16px;padding:0 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-input);color:var(--text)}
+.made-up-row input[aria-invalid="true"]{border-color:var(--danger,var(--live-red))}
+.made-up-row .ovk-btn{min-height:44px;flex:0 0 auto}
+.made-up-said{margin:8px 0 0;font-size:13px;color:var(--text-muted)}
+.made-up-said:empty{display:none}
+.made-up-said[data-error]{color:var(--danger-text,var(--text));font-weight:600}
+@media (max-width:480px){.made-up-row input{flex-basis:100%}.made-up-row .ovk-btn{flex:1 1 0}}

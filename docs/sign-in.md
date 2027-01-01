@@ -128,7 +128,12 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   (Cyrillic, Greek, Japanese kana, Hangul, Arabic, Hebrew, Thai, Devanagari; `server/identity/transliterate.js`, no
   network); a name with no reading, a provider's placeholder or a refused name gives a neutral `vibe_` and four
   letters or digits, never the provider's. Such a made-up name has a `username_made_up` row (migration 0195): it
-  may be changed once within 30 days. Provider, company and site names with any number behind them (`google`,
+  may be changed once within 30 days. `/my` shows it as one line, "Your name here is vibe_k3x9. Change it?", with the
+  field in it, until the name is changed or the line pressed away (`answered_at`, migration 0196); the change is the
+  ordinary rename (`usernames.change`: the old name stays reserved and keeps leading to its person), allowed for that
+  account while renames stay off for everybody else, and a second change is refused. An account still named after its
+  provider (`!provider` and a refused provider or company name) gets the same row at its next visit (`/api/auth/me` or
+  a provider sign-in) and one notice in the bell; nobody is renamed without them (`server/identity/made-up.js`). Provider, company and site names with any number behind them (`google`,
   `google7`, `steam_2`, every provider id, `openvibe…`) are refused for every new name; accounts that have one keep it.
   A **verified email that matches an existing account never
   links or merges**: the person is sent back to `/login` with "This email has an OpenVibe account: sign in to it, then
