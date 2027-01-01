@@ -92,10 +92,12 @@
     </section>
 
     <!-- A username Network made up at sign-in (vibe_k3x9, or one named after the provider): one line, once, until it is
-         changed or pressed away, at most 30 days (GET /api/auth/username made_up; my/made-up.js). -->
+         changed or pressed away, at most 30 days (GET /api/auth/username made_up; my/made-up.js). The bell's notice: #made-up. -->
     <section class="made-up" id="made-up" hidden aria-labelledby="made-up-t">
         <form id="made-up-form" novalidate>
             <label id="made-up-t" for="made-up-input">Your name here is <b id="made-up-name"></b>. Change it?</label>
+            <!-- Names dealt (switch names_dealt on): the same living cards as the first sign-in, held for this account. -->
+            <div class="made-up-cards" id="made-up-cards" hidden></div>
             <span class="made-up-row">
                 <input id="made-up-input" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" autocorrect="off"
                        maxlength="24" aria-describedby="made-up-said">

@@ -137,6 +137,38 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   a provider sign-in) and one notice in the bell; nobody is renamed without them (`server/identity/made-up.js`). Provider, company and site names with any number behind them (`google`,
   `google7`, `steam_2`, every provider id, `openvibe…`) are refused for every new name; accounts that have one keep it
   and may still undo a rename away from it.
+- **Names that are dealt** (`names_dealt` in the admin settings: `off` by default and exactly the above, `staff`, `on`;
+  `server/identity/name-deal.js`, migration 0197). When on, a first provider sign-in is named with the first of three
+  names of two words (openvibe-shared/names: one from the site in the sign-in's return address, one from the moment,
+  one from anywhere), never the provider's: not the username, not the display name, not the link's handle, not the
+  audit line. The other two stay held for the visit; the name has the made-up offer, so closing keeps it and the one
+  change stays open. `POST /api/auth/names/deal` deals three for a visit (cookie `ov_names`, kept as a hash); they are
+  held ten minutes and refused to every other visit in sign-up, in a rename and in the next deal. 12 deals a visit,
+  30 names held from one address. Sites about private things (sign-in, mail, money) bring no words of their own.
+  Before going on, the new account sees its three names as cards on `/login?names=first` (`public/js/names-first.js`,
+  openvibe-shared name-cards.js; `GET /api/auth/names/first`): tapping one renames it through the ordinary rename,
+  closing keeps the first, then on to exactly the address a sign-in went to before (an app's sign-in: its confirm on
+  the same page, so a popup keeps its opener). The provider's name is offered in one quiet line ("only you see this"):
+  it is kept in the process's memory for that visit and that account only, ten minutes at most, never in a row, an
+  event, a log line or another answer. With `staff`, `/admin/names-preview` shows staff the same screen with real
+  names held for nobody (`GET /api/auth/names/preview`).
+  Sign-up by e-mail shows the same cards above the form (`signupNames`; `GET /api/auth/username/policy` says
+  `names_dealt: true` only when on): the three are dealt and held for the visit, the name field takes the front card's
+  name until the person types in it, and its small picture draws whatever it holds; the form itself is unchanged. A
+  dealt name kept at sign-up is made up, so it gets the one change; a typed one does not. `names-first.js` is loaded
+  only by a page that shows cards: off, the sign-in page loads nothing of them.
+  A signed-in person's names are held for the account, not for the cookie: a deal asked with the Bearer token
+  (`/my` on openvibe.my, which never sends Network's cookie, and Deal again after a first sign-in) is held under a
+  keyed hash of the account id, and a first sign-in's three move to the account once it exists. Availability and the
+  rename take them with the token alone. Only an account whose one change is open is dealt (staff too, to try it);
+  `GET /api/auth/username` then says `names_dealt: true`, and the made-up line on `/my` (and its bell notice,
+  `/my#made-up`) opens the same cards: a tap is the one change, "Keep it" is still one press, the old name keeps
+  leading to the person. When no names can be dealt, the line is the field as before.
+  The cards fit where they are shown (`login.css`, `my.css`, until openvibe-shared's name-cards.css has it): while
+  they are up, the mark and "One account. All of OpenVibe." are one small line, so the 420 x 640 sign-in popup shows
+  the cards and all their buttons without scrolling; "I'm …" is one line even for a 16-letter name, and where the cards
+  are narrow "Say it" is the speaker sign alone. At sign-up the rule for letters is said only once somebody types a
+  name of their own.
   A **verified email that matches an existing account never
   links or merges**: the person is sent back to `/login` with "This email has an OpenVibe account: sign in to it, then
   link <provider>" (ADR-029).

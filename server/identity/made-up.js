@@ -15,6 +15,17 @@ async function dismiss(db, userId) {
     return r.changes > 0;
 }
 
+/** Whether the one change is still open (not changed, not pressed away, within its 30 days). */
+async function open(db, userId) {
+    return !!await db.prepare(`SELECT 1 FROM username_made_up WHERE user_id = ? AND answered_at IS NULL AND offer_until > ${CLOCK_SQL}`).get(userId);
+}
+
+/** A name we made up (a dealt name kept at sign-up): its one change within 30 days, in the account's transaction. */
+async function offer(db, userId) {
+    await db.prepare(`INSERT INTO username_made_up (user_id, made_at, offer_until)
+        VALUES (?, ${CLOCK_SQL}, ${CLOCK_SQL} + ?::bigint) ON CONFLICT (user_id) DO NOTHING`).run(userId, DAYS * 86400000);
+}
+
 /**
  * An account a provider sign-in named after the provider before names were read from the person's own (no password,
  * a provider's or company's name like google3) gets the same offer at its next visit, and one notice in the bell,
@@ -34,10 +45,11 @@ async function offerProviderNamed(db, user) {
             user_id: user.id, type: 'USERNAME_OFFER', category: 'system', service: 'network', priority: 'normal',
             title: 'Pick your own username',
             message: 'Your name here is ' + name + ', from your sign-in. You can change it once in the next ' + DAYS + ' days.',
-            url: 'https://openvibe.network/my',
+            // The line on the account page, with its cards when names are dealt (public/js/my/made-up.js).
+            url: 'https://openvibe.network/my#made-up',
         }, { securityNotice: true, noEmail: true });
         return true;
     });
 }
 
-module.exports = { DAYS, dismiss, offerProviderNamed };
+module.exports = { DAYS, open, dismiss, offer, offerProviderNamed };

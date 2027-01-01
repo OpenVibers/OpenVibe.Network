@@ -126,6 +126,7 @@ router.use('/mfa', require('./mfa').router({ requireAuth, signToken, sanitizeUse
 
 // ── Register ─────────────────────────────────────────────────
 router.use('/username', usernameRoutes.personal(requireAuth));
+router.use('/names', require('../identity/name-deal').router(requireAuth));
 router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
     const db = await getDb(req);
     const config = getConfig(req);
@@ -143,7 +144,10 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
     const invalid = usernames.validation(username, usernamePolicy);
     if (invalid) return res.status(400).json({ error: invalid });
     if (typeof password !== 'string' || password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
-    if (await usernames.problemWith(db, username, null, usernamePolicy)) return res.status(409).json({ error: 'Username already taken' });
+    // A name dealt to this visit is free for it; one held for somebody else is not (identity/name-deal.js).
+    const nameDeal = require('../identity/name-deal');
+    const visit = nameDeal.visitOf(req);
+    if (await usernames.problemWith(db, username, null, usernamePolicy, { visit })) return res.status(409).json({ error: 'Username already taken' });
 
     let emailSuggestion;
     if (email) {
@@ -165,6 +169,13 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
                 VALUES (?, ?, ?, ?, '#8b5cf6', ?, ?) RETURNING *
             `).get(usernames.canonical(username), email || null, passwordHash, username, subjects.newUserSubjectId(), subjects.isTestUsername(username) ? 1 : 0);
             await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(created.id);
+            const dealing = await nameDeal.mode(db) !== 'off';
+            // A name the form dealt to this visit and kept is one we made up: its one change stays open (made-up.js).
+            const dealtHere = dealing && await nameDeal.heldFor(db, visit, username);
+            if (dealing && !await nameDeal.take(db, visit, username, nameDeal.addressOf(req))) {
+                throw Object.assign(new Error('Name held for another visit'), { code: '23505' });
+            }
+            if (dealtHere) await require('../identity/made-up').offer(db, created.id);
             return created;
         }, { retries: 1 }); // only the committed account can receive the welcome/verification notices
     } catch (e) {

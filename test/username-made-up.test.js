@@ -88,7 +88,7 @@ const subjects = require('../server/identity/subjects');
     assert.equal(await madeUp.offerProviderNamed(db, g3), true);
     assert.equal(await madeUp.offerProviderNamed(db, g3), false, 'once');
     assert.equal((await bells(g3)).length, 1, 'one notice in the bell');
-    assert.equal((await bells(g3))[0].url, 'https://openvibe.network/my');
+    assert.equal((await bells(g3))[0].url, 'https://openvibe.network/my#made-up', 'it opens the line (and its cards)');
     assert.equal((await db.prepare('SELECT username FROM users WHERE id = ?').get(g3.id)).username, 'google3', 'nobody is renamed');
     assert.ok((await status(g3)).made_up);
     await madeUp.dismiss(db, g3.id);

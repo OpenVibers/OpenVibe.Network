@@ -99,13 +99,16 @@ async function renamedTo(db, name) {
     return found?.renamed ? found.current : null;
 }
 
-async function problemWith(db, name, userId = null, p = defaults()) {
+// `visit`: the hashed visit of a person who was dealt names (name-deal.js). A name held for any other visit is not free.
+async function problemWith(db, name, userId = null, p = defaults(), { visit = null } = {}) {
     const issue = validation(name, { ...p, brands: NO_BRANDS });
     if (issue) return issue;
     const key = canonical(name);
     const found = await db.prepare(`SELECT user_id, protection FROM username_registry
         WHERE canonical = ? AND (? OR expires_at IS NULL OR expires_at > ${CLOCK_SQL})`).get(key, p.enabled === false);
     if (found) return userId != null && found.user_id === userId && !administrative.has(found.protection) ? null : unclaimed;
+    const hold = await db.prepare(`SELECT visit_hash FROM name_holds WHERE name_key = ? AND held_until > ${CLOCK_SQL}`).get(key);
+    if (hold && hold.visit_hash !== visit) return unclaimed;
     const claim = validation(name, p);
     if (claim) return claim;
     return p.enabled === false && await wasHeld(db, key) ? unclaimed : null;
@@ -162,12 +165,12 @@ async function historyOf(db, userId, before = Number.MAX_SAFE_INTEGER) {
     return db.prepare(`SELECT id, old_username, new_username, changed_at, change_type FROM username_history
                        WHERE user_id = ? AND id < ? ORDER BY id DESC LIMIT 100`).all(userId, before);
 }
-async function availability(db, user, requested) {
+async function availability(db, user, requested, visit = null) {
     const key = canonical(requested);
     if (key && key === user.username.toLowerCase()) {
         return { available: true, kind: requested === who(user) ? 'noop' : 'capitalization' };
     }
-    const issue = await problemWith(db, requested, user.id);
+    const issue = await problemWith(db, requested, user.id, undefined, { visit });
     if (issue) return { available: false, kind: 'rename', error: issue };
     const recovery = await db.prepare(`SELECT 1 FROM username_eligibility e JOIN username_history h ON e.recovery_id = h.id
         JOIN username_registry r ON r.user_id = e.user_id AND r.canonical = lower(h.old_username) AND r.state = 'reserved'
@@ -348,7 +351,7 @@ async function move(db, user, actor, active, dest, requested, kind, eligibility,
 
 // All entry points (including legacy capitalization PUTs) call this function with a
 // server-selected mode, actor and signed claims. No body field can select a staff override.
-async function change(db, userId, { actorId, claims, mode = 'self', body, p = defaults() }) {
+async function change(db, userId, { actorId, claims, mode = 'self', body, visit = null, p = defaults() }) {
     const admin = mode === 'admin' || mode === 'protection';
     // Retry a whole rejected transaction at most once. SDK rolls back receipts,
     // audits, notifications, outbox writes and their hooks before the new attempt.
@@ -380,6 +383,9 @@ async function change(db, userId, { actorId, claims, mode = 'self', body, p = de
             key === current ? (requested === who(user) ? 'noop' : 'capitalization') : (admin ? 'admin' : 'rename');
         if (kind === 'admin' && activationRefused()) fail(403, 'disabled', 'Username changes are unavailable.');
         if (mode === 'legacy' && key !== current) fail(400, 'invalid', 'Only capitalization can be edited here.');
+        // A name dealt to somebody else is held for them for ten minutes (name-deal.js).
+        const hold = key === current ? null : await db.prepare(`SELECT visit_hash FROM name_holds WHERE name_key = ? AND held_until > ${CLOCK_SQL}`).get(key);
+        if (hold && hold.visit_hash !== visit) conflict();
 
         const names = await lockRegistry(db, [current, key]);
         const active = names.find(r => r.canonical === current);
@@ -535,6 +541,7 @@ async function maintenance(db, p = defaults()) {
         }
         return n;
     });
+    await require('./name-deal').sweep(db);
     return { expired, receipts: receipts.changes, sent };
 }
 
