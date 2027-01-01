@@ -17,6 +17,12 @@ const onPolicy = { ...offPolicy, enabled: true };
 const defaults = () => enabled() ? onPolicy : offPolicy;
 const publicFields = publicPolicy(offPolicy);
 const unclaimed = 'That username is unavailable.';
+// The open made-up-name offer of u.id: not yet changed or pressed away, and within its 30 days.
+const MADE_UP_SQL = `SELECT m.offer_until FROM username_made_up m WHERE m.user_id = u.id AND m.answered_at IS NULL
+    AND m.offer_until > ${CLOCK_SQL}`;
+// A provider's or company's name with a number behind it (username-policy.js) is refused as a new claim only: the
+// account that holds it may still return to it, like a spelling a later length limit no longer allows.
+const NO_BRANDS = new Set();
 
 class UsernameError extends Error {
     constructor(status, code, message, extra = {}) {
@@ -46,8 +52,10 @@ function who(row) {
     const canonicalName = canonical(row.username);
     return canonicalName && canonical(row.display_name) === canonicalName ? row.display_name : row.username;
 }
-function selfMayRename(user, p) {
-    return p.enabled && !user.is_banned && !user.deleted_at && !user.merged_into && !user.is_anon &&
+// offer: the account holds an open made-up-name offer (username_made_up, migrations 0195/0196), its one change even
+// while renames are off for everybody else. Every other refusal below still applies.
+function selfMayRename(user, p, offer = false) {
+    return (p.enabled || offer) && !user.is_banned && !user.deleted_at && !user.merged_into && !user.is_anon &&
         !p.blocked.has(user.subject_id) && !administrative.has(user.active_protection) && !user.pending_deletion;
 }
 
@@ -91,13 +99,18 @@ async function renamedTo(db, name) {
     return found?.renamed ? found.current : null;
 }
 
-async function problemWith(db, name, userId = null, p = defaults()) {
-    const issue = validation(name, p);
+// `visit`: the hashed visit of a person who was dealt names (name-deal.js). A name held for any other visit is not free.
+async function problemWith(db, name, userId = null, p = defaults(), { visit = null } = {}) {
+    const issue = validation(name, { ...p, brands: NO_BRANDS });
     if (issue) return issue;
     const key = canonical(name);
     const found = await db.prepare(`SELECT user_id, protection FROM username_registry
         WHERE canonical = ? AND (? OR expires_at IS NULL OR expires_at > ${CLOCK_SQL})`).get(key, p.enabled === false);
     if (found) return userId != null && found.user_id === userId && !administrative.has(found.protection) ? null : unclaimed;
+    const hold = await db.prepare(`SELECT visit_hash FROM name_holds WHERE name_key = ? AND held_until > ${CLOCK_SQL}`).get(key);
+    if (hold && hold.visit_hash !== visit) return unclaimed;
+    const claim = validation(name, p);
+    if (claim) return claim;
     return p.enabled === false && await wasHeld(db, key) ? unclaimed : null;
 }
 async function wasHeld(db, name) {
@@ -112,7 +125,7 @@ async function status(db, userId, { admin = false, p = defaults() } = {}) {
         u.is_anon, u.deleted_at, u.merged_into, ${CLOCK_SQL} AS at, a.protection AS active_protection,
         a.suppress_redirect AS active_suppress_redirect, e.next_change_at,
         EXISTS (SELECT 1 FROM account_deletions d WHERE d.user_id = u.id AND d.status = 'scheduled') AS pending_deletion,
-        h.previous_display_name, h.recovery_expires_at,
+        h.previous_display_name, h.recovery_expires_at, (${MADE_UP_SQL}) AS made_up_until,
         (SELECT jsonb_agg(held) FROM (
           SELECT r.canonical AS username, r.expires_at, r.protection, r.suppress_redirect FROM username_registry r
           WHERE r.user_id = u.id AND r.state = 'reserved' AND (? OR r.expires_at IS NULL OR r.expires_at > ${CLOCK_SQL})
@@ -125,13 +138,14 @@ async function status(db, userId, { admin = false, p = defaults() } = {}) {
         WHERE u.id = ?`).get(p.enabled === false, userId);
     if (!user || user.is_anon || user.deleted_at || user.merged_into) fail(404, 'not_found', 'Account unavailable.');
     const holds = user.holds || [];
-    const allowed = selfMayRename(user, p);
+    const allowed = selfMayRename(user, p, user.made_up_until != null);
     const previous = holds.find(r => r.username === canonical(user.previous_display_name) && !administrative.has(r.protection));
     const result = {
         username: user.username.toLowerCase(), display_name: who(user), subject_id: user.subject_id,
         identity_version: user.identity_version, server_now: iso(user.at),
         next_change_at: iso(user.next_change_at), enabled: allowed,
         can_change: allowed && (!user.next_change_at || user.next_change_at <= user.at),
+        made_up: allowed && user.made_up_until != null ? { until: iso(user.made_up_until) } : null,
         recovery: previous && allowed ? { username: user.previous_display_name, expires_at: iso(user.recovery_expires_at) } : null,
         reservations: holds.map(r => ({
             username: r.username, expires_at: p.enabled === false && r.expires_at <= user.at ? null : iso(r.expires_at),
@@ -151,12 +165,12 @@ async function historyOf(db, userId, before = Number.MAX_SAFE_INTEGER) {
     return db.prepare(`SELECT id, old_username, new_username, changed_at, change_type FROM username_history
                        WHERE user_id = ? AND id < ? ORDER BY id DESC LIMIT 100`).all(userId, before);
 }
-async function availability(db, user, requested) {
+async function availability(db, user, requested, visit = null) {
     const key = canonical(requested);
     if (key && key === user.username.toLowerCase()) {
         return { available: true, kind: requested === who(user) ? 'noop' : 'capitalization' };
     }
-    const issue = await problemWith(db, requested, user.id);
+    const issue = await problemWith(db, requested, user.id, undefined, { visit });
     if (issue) return { available: false, kind: 'rename', error: issue };
     const recovery = await db.prepare(`SELECT 1 FROM username_eligibility e JOIN username_history h ON e.recovery_id = h.id
         JOIN username_registry r ON r.user_id = e.user_id AND r.canonical = lower(h.old_username) AND r.state = 'reserved'
@@ -294,7 +308,7 @@ async function move(db, user, actor, active, dest, requested, kind, eligibility,
     // theirs. A new moderation restriction, unlike a policy length change, blocks it.
     const held = onHold(dest, at, p.enabled === false);
     const own = held && dest.user_id === user.id && !administrative.has(dest.protection);
-    const issue = validation(requested, own ? { ...p, min_length: 3, max_length: 24 } : p);
+    const issue = validation(requested, own ? { ...p, min_length: 3, max_length: 24, brands: NO_BRANDS } : p);
     if (issue || (!user.is_test && subjects.isTestUsername(requested))) fail(400, 'invalid', issue || unclaimed);
     if (dest && (dest.state !== 'reserved' || (held && !own))) conflict();
     if (!dest && p.enabled === false && await wasHeld(db, key)) conflict();
@@ -337,7 +351,7 @@ async function move(db, user, actor, active, dest, requested, kind, eligibility,
 
 // All entry points (including legacy capitalization PUTs) call this function with a
 // server-selected mode, actor and signed claims. No body field can select a staff override.
-async function change(db, userId, { actorId, claims, mode = 'self', body, p = defaults() }) {
+async function change(db, userId, { actorId, claims, mode = 'self', body, visit = null, p = defaults() }) {
     const admin = mode === 'admin' || mode === 'protection';
     // Retry a whole rejected transaction at most once. SDK rolls back receipts,
     // audits, notifications, outbox writes and their hooks before the new attempt.
@@ -369,6 +383,9 @@ async function change(db, userId, { actorId, claims, mode = 'self', body, p = de
             key === current ? (requested === who(user) ? 'noop' : 'capitalization') : (admin ? 'admin' : 'rename');
         if (kind === 'admin' && activationRefused()) fail(403, 'disabled', 'Username changes are unavailable.');
         if (mode === 'legacy' && key !== current) fail(400, 'invalid', 'Only capitalization can be edited here.');
+        // A name dealt to somebody else is held for them for ten minutes (name-deal.js).
+        const hold = key === current ? null : await db.prepare(`SELECT visit_hash FROM name_holds WHERE name_key = ? AND held_until > ${CLOCK_SQL}`).get(key);
+        if (hold && hold.visit_hash !== visit) conflict();
 
         const names = await lockRegistry(db, [current, key]);
         const active = names.find(r => r.canonical === current);
@@ -380,7 +397,10 @@ async function change(db, userId, { actorId, claims, mode = 'self', body, p = de
             if (!admin) {
                 user.active_protection = active.protection;
                 user.pending_deletion = await db.prepare("SELECT 1 FROM account_deletions WHERE user_id = ? AND status = 'scheduled'").get(user.id);
-                if (!selfMayRename(user, p)) fail(403, 'disabled', 'Username changes are unavailable for this account.');
+                // Only a plain self rename may use the offer: never a recovery, a staff change or a protection.
+                const offer = kind === 'rename' && !p.enabled &&
+                    await db.prepare(MADE_UP_SQL.replace('u.id', '?')).get(user.id);
+                if (!selfMayRename(user, p, !!offer)) fail(403, 'disabled', 'Username changes are unavailable for this account.');
                 if (body.confirm !== true) fail(400, 'confirmation_required', 'Confirm the consequences of this change.');
             }
         }
@@ -394,6 +414,10 @@ async function change(db, userId, { actorId, claims, mode = 'self', body, p = de
             await setReuse(db, p);
             if (kind === 'protection') await protect(db, user, dest, body, at, p);
             else await move(db, user, actor, active, dest, requested, kind, eligibility, at, p);
+        }
+        // A rename answers the offer: a second change waits like everybody's (renames off, or the cooldown).
+        if (kind !== 'capitalization' && kind !== 'protection') {
+            await db.prepare('UPDATE username_made_up SET answered_at = ? WHERE user_id = ? AND answered_at IS NULL').run(at, user.id);
         }
 
         // Do not rewrite username on a recase. That would wake unrelated routing/index triggers.
@@ -517,6 +541,7 @@ async function maintenance(db, p = defaults()) {
         }
         return n;
     });
+    await require('./name-deal').sweep(db);
     return { expired, receipts: receipts.changes, sent };
 }
 
