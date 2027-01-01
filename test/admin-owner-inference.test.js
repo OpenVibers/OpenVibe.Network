@@ -6,6 +6,9 @@
 //   - "My order" offers only models of the right type from providers that are on, uncensored ones only for that kind;
 //   - Save posts routing and economy for that kind, with the order, the ceiling, the never-use list and the limits;
 //   - a spending limit posts dollars for that provider; a bad number is refused in words, nothing is sent;
+//   - What it cost, from a recorded answer with and without OpenVibe.AI's split (`stepped_in` beside `failed`): a call
+//     another model answered is "passed on", quietly; "failed" is only what nobody answered; the line on top says how
+//     many calls people made and how many got no answer; most expensive first, as before;
 //   - nothing secret-looking is ever drawn.
 //   node test/admin-owner-inference.test.js
 const assert = require('assert');
@@ -25,7 +28,7 @@ const ctx = {
     document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => ctx.__nodes || [] },
 };
 vm.createContext(ctx);
-vm.runInContext(src + '\n;globalThis.__oin = { OIN, OIN_KINDS, oinKindCard, oinSentence, oinModels, oinLimits, oinStrip, oinCosts, oinSaveKind, oinSaveCap, oinProviderCards, oinRules, oinCompute, oinPricebook, oinSaveProvider, oinSaveRules, oinSaveEndpoint, oinProposePrices, oinDraft, oinState };', ctx);
+vm.runInContext(src + '\n;globalThis.__oin = { OIN, OIN_KINDS, oinKindCard, oinSentence, oinModels, oinLimits, oinStrip, oinCosts, oinSaveKind, oinSaveCap, oinProviderCards, oinRules, oinCompute, oinPricebook, oinSaveProvider, oinSaveRules, oinSaveEndpoint, oinProposePrices, oinDraft, oinState, oinCostsLead };', ctx);
 const O = ctx.__oin;
 
 const P = (key, status, extra = {}) => ({ key, display_name: key.toUpperCase(), status, capabilities: ['chat'], key_state: 'configured', ...extra });
@@ -127,7 +130,38 @@ O.OIN.data = ctx.__data;
     ctx.__nodes = [];
     await O.oinProposePrices({ disabled: false });
     assert.deepStrictEqual(JSON.parse(JSON.stringify(posts.pop())), ['/owner-inference/pricebook/propose', { proposals: ctx.__data.pricebook.confirmed }]);
+    // What it cost, from the owner's screen of 2027-01-01 (24 hours): as OpenVibe.AI answers today (failures only), and
+    // with its split (OpenVibe.AI #1301: failures = stepped_in + failed).
+    const recorded = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'owner-inference-costs-24h.json'), 'utf8'));
+    const today = JSON.parse(JSON.stringify(recorded));
+    for (const p of today.by_provider) { delete p.stepped_in; delete p.failed; for (const m of p.by_model) { delete m.stepped_in; delete m.failed; } }
+    const draw = (costs) => { O.OIN.data = { ...ctx.__data, providers: [P('gemini', 'active', { display_name: 'Google AI Studio' }), P('shared', 'active', { display_name: 'Shared' })], costs_24h: costs }; O.OIN.window = '24h'; return O.oinCosts(); };
+    const providerOf = (html, key) => html.slice(html.indexOf('data-provider="' + key + '"')).split('</tbody>')[0];
+    const words = (html) => html.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    const order = (html) => [...html.matchAll(/<tbody class="oin-spend-p" data-provider="([^"]+)"/g)].map((m) => m[1]).join(' ');
+    let cost = draw(today);
+    assert.strictEqual(words(O.oinCostsLead(today)), 'In the last 24 hours: 5,278 calls answered, 184 failed.', 'without the split: what there is, as now');
+    assert.match(providerOf(cost, 'gemini'), /<span class="oin-answered">53 answered<\/span> · <span class="oin-failed">142 failed<\/span>/);
+    assert.ok(!/passed on/.test(cost), 'nothing is called passed on before OpenVibe.AI says so');
+    assert.strictEqual(order(cost), 'shared gemini whisper local2', 'most expensive first');
+    cost = draw(recorded);
+    assert.strictEqual(words(O.oinCostsLead(recorded)), 'In the last 24 hours people made 5,284 calls; 6 got no answer.');
+    assert.match(O.oinCostsLead(recorded), /<span class="oin-failed">6 got no answer<\/span>/, 'what nobody answered is in the warning colour');
+    const gem = providerOf(cost, 'gemini');
+    assert.match(gem, /<span class="oin-answered">53 answered<\/span> · <span class="oin-passed" title="Too slow or busy; another model answered">142 passed on<\/span><\/td>/, 'passed on, quietly, with its tip');
+    assert.ok(!/failed/.test(words(gem)) && !/oin-failed|oin-bad/.test(gem), 'no failed and no warning colour where another model answered every one');
+    assert.match(providerOf(cost, 'shared'), /5,096 answered<\/span> · <span class="oin-failed">4 failed<\/span>/);
+    assert.match(providerOf(cost, 'whisper'), /128 answered<\/span> · <span class="oin-passed"[^>]*>30 passed on<\/span> · <span class="oin-failed">2 failed<\/span>/);
+    assert.match(gem, /<td><code>gemma-4-26b-a4b-it<\/code><\/td><td><span class="oin-answered">40 answered<\/span> · <span class="oin-passed"[^>]*>120 passed on<\/span><\/td>/, 'each model the same way');
+    assert.strictEqual(order(cost), 'shared gemini whisper local2', 'sorted as before');
+    assert.match(cost, /Passed on: too slow or busy; another model answered\. Failed: nobody answered, the person got an error\./, 'the tip in words, for a phone too');
+    assert.match(providerOf(cost, 'gemini'), /<button type="button" class="oin-spend-open" data-oin-act="models" aria-expanded="false" aria-controls="oin-spend-m1">/);
+    O.OIN.data.costs_7d = { by_provider: [] }; O.OIN.data.costs_24h = recorded;
+    assert.match(O.oinStrip(), /5,278 answered · [^<]* tokens · <span class="oin-failed">6 failed<\/span>/, 'the strip counts only what nobody answered as failed');
+    O.OIN.window = '7d';
+    assert.match(O.oinCosts(), /No calls in this window\./);
+    O.OIN.window = '24h'; O.OIN.data = ctx.__data;
     const all = chat + unc + limits + strip + O.oinCosts() + providers + rules + O.oinCompute() + O.oinPricebook();
     assert.ok(!/api_key|secret|sk-[a-z0-9]/i.test(all), 'no key or secret is drawn');
-    console.log('admin-owner-inference: six kinds as sentences, the locks shown and never switchable, the order by type, saves and limits posted, bad numbers refused, no secret drawn');
+    console.log('admin-owner-inference: six kinds as sentences, the locks shown and never switchable, the order by type, saves and limits posted, bad numbers refused, passed on told from failed, no secret drawn');
 })().catch((err) => { console.error(err); process.exit(1); });
