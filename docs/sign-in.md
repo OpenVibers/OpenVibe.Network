@@ -124,7 +124,13 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   in that row, and the browser carries the state in the host-only `__Host-ov_signin` cookie. No process-local map.
 - **Accounts, safe by default.** A linked identity signs its person in. A new identity makes a **new account** (username
   from the provider's name, made unique; `password_hash = '!provider'`, the sentinel for "no password"; the provider's
-  picture; the address only when the provider verified it). A **verified email that matches an existing account never
+  picture; the address only when the provider verified it). A name in another script is read into Latin letters
+  (Cyrillic, Greek, Japanese kana, Hangul, Arabic, Hebrew, Thai, Devanagari; `server/identity/transliterate.js`, no
+  network); a name with no reading, a provider's placeholder or a refused name gives a neutral `vibe_` and four
+  letters or digits, never the provider's. Such a made-up name has a `username_made_up` row (migration 0195): it
+  may be changed once within 30 days. Provider, company and site names with any number behind them (`google`,
+  `google7`, `steam_2`, every provider id, `openvibe…`) are refused for every new name; accounts that have one keep it.
+  A **verified email that matches an existing account never
   links or merges**: the person is sent back to `/login` with "This email has an OpenVibe account: sign in to it, then
   link <provider>" (ADR-029).
 - **Linking** from the account page (`/my`, **Ways to sign in**) uses `GET /api/auth/connect/<id>?mode=link`, and

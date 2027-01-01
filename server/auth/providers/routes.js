@@ -31,10 +31,13 @@ const { createRegistry } = require('./index');
 const { requireOwner } = require('../owner-guard');
 const subjects = require('../../identity/subjects');
 const usernames = require('../../identity/usernames');
+const policyOf = require('../../identity/username-policy');
+const { transliterate } = require('../../identity/transliterate');
 
 // A sentinel that bcrypt never matches: an account made by a provider has no password until the person sets one.
 const NO_PASSWORD = '!provider';
 const SIGNIN_SWITCH = 'signin_switch';
+const MADE_UP_DAYS = 30;
 
 /** The identity shape the provider layer returns, trimmed to what is safe to store and compare. */
 function cleanIdentity(id) {
@@ -49,30 +52,53 @@ function cleanIdentity(id) {
     };
 }
 
-/** A username from a provider's name: ASCII letters, digits and underscores, 3 to 24, never the reserved prefixes. */
-function suggestUsername(identity, providerId) {
-    const raw = String(identity.username || identity.display_name || providerId || 'vibe');
-    let base = raw.normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
-    const p = usernames.policy();
-    if (base.length < p.min_length) base = (base + providerId).replace(/[^A-Za-z0-9_]/g, '');
-    base = base.slice(0, p.max_length);
-    // A provider label is only a suggestion, never a trusted identity or a display override.
-    if (usernames.validation(base, p)) base = ('v_' + base).slice(0, p.max_length);
-    if (usernames.validation(base, p)) base = ('v' + crypto.randomBytes(12).toString('hex')).slice(0, p.max_length);
-    return base;
+// Made-up names are friendly and neutral: "vibe_" and four letters or digits, none that are easy to misread.
+const NEUTRAL = 'abcdefghjkmnpqrstuvwxyz23456789';
+function neutralName(length = 4) {
+    let tail = '';
+    for (let i = 0; i < length; i++) tail += NEUTRAL[crypto.randomInt(NEUTRAL.length)];
+    return 'vibe_' + tail;
 }
+const lettersOf = (text) => text.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
 
-/** Bounded attempts. Check every suffix, including the random fallback, against the same policy. */
-async function uniqueUsername(db, suggestion, userId = null) {
+/**
+ * A first username from the person's own name → { username, madeUp }. The provider's handle, then the name it gave,
+ * read in Latin letters when it is written in another script (Cyrillic, Greek, kana, Hangul, Arabic, Hebrew, Thai,
+ * Devanagari); 3 to 24 letters, digits and underscores. A name with no reading, a refused one (a provider's, a
+ * company's, a reserved word) and a provider's own placeholder ("Google account") give a neutral made-up name, never
+ * the provider's. `madeUp` is true whenever the letters are not the person's own spelling.
+ */
+function suggestName(identity, providerId) {
+    const p = usernames.policy();
+    const placeholder = (t) => /^\S+ account$/i.test(t) && policyOf.brandLike(t.split(' ')[0].toLowerCase());
+    for (const raw of [identity.username, identity.display_name]) {
+        const text = typeof raw === 'string' ? raw.trim() : '';
+        if (!text || placeholder(text)) continue;
+        let base = lettersOf(transliterate(text));
+        let madeUp = base !== lettersOf(text);
+        if (!base) continue;
+        if (base.length < p.min_length) { base += '_vibe'; madeUp = true; }
+        base = base.slice(0, p.max_length).replace(/_+$/, '');
+        // A provider label is only a suggestion, never a trusted identity or a display override.
+        if (!usernames.validation(base, p)) return { username: base, madeUp };
+    }
+    return { username: neutralName(), madeUp: true };
+}
+function suggestUsername(identity, providerId) { return suggestName(identity, providerId).username; }
+
+/** Bounded attempts. Check every suffix, including the neutral fallback, against the same policy. → { username, madeUp } */
+async function uniqueName(db, made, userId = null) {
     const p = usernames.policy();
     for (let i = 0; i < 12; i++) {
         const suffix = i === 0 ? '' : String(i + 1);
-        const candidate = i < 4
-            ? suggestion.slice(0, p.max_length - suffix.length) + suffix
-            : ('v' + crypto.randomBytes(12).toString('hex')).slice(0, p.max_length);
-        if (!(await usernames.problemWith(db, candidate, userId, p))) return candidate;
+        const fresh = i >= 4;
+        const candidate = fresh ? neutralName(6) : made.username.slice(0, p.max_length - suffix.length) + suffix;
+        if (!(await usernames.problemWith(db, candidate, userId, p))) return { username: candidate, madeUp: made.madeUp || fresh };
     }
     throw new Error('Provider username unavailable');
+}
+async function uniqueUsername(db, suggestion, userId = null) {
+    return (await uniqueName(db, { username: suggestion, madeUp: false }, userId)).username;
 }
 
 /** The audit line every sign-in path writes: the provider and the outcome, never a token, a code or a secret. */
@@ -151,7 +177,7 @@ function removalUnknown(w, id) {
  * provider verified it) the address, the no-password sentinel, and a default preferences row like registration's.
  */
 async function createAccount(db, providerId, identity, { ip } = {}) {
-    const username = await uniqueUsername(db, suggestUsername(identity, providerId));
+    const { username, madeUp } = await uniqueName(db, suggestName(identity, providerId));
     const linked = identity.email && identity.email_verified ? identity.email : null;
     const result = await db.prepare(`
         INSERT INTO users (username, email, password_hash, display_name, avatar_url, profile_color, subject_id, email_verified, email_verified_at, is_test)
@@ -160,6 +186,12 @@ async function createAccount(db, providerId, identity, { ip } = {}) {
         subjects.newUserSubjectId(), linked ? 1 : 0, linked ? new Date().toISOString() : null, subjects.isTestUsername(username) ? 1 : 0);
     const userId = result.lastInsertRowid;
     await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(userId);
+    // A name we made up may be changed once, within 30 days (migration 0195); a name the person spelled is theirs.
+    if (madeUp) {
+        const at = 'floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint';
+        await db.prepare(`INSERT INTO username_made_up (user_id, made_at, offer_until) VALUES (?, ${at}, ${at} + ?::bigint)`)
+            .run(userId, MADE_UP_DAYS * 86400000);
+    }
     if (linked) {
         // A verified address collision aborts account creation; do not continue in a failed transaction.
         await require('../../identity/emails').freeErased(db, linked);
@@ -580,4 +612,4 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
     return { router: r, discordAlias, list, registry, fetch: fetchImpl };
 }
 
-module.exports = { createRouter, NO_PASSWORD, SIGNIN_SWITCH, cleanIdentity, suggestUsername, uniqueUsername, waysIn, canRemove, removalUnknown, createAccount, link, safeReturn, audit };
+module.exports = { createRouter, NO_PASSWORD, SIGNIN_SWITCH, cleanIdentity, suggestName, suggestUsername, uniqueName, uniqueUsername, neutralName, waysIn, canRemove, removalUnknown, createAccount, link, safeReturn, audit };
