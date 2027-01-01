@@ -69,7 +69,7 @@ const { getDb } = require('../server/db/database');
         const text = await r.text();
         return { status: r.status, headers: r.headers, text, body: text ? JSON.parse(text) : null };
     };
-    const secret = 'rs-super-secret-token-value-123';
+    const secret = 'kick-super-secret-token-value-123';
     const SECRET2 = 'another-secret-token-value-456';
 
     try {
@@ -79,11 +79,11 @@ const { getDb } = require('../server/db/database');
         // A person creates and lists their own connection; the secret is stored encrypted and never returned.
         let r = await call('POST', '/api/v1/connections', {
             headers: await as(31),
-            body: { platform: 'robotstreamer', account_id: 'rs-1', label: 'Main robot', avatar: 'https://openvibe.live/avatar/rs1.png', scopes: ['chat', 'stream'], secret },
+            body: { platform: 'kick', account_id: 'kick-ann-1', label: 'Main Kick', avatar: 'https://openvibe.live/avatar/kick-ann-1.png', scopes: ['chat', 'stream'], secret },
         });
         assert.strictEqual(r.status, 201, r.text);
         const conn1 = r.body.connection;
-        assert.deepStrictEqual([conn1.platform, conn1.account_id, conn1.label, conn1.state, conn1.has_secret, conn1.scopes], ['robotstreamer', 'rs-1', 'Main robot', 'linked', true, ['chat', 'stream']]);
+        assert.deepStrictEqual([conn1.platform, conn1.account_id, conn1.label, conn1.state, conn1.has_secret, conn1.scopes], ['kick', 'kick-ann-1', 'Main Kick', 'linked', true, ['chat', 'stream']]);
         assert.deepStrictEqual([conn1.status, conn1.next_step], ['authorized', 'none'], 'a linked, readable connection is authorized');
         assert.ok(!r.text.includes(secret) && !r.text.includes('secret_enc'), 'create response never echoes the secret or ciphertext');
         assert.ok(!('secret' in conn1));
@@ -92,7 +92,7 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual(connections.openSecret(config, stored), secret, 'the encrypted secret round-trips internally');
 
         assert.deepStrictEqual((await call('POST', '/api/v1/connections', {
-            headers: await as(31), body: { platform: 'robotstreamer', account_id: 'rs-1', secret: 'x' },
+            headers: await as(31), body: { platform: 'kick', account_id: 'kick-ann-1', secret: 'x' },
         })).status, 409, 'duplicate account is a conflict');
         assert.strictEqual((await call('POST', '/api/v1/connections', {
             headers: await as(31), body: { platform: 'Bad Platform', account_id: 'x', secret: 'x' },
@@ -110,25 +110,25 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual((await call('DELETE', `/api/v1/connections/${conn1.id}`, { headers: await as(32) })).status, 404);
 
         // Per-site grants: a site (service token) without a grant gets 403; after the person grants
-        // connections.use:robotstreamer it reads only the granted platform and never sees the secret.
+        // connections.use:kick it reads only the granted platform and never sees the secret.
         const live = svc('live');
         assert.strictEqual((await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN } })).status, 403);
         assert.strictEqual((await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${svc('tools')}`, 'x-ov-subject': ANN } })).status, 403);
         assert.strictEqual((await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': BOB } })).status, 403, 'a site cannot read another person without their grant');
         assert.strictEqual((await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}` } })).status, 400, 'a site request must name the subject');
         assert.strictEqual((await call('POST', '/api/v1/connections', {
-            headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN }, body: { platform: 'robotstreamer', account_id: 'rs-x', secret: 'x' },
+            headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN }, body: { platform: 'kick', account_id: 'kick-ann-x', secret: 'x' },
         })).status, 403, 'a site without a grant cannot add a connection either');
         assert.strictEqual((await call('POST', '/api/v1/connections/grants', {
-            headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN }, body: { site: 'live', platform: 'robotstreamer' },
+            headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN }, body: { site: 'live', platform: 'kick' },
         })).status, 403, 'service tokens are not people granting themselves access');
 
-        r = await call('POST', '/api/v1/connections/grants', { headers: await as(31), body: { site: 'live', platform: 'robotstreamer' } });
+        r = await call('POST', '/api/v1/connections/grants', { headers: await as(31), body: { site: 'live', platform: 'kick' } });
         assert.strictEqual(r.status, 201, r.text);
-        assert.deepStrictEqual([r.body.grant.site, r.body.grant.platform, r.body.grant.capability], ['live', 'robotstreamer', 'connections.use:robotstreamer']);
+        assert.deepStrictEqual([r.body.grant.site, r.body.grant.platform, r.body.grant.capability], ['live', 'kick', 'connections.use:kick']);
         const grants = await call('GET', '/api/v1/connections/grants', { headers: await as(31) });
         assert.strictEqual(grants.status, 200);
-        assert.deepStrictEqual(grants.body.grants.map((g) => g.capability), ['connections.use:robotstreamer']);
+        assert.deepStrictEqual(grants.body.grants.map((g) => g.capability), ['connections.use:kick']);
         const noCap = svc('live', ['network.blocks.read']);
         const noCapRead = await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${noCap}`, 'x-ov-subject': ANN } });
         assert.strictEqual(noCapRead.status, 403, 'a service token without the dedicated connections capability is refused even with a grant');
@@ -136,7 +136,7 @@ const { getDb } = require('../server/db/database');
 
         r = await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN } });
         assert.strictEqual(r.status, 200, r.text);
-        assert.deepStrictEqual(r.body.connections.map((c) => [c.id, c.platform, c.account_id]), [[conn1.id, 'robotstreamer', 'rs-1']]);
+        assert.deepStrictEqual(r.body.connections.map((c) => [c.id, c.platform, c.account_id]), [[conn1.id, 'kick', 'kick-ann-1']]);
         assert.ok(!r.text.includes(secret) && !r.text.includes('secret_enc'), 'a granted site reads metadata only, never the secret');
         assert.strictEqual((await call('GET', '/api/v1/connections?platform=twitch', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN } })).status, 403, 'a grant is per platform');
         assert.strictEqual((await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${svc('tools')}`, 'x-ov-subject': ANN } })).status, 403, 'another site still lacks its own grant');
@@ -145,13 +145,13 @@ const { getDb } = require('../server/db/database');
         // A granted site may update metadata in place for the person, add an account, then delete only that person's
         // connection; a revoke immediately removes its access.
         r = await call('PATCH', `/api/v1/connections/${conn1.id}`, {
-            headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN }, body: { label: 'Main robot (site edit)' },
+            headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN }, body: { label: 'Main Kick (site edit)' },
         });
         assert.strictEqual(r.status, 200, r.text);
-        assert.strictEqual(r.body.connection.label, 'Main robot (site edit)');
+        assert.strictEqual(r.body.connection.label, 'Main Kick (site edit)');
         assert.ok(!r.text.includes(secret));
         r = await call('POST', '/api/v1/connections', {
-            headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN }, body: { platform: 'robotstreamer', account_id: 'rs-2', label: 'Second robot', secret: SECRET2 },
+            headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN }, body: { platform: 'kick', account_id: 'kick-ann-2', label: 'Second Kick', secret: SECRET2 },
         });
         assert.strictEqual(r.status, 201, r.text);
         assert.ok(!r.text.includes(SECRET2));
@@ -162,7 +162,7 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual((await call('DELETE', `/api/v1/connections/${conn2.id}`, { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN } })).status, 200);
         assert.strictEqual((await call('DELETE', `/api/v1/connections/${conn1.id}`, { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': BOB } })).status, 403, 'a site with no grant for another person is refused before any lookup');
 
-        assert.strictEqual((await call('DELETE', '/api/v1/connections/grants/live/robotstreamer', { headers: await as(31) })).status, 200);
+        assert.strictEqual((await call('DELETE', '/api/v1/connections/grants/live/kick', { headers: await as(31) })).status, 200);
         assert.strictEqual((await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN } })).status, 403, 'revoked grant is 403');
         assert.deepStrictEqual((await call('GET', '/api/v1/connections/grants', { headers: await as(31) })).body.grants, [], 'default list hides revoked grants');
         const revokedGrants = await call('GET', '/api/v1/connections/grants?include=revoked', { headers: await as(31) });
@@ -179,16 +179,16 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual(mixedGrants.status, 200);
         assert.strictEqual(mixedGrants.body.grants.length, 2);
         const mixed = Object.fromEntries(mixedGrants.body.grants.map((g) => [g.platform, g]));
-        assert.deepStrictEqual([mixed.robotstreamer.revoked, mixed.robotstreamer.next_step], [true, 'allow_again']);
+        assert.deepStrictEqual([mixed.kick.revoked, mixed.kick.next_step], [true, 'allow_again']);
         assert.deepStrictEqual([mixed.twitch.revoked, mixed.twitch.next_step, mixed.twitch.revoked_at], [false, 'none', null]);
         assert.deepStrictEqual((await call('GET', '/api/v1/connections/grants', { headers: await as(31) })).body.grants.map((g) => g.platform), ['twitch'], 'default shows only the current grant');
-        const allowedAgain = await call('POST', '/api/v1/connections/grants', { headers: await as(31), body: { site: 'live', platform: 'robotstreamer' } });
+        const allowedAgain = await call('POST', '/api/v1/connections/grants', { headers: await as(31), body: { site: 'live', platform: 'kick' } });
         assert.strictEqual(allowedAgain.status, 201);
         assert.strictEqual(allowedAgain.body.grant.revoked, false);
         assert.strictEqual(allowedAgain.body.grant.next_step, 'none');
         assert.strictEqual(allowedAgain.body.grant.revoked_at, null);
         assert.strictEqual((await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN } })).status, 200, 'current consent restores site access');
-        assert.strictEqual((await call('DELETE', '/api/v1/connections/grants/live/robotstreamer', { headers: await as(31) })).status, 200);
+        assert.strictEqual((await call('DELETE', '/api/v1/connections/grants/live/kick', { headers: await as(31) })).status, 200);
         assert.strictEqual((await call('DELETE', '/api/v1/connections/grants/live/twitch', { headers: await as(31) })).status, 200);
         assert.strictEqual((await call('DELETE', `/api/v1/connections/${conn1.id}`, { headers: await as(31) })).status, 200, 'the person deletes their own connection');
 

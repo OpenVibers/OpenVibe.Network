@@ -21,7 +21,7 @@ const special = [
 // username from now on: a new one reads as that company's account. Accounts that already have one keep it (a refused
 // spelling is checked at a claim or a rename, never at a sign-in or a lookup).
 const BRANDS = new Set(['google', 'twitch', 'kick', 'discord', 'github', 'apple', 'youtube', 'microsoft', 'steam',
-    'robotstreamer', 'openvibe', 'x', 'roblox', 'facebook', ...require('../auth/providers/presets').BY_ID.keys()].map(s => skeleton(s)));
+    'openvibe', 'x', 'roblox', 'facebook', ...require('../auth/providers/presets').BY_ID.keys()].map(s => skeleton(s)));
 const brandLike = (key, brands = BRANDS) => brands.has(skeleton(key.replace(/[0-9_]+$/, '')));
 function list(text) { return String(text || '').split(',').map(s => s.trim()).filter(Boolean); }
 // ASCII is not a complete anti-confusables strategy. Guard high-risk forms only; do not
