@@ -7,7 +7,8 @@
  * (GET /api/auth/names/first), cannot be had, the page goes on at once, as today.
  * Tapping a name renames the account through the ordinary rename (POST /api/auth/username); closing keeps the first.
  * signupNames(field) draws the same cards above the sign-up form by e-mail (login.js, when the username policy says
- * names_dealt): the name field is filled from them and stays the person's own to type in.
+ * names_dealt): the name field is filled from them and stays the person's own to type in; its rule for letters is said
+ * only once they do.
  */
 const NAMES_SHARED = ['/shared/names.js', '/shared/name-art.js', '/shared/name-cards.js'];
 
@@ -120,13 +121,17 @@ async function signupNames(field) {
     } catch { return; }
     if (!window.OVNameCards || !window.OVNameArt || !Array.isArray(first.names) || !first.names.length) return;
     let follows = !field.value;
+    // The rule for letters under the field is said once the person types a name of their own, not over a dealt one.
+    const rule = document.getElementById('register-username-rule');
+    const said = () => { if (rule) rule.hidden = follows; };
     const draw = () => {
+        said();
         const name = field.value.trim();
         face.hidden = !name;
         field.parentElement.classList.toggle('has-face', !!name);
         if (name) OVNameArt.mount(face, name, { size: 32, still: true });
     };
-    const fill = (name) => { if (name && field.value !== name) { field.value = name; draw(); } };
+    const fill = (name) => { said(); if (name && field.value !== name) { field.value = name; draw(); } };
     const cards = OVNameCards.mount(box, {
         hello: 'Which name is you?',
         cards: first.names,

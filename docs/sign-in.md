@@ -164,6 +164,11 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   `GET /api/auth/username` then says `names_dealt: true`, and the made-up line on `/my` (and its bell notice,
   `/my#made-up`) opens the same cards: a tap is the one change, "Keep it" is still one press, the old name keeps
   leading to the person. When no names can be dealt, the line is the field as before.
+  The cards fit where they are shown (`login.css`, `my.css`, until openvibe-shared's name-cards.css has it): while
+  they are up, the mark and "One account. All of OpenVibe." are one small line, so the 420 x 640 sign-in popup shows
+  the cards and all their buttons without scrolling; "I'm …" is one line even for a 16-letter name, and where the cards
+  are narrow "Say it" is the speaker sign alone. At sign-up the rule for letters is said only once somebody types a
+  name of their own.
   A **verified email that matches an existing account never
   links or merges**: the person is sent back to `/login` with "This email has an OpenVibe account: sign in to it, then
   link <provider>" (ADR-029).

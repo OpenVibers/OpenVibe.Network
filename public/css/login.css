@@ -345,3 +345,21 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .signup-face[hidden]{display:none}
 .signup-face svg{display:block;width:100%;height:100%}
 .field.has-face input{padding-left:50px}
+
+/* While the cards are up, the mark and "One account. All of OpenVibe." are one small line (the name stays the page's
+   heading for screen readers), so in the 420 x 640 sign-in popup the cards and all their buttons are seen at once. */
+.login-card:has(#panel-names.active) .logo{display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:4px}
+.login-card:has(#panel-names.active) .logo .flame{width:24px;height:24px;margin:0}
+.login-card:has(#panel-names.active) .logo .flame .ov-mark{width:24px!important;height:24px!important}
+.login-card:has(#panel-names.active) .logo h1{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media (max-width:480px){.login-card:has(#panel-names.active){padding-top:20px}}
+@media (max-height:820px){.login-container:has(#panel-names.active){padding-top:12px}}
+/* "I'm ShimmeryMushroom" is one line, the longest name too, until openvibe-shared's name-cards.css says so itself: the
+   button takes the row, and where the cards are narrow "Say it" is the speaker sign alone ("Say … aloud" stays its name).
+   Two classes, as name-cards.css is linked after this file. */
+.ovnc .ovnc-go{min-width:0;padding-inline:14px;white-space:nowrap;overflow-wrap:normal}
+.login-card .ovnc-acts{padding-inline:0}
+@container (max-width:719.98px){
+    .ovnc .ovnc-say{flex:none;justify-content:center;width:44px;padding:0;gap:0;font-size:0}
+    .ovnc .ovnc-say>*{font-size:18px}
+}

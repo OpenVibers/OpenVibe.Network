@@ -28,6 +28,9 @@ const LIGHT = '--bg-tertiary:#e4e8f0;--bg-primary:#f5f7fb;--bg-secondary:#eceff5
 const STATE = { subject_id: 'usr_7', identity_version: 3, username: 'vibe_k3x9', display_name: 'vibe_k3x9',
     policy: { min_length: 3, max_length: 24 }, made_up: { until: '2027-01-30T10:00:00.000Z' }, names_dealt: true };
 const DEALS = [0, 1, 2].map((i) => N.deal({ at: Date.UTC(2026, 11, 31, 23, 30), seed: 'made-up-' + i }));
+// The first deal leads with the longest name there is (16 letters): its "I'm …" is still one line.
+DEALS[0][0] = { name: 'ShimmeryMushroom', words: ['Shimmery', 'Mushroom'], family: 'autumn', from: 'anywhere' };
+assert.ok(N.read(DEALS[0][0].name), 'a name a deal can hold');
 // state: the answer of GET /api/auth/username; dealing: 'ok' or 'down' (the deal answers 503).
 const page = (light, state, dealing) => read('public', 'my.html')
     .replace('<html', `<html data-ov-motion="off" data-theme-mode="${light ? 'light' : 'dark'}" style="${light ? LIGHT : DARK}"`)
@@ -102,6 +105,11 @@ const server = http.createServer((req, res) => {
                     return { words: document.getElementById('made-up-t').textContent,
                         cards: [...d.querySelectorAll('.ovnc-card')].filter(seen).length,
                         go: (d.querySelector('.ovnc-go') || {}).textContent || null,
+                        goLines: (() => { const g = d.querySelector('.ovnc-go'), r = document.createRange(); if (!g) return 0; r.selectNodeContents(g);
+                            return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size; })(),
+                        sayWords: (() => { const s = d.querySelector('.ovnc-say'); if (!s || s.hidden) return null;
+                            return [...s.childNodes].filter((n) => n.nodeType === 3).some((n) => { const r = document.createRange(); r.selectNodeContents(n);
+                                return [...r.getClientRects()].some((x) => x.width > 1); }); })(),
                         field: seen(document.getElementById('made-up-input')), change: seen(document.getElementById('made-up-save')),
                         keep: seen(document.getElementById('made-up-keep')), closing: seen(d.querySelector('.ovnc-keep')),
                         targets: [...d.querySelectorAll('button, input')].filter(seen).map((x) => [x.textContent.trim() || x.tagName, box(x)]),
@@ -117,6 +125,8 @@ const server = http.createServer((req, res) => {
                 assert.strictEqual(v.go, 'I\'m ' + DEALS[0][0].name, `${name}: the front card is offered (${JSON.stringify(v)})`);
                 assert.ok(!v.field && !v.change && v.keep, `${name}: no field or Change beside the cards, Keep it stays (${JSON.stringify(v)})`);
                 assert.ok(!v.closing, `${name}: no "Closing this keeps …": keeping is the line's own button`);
+                assert.strictEqual(v.goLines, 1, `${name}: "I'm ShimmeryMushroom" is one line`);
+                if (width < 700 && v.sayWords !== null) assert.strictEqual(v.sayWords, false, `${name}: narrow, "Say it" is the speaker sign alone`);
                 assert.ok(v.targets.every((x) => x[1][0] >= 44 && x[1][1] >= 44), `${name}: 44 px targets (${JSON.stringify(v.targets)})`);
                 assert.ok(!v.sideways, `${name}: nothing sideways`);
                 await shot(p, 'dealt');
