@@ -62,7 +62,9 @@ const lines = (body) => body.children.map((c) => c.textContent);
     let sanctions = 0;
     let held = { opencoins: 0, vibesValue: 0, vibesShown: 0 };
     let row = null;
+    // No session here was signed out of (ended_sessions has no row).
     const db = { prepare: (sql) => ({ get: async () => (/FROM users/.test(sql) ? row
+        : /ended_sessions/.test(sql) ? undefined
         : /moderation_audit/.test(sql) ? { n: sanctions } : { n: 0, balance: 0 }) }) };
     const s = createStanding({ db, now: () => now, holdings: async () => held, log: null });
     standingMod.setShared(s);   // the token signer's standing (server/index.js)
