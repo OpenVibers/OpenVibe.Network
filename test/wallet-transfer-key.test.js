@@ -127,7 +127,7 @@ async function wallet(answers, opts = {}) {
         assert.equal(w.sent.length, 2);
         assert.equal(w.sent[1].idempotency_key, w.sent[0].idempotency_key, 'reopened after no answer: the same key');
         assert.equal(w.$('w-transfer-dialog').open, false, 'the replayed move is done');
-        assert.match(w.$('w-banner').textContent, /Moved \$5\.00 to Alpha/);
+        assert.match(w.$('w-banner').textContent, /Your last move to Alpha went through/, 'a replay: the earlier move, not money moved now');
         // Known to be made now: the next move is a new one, with a new key.
         await w.move(0, '5');
         assert.equal(w.sent.length, 3);
@@ -190,7 +190,8 @@ async function wallet(answers, opts = {}) {
             const had = made.get(id);
             if (had && had.amount !== b.amount_nano_usd) return [409, { code: 'billing.idempotency_key_reused', error: 'billing.idempotency_key_reused' }];
             if (!had) { made.set(id, { amount: b.amount_nano_usd }); moves.push(b); }
-            return lose ? 'no answer' : [201, { transfer_id: `btr_${moves.length}`, replay: !!had }];
+            // Billing answers a replay 200 with replay: true, a move it made now 201 (OpenVibe.Billing ops/balance.js).
+            return lose ? 'no answer' : [had ? 200 : 201, { transfer_id: `btr_${moves.length}`, replay: !!had }];
         };
         return { moves, lost: move(true), answered: move(false) };
     };
@@ -208,7 +209,7 @@ async function wallet(answers, opts = {}) {
         await reloaded.move(0, '5');
         assert.equal(reloaded.sent[0].idempotency_key, first.sent[0].idempotency_key, 'after a reload: the same key');
         assert.equal(b.moves.length, 1, 'moved once across the reload');
-        assert.match(reloaded.$('w-banner').textContent, /Moved \$5\.00 to Alpha/);
+        assert.match(reloaded.$('w-banner').textContent, /Your last move to Alpha went through/);
         assert.equal(first.store[`ov_wallet_transfer_key:usr_a:${P1}`], undefined, 'the made key is no longer kept');
         await reloaded.move(0, '5');
         assert.notEqual(reloaded.sent[1].idempotency_key, first.sent[0].idempotency_key, 'after a made move, a new key');
@@ -262,6 +263,41 @@ async function wallet(answers, opts = {}) {
         await w.move(0, '5');
         assert.equal(w.sent[1].idempotency_key, w.sent[0].idempotency_key, 'memory keeps the key');
         assert.equal(b.moves.length, 1);
+    }
+
+    // The key kept in storage outlives what the page knows: the answer was lost, the reload shows the move made, and the
+    // person moves the same amount again. Billing replays the old move and moves nothing, so the page must not say
+    // "Moved $5.00": it says the last move went through, drops the key, and the next press moves under a new one.
+    {
+        const b = billing();
+        const first = await wallet([b.lost], { storage: 'shared' });
+        await first.move(0, '5');
+        assert.equal(b.moves.length, 1, 'the lost move was made');
+        const later = await wallet([b.answered, b.answered], { storage: 'shared', store: first.store });
+        await later.move(0, '5');
+        assert.equal(b.moves.length, 1, 'Billing replayed the old move: nothing more moved');
+        assert.doesNotMatch(later.$('w-banner').textContent, /Moved \$5\.00/, 'a replay is never said as a new move');
+        assert.match(later.$('w-banner').textContent, /Your last move to Alpha went through/);
+        assert.equal(first.store[`ov_wallet_transfer_key:usr_a:${P1}`], undefined, 'the replayed key is no longer kept');
+        await later.move(0, '5');
+        assert.notEqual(later.sent[1].idempotency_key, first.sent[0].idempotency_key, 'the next move: a new key');
+        assert.equal(b.moves.length, 2, 'and it moves');
+        assert.match(later.$('w-banner').textContent, /Moved \$5\.00 to Alpha/);
+    }
+
+    // Two tabs: B's answer is lost, A's retry under the stored key is answered and drops it, and B (which still holds
+    // the key in memory) presses Move again. Billing replays: B says the last move went through, not "Moved".
+    {
+        const b = billing();
+        const tabB = await wallet([b.lost, b.answered], { storage: 'shared' });
+        const tabA = await wallet([b.answered], { storage: 'shared', store: tabB.store });
+        await tabB.move(0, '5');
+        await tabA.move(0, '5');
+        await tabB.again();
+        assert.equal(tabB.sent[1].idempotency_key, tabB.sent[0].idempotency_key);
+        assert.equal(b.moves.length, 1, 'moved once across both tabs');
+        assert.doesNotMatch(tabB.$('w-banner').textContent, /Moved \$5\.00/, 'tab B does not say a move it did not make');
+        assert.match(tabB.$('w-banner').textContent, /Your last move to Alpha went through/);
     }
 
     console.log('wallet-transfer-key: all checks passed');

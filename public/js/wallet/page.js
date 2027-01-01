@@ -352,13 +352,17 @@
         const made = () => dropTransferKey(who, projectId, key);
         const name = () => (projects().find((p) => p.id === projectId) || {}).name || 'the project';
         try {
-            await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: key } });
+            const out = await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: key } });
+            // Billing replayed a move made earlier under this key (replay: true) and moved nothing now. The key outlives a
+            // reload and is shared with other tabs, so the person may have seen that move made and meant a new one: it is
+            // said as the earlier move, never as money moved now; the key is dropped, so the next press moves.
+            const replayed = !!(out && out.replay === true);
             made();
             $('w-transfer-dialog').close();
             const to = name();
             await load();
             // The move and its project are the account's that made it: not said on another account's page.
-            if (W.account() === who) banner(`Moved ${M.money(nano)} to ${to}.`);
+            if (W.account() === who) banner(replayed ? `Your last move to ${to} went through.` : `Moved ${M.money(nano)} to ${to}.`);
         } catch (e) {
             // A move under this key was made already (its answer was lost), so this one was not: nothing moved twice.
             if (e.status === 409 && ((e.body && e.body.code) || e.code) === 'billing.idempotency_key_reused') {
