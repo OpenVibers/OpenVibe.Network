@@ -317,9 +317,14 @@ const DEFAULT_GRANTS = [
     ['openre', 'live.openre.slot.bind', 'openvibe.live', []],
     // One chat with every outside platform (2027-01-01, contracts 0.524.0): a new OpenRestream worker asks Live to send the
     // one feed to it, so a deploy drops nobody's stream; OpenVibe.Chat reads the lines of a streamer's Twitch, Kick and
-    // YouTube chats there and hands over the lines it cleared to go out. Banning there (openre.chat.moderate) is not in it.
+    // YouTube chats there and hands over the lines it cleared to go out.
     ['openre', 'live.openre.feed.write', 'openvibe.live', []],
     ...['openre.chat.read', 'openre.chat.write'].map(c => ['chat', c, 'openvibe.openre', []]),
+    // Ban once (2027-01-01, a deliberate grant of its own): a ban, time-out or lift by a streamer or their channel moderator
+    // in OpenVibe.Chat also counts on Twitch and Kick. Chat always names the streamer (X-OV-Subject), only for a streamer who
+    // switched it on, never for staff acting alone; OpenRestream acts as the streamer's own connected account
+    // (OPENRE_CHAT_MODERATION there, Chat server/chat/ban-once.js).
+    ['chat', 'openre.chat.moderate', 'openvibe.openre', []],
     // Wave 16: Wiki publishes events, attaches Community discussion, cites Sources items, reads its Media.
     // Wiki (12-10): people's public names in a page's history (it stores only the subject; plan 10.2, UI note #238), and
     // its sharing notifications, whose token asked for both scopes and was refused ("not granted"), so no share,
