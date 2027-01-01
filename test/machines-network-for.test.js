@@ -58,6 +58,22 @@ async function open(machine, hold = new Map()) {
     const focused = () => p.sandbox.document.activeElement;
     return { p, card, box, button, offers, posts, tap, back, reads, focused, status: () => p.ids['mc-status'].textContent };
 }
+/** The page's timers, from now on, kept until `run` runs those still set (a cleared one never runs). */
+function clock(p) {
+    const due = new Map();
+    let n = 0;
+    p.sandbox.setTimeout = (fn, ms) => { due.set(++n, { fn, ms }); return n; };
+    p.sandbox.clearTimeout = (id) => { due.delete(id); };
+    return { run: () => { for (const [id, t] of [...due]) { due.delete(id); t.fn(); } }, pending: () => [...due.values()].map((t) => t.ms) };
+}
+/** Every sentence the page says from now on, in order. */
+function sayings(p) {
+    const out = [], st = p.ids['mc-status'];
+    let now = st.textContent;
+    Object.defineProperty(st, 'textContent', { get: () => now, set: (v) => { now = String(v); out.push(now); } });
+    return out;
+}
+const saveOf = (t, suffix) => t.box(suffix).parent.getAttribute('data-save');
 
 (async () => {
     // ── An older Bot: no switch for the connection, and lending saves at once as before ──
@@ -97,6 +113,7 @@ async function open(machine, hold = new Map()) {
         // Asked again, and Turn on both: each saves, and the connection's switch now says everybody's jobs.
         await t.tap(t.box('lend'), true);
         assert.strictEqual(offer.hidden, false);
+        const said = sayings(t.p);
         t.card.all((n) => n.tagName === 'BUTTON' && n.textContent === 'Turn on both' && n.parent.parent === offer)[0].click();
         await flush();
         assert.strictEqual(offer.hidden, true);
@@ -106,6 +123,8 @@ async function open(machine, hold = new Map()) {
         ], 'both, in one press');
         assert.strictEqual(t.box('lend').checked, true);
         assert.strictEqual(t.box('net').checked, true);
+        assert.ok(said.includes('Saved. ov-node-01 lends browsers to other people\u2019s agents.'), 'both on: it lends, with no wait');
+        assert.ok(!said.some((w) => /once its internet connection/.test(w)), said.join(' | '));
         assert.match(t.card.textContent, /Its internet connection: for everybody\u2019s jobs/);
         assert.doesNotMatch(t.card.textContent, /only for your own jobs/);
 
@@ -190,11 +209,53 @@ async function open(machine, hold = new Map()) {
         ]);
         assert.strictEqual(t.focused(), t.box('lend'));
 
-        // The held jobs save lands on the new row and says it saved.
+        // The held jobs save lands on the new row and says it saved, then the badge goes.
+        const c = clock(t.p);
         hold.get('shared-jobs')();
         await flush();
         assert.strictEqual(t.box('jobs').checked, true);
         assert.strictEqual(t.box('jobs').parent.getAttribute('data-save'), 'saved');
+        c.run();
+        assert.strictEqual(saveOf(t, 'jobs'), '', 'still pending at the redraw: Saving, then Saved, then gone');
+    }
+    // saved-before-redraw: Jobs On saved just before the read at 10 s that draws the rows again (Bot now says owner, and
+    // another tab turned Jobs off): the replacement shows "Saved" only until the old row's badge would have gone.
+    {
+        const machine = giver({ shared_jobs: false });
+        const t = await open(machine);
+        const c = clock(t.p);
+        await t.tap(t.box('jobs'), true);
+        assert.strictEqual(saveOf(t, 'jobs'), 'saved');
+        assert.deepStrictEqual(c.pending(), [2600], 'one badge, gone in 2.6 s');
+        const oldJobs = t.box('jobs');
+        machine.controls.network_for = 'owner';
+        machine.controls.shared_jobs = false;   // another tab
+        await t.back(10000);
+        assert.notStrictEqual(t.box('jobs'), oldJobs, 'the rows were drawn again');
+        assert.strictEqual(t.box('jobs').checked, false, 'off, as the other tab left it');
+        assert.deepStrictEqual(c.pending(), [2600], 'the same expiry, not a new one');
+        c.run();
+        assert.strictEqual(saveOf(t, 'jobs'), '', 'no "Saved" left on the replacement once its time is up');
+        assert.doesNotMatch(t.box('jobs').parent.textContent, /Saved/);
+        // A later save on the replacement has a badge of its own, which goes in its turn.
+        await t.tap(t.box('jobs'), true);
+        assert.strictEqual(saveOf(t, 'jobs'), 'saved');
+        c.run();
+        assert.strictEqual(saveOf(t, 'jobs'), '');
+    }
+    // No support change: the same rows, and the badge goes on its own.
+    {
+        const machine = giver({ network_for: 'owner', shared_jobs: false });
+        const t = await open(machine);
+        const c = clock(t.p);
+        await t.tap(t.box('jobs'), true);
+        const jobs = t.box('jobs');
+        machine.controls.shared_jobs = false;
+        await t.back(10000);
+        assert.strictEqual(t.box('jobs'), jobs, 'not drawn again');
+        assert.strictEqual(saveOf(t, 'jobs'), 'saved');
+        c.run();
+        assert.strictEqual(saveOf(t, 'jobs'), '');
     }
     // Owner → old: the switch and the offers go; the focus on an open offer goes back to its switch, which saves directly.
     {
@@ -233,6 +294,32 @@ async function open(machine, hold = new Map()) {
         const u = await open(giver({ network_for: 'everyone' }));
         await u.tap(u.box('jobs'), true);
         assert.strictEqual(u.status(), 'Saved. ov-node-01 runs other people’s coding tasks, agents and tools.');
+    }
+    // ── Lending that saves after the connection went back to your own jobs says it waits, as its note does ──
+    {
+        const machine = giver({ network_for: 'everyone' });
+        const hold = new Map([['shared-desks', null]]);
+        const t = await open(machine, hold);
+        await t.tap(t.box('lend'), true);   // saving, and its answer waits
+        await t.tap(t.box('net'), false);
+        assert.strictEqual(machine.controls.network_for, 'owner');
+        assert.match(t.status(), /^Saved\. Only your own jobs use the internet connection of ov-node-01\./);
+        hold.get('shared-desks')();
+        await flush();
+        assert.strictEqual(t.box('lend').checked, true);
+        assert.match(t.box('lend').parent.textContent, /Nobody borrows one now/);
+        assert.strictEqual(t.status(), 'Saved. ov-node-01 lends browsers to other people\u2019s agents once its internet connection is for everybody\u2019s jobs.');
+        // Desktops turned on through the offer while it is off say no wait: the connection is being turned on with them.
+        const said = sayings(t.p);
+        await t.tap(t.box('lend-desktops'), true);
+        t.card.all((n) => n.tagName === 'BUTTON' && n.textContent === 'Turn on both' && /-lend-desktops-offer-yes$/.test(n.getAttribute('id') || ''))[0].click();
+        await flush();
+        assert.strictEqual(machine.controls.network_for, 'everyone');
+        assert.ok(said.includes('Saved. ov-node-01 lends desktops to other people\u2019s agents.'), said.join(' | '));
+        // An older Bot, with no word on the connection: lending says no wait.
+        const u = await open(giver());
+        await u.tap(u.box('lend'), true);
+        assert.strictEqual(u.status(), 'Saved. ov-node-01 lends browsers to other people\u2019s agents.');
     }
     console.log('machines-network-for: ok');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -458,7 +458,11 @@ function mcRedrawOthers(s) {
     const field = mcOthersDrawn(s, () => mcForOthers(s.m));
     for (const r of s.others.rows) {
         const o = old.get(r.box.getAttribute('id'));
-        if (o) { r.asked = o.asked; r.state = o.state; }
+        if (!o) continue;
+        r.asked = o.asked;
+        // A "Saved" still shown goes when it would have on the row it replaces: its expiry moves over with it (review of
+        // #1965 on 43c287ba: the old row's timer cleared only the row no longer on the page).
+        if (o.state === 'saved' && o.saved) { r.state = 'saved'; r.saved = o.saved; r.timer = o.timer; o.saved = null; }
     }
     was.field.replaceWith(field);
     if (focusId === null) return;
@@ -481,7 +485,7 @@ function mcPaint(s) {
         if (r.parts.some((p) => s.want.has(p))) { r.asked = true; state = r.parts.some((p) => s.again.has(p)) ? 'again' : 'saving'; }
         else if (st.unsure.length) { r.asked = false; state = 'unsure'; }
         else if (why) { r.asked = false; state = 'failed'; }
-        else if (r.asked) { r.asked = false; state = 'saved'; mcSay(r.said(st.all)); clearTimeout(r.timer); r.timer = setTimeout(() => mcMark(r, 'saved', ''), 2600); }
+        else if (r.asked) { r.asked = false; state = 'saved'; mcSay(r.said(st.all)); mcSavedFor(s, r); }
         else if (r.state === 'saved') state = 'saved';
         mcMark(r, null, state);
         if (st.mixed && !r.parts.some((p) => s.want.has(p))) r.row.setAttribute('data-mixed', '');
@@ -505,6 +509,17 @@ function mcPaint(s) {
     const on = mcOnNow(s.m);
     if (s.chips) s.chips.replaceChildren(...(on.length ? on.map((t) => mcEl('span', 'mc-role-chip', [t])) : [mcEl('span', 'mc-role-chip is-empty', ['Nothing turned on yet'])]));
     if (s.tabs) for (const side of ['you', 'others']) s.tabs.count(side, s.rows.filter((r) => r.side === side && r.box.checked).length + (side === 'others' && ((s.m.controls || {}).ai || {}).offered ? 1 : 0));
+}
+/** "Saved" beside a row for 2.6 s; it clears the row that holds it by then, which a redraw may have replaced. */
+function mcSavedFor(s, r) {
+    clearTimeout(r.timer);
+    const mark = r.saved = {};
+    r.timer = setTimeout(() => {
+        const now = s.rows.find((x) => x.saved === mark);
+        if (!now) return;
+        now.saved = null;
+        mcMark(now, 'saved', '');
+    }, 2600);
 }
 /** How one row's save goes, beside its switch (only from the state `from`, when one is given). */
 function mcMark(r, from, state) {
@@ -705,6 +720,8 @@ function mcForOthers(m) {
                 labels: ['Its internet connection: only for your own jobs', 'Its internet connection: for everybody\u2019s jobs'] } }));
     }
     const waits = 'Nobody borrows one now: its internet connection is only for your own jobs.';
+    // Lending saved while the connection is (or is being turned) only for your own jobs says it waits, as its note does.
+    const lends = (what) => () => `lends ${what} to other people\u2019s agents${net && !mcWants(mcSaver(m), 'sw:network-for') ? ' once its internet connection is for everybody\u2019s jobs' : ''}.`;
     const asks = (what) => `Lending ${what} needs its internet connection for everybody\u2019s jobs too: their visits go out through it, and sites they open see its address.`;
     if (c.computer) {
         const desk = c.desk || {};
@@ -712,13 +729,13 @@ function mcForOthers(m) {
         put(mcRow(`mc-${m.id}-lend`, 'fa-people-arrows', 'Lend browsers to other people’s agents',
             'Agents that other people run may borrow a browser here, each one locked in its own box that reaches only the public internet, never your home network. Their visits go out through this computer\u2019s internet connection, so the websites they open see its address.',
             false, null,
-            { saves: { ...saves('shared-desks', 'lends browsers to other people’s agents.', 'no longer lends browsers.'), ...needs(waits, asks('browsers')) }, disabled: !can && !c.shared_desks, hint: can ? (desk.max ? `Up to ${desk.max} browsers at once, yours and theirs together.` : '') : 'This computer keeps no locked box for each browser, so it cannot lend them. Set it up again with: openvibe-link install --desk-host --shared' }));
+            { saves: { ...saves('shared-desks', lends('browsers'), 'no longer lends browsers.'), ...needs(waits, asks('browsers')) }, disabled: !can && !c.shared_desks, hint: can ? (desk.max ? `Up to ${desk.max} browsers at once, yours and theirs together.` : '') : 'This computer keeps no locked box for each browser, so it cannot lend them. Set it up again with: openvibe-link install --desk-host --shared' }));
         // A whole desktop (2026-11-14, Link v0.65.0): a screen, a browser and a terminal, for agents that work a computer.
         const canDesktop = can && Array.isArray(desk.kinds) && desk.kinds.includes('desktop');
         put(mcRow(`mc-${m.id}-lend-desktops`, 'fa-tv', 'Lend desktops to other people\u2019s agents',
             'Agents that other people run may borrow a whole desktop here (a screen, a browser and a terminal), each locked in its own box that reaches only the public internet, never your home network. Their visits go out through this computer\u2019s internet connection, so the websites they open see its address.',
             false, null,
-            { saves: { ...saves('shared-desktops', 'lends desktops to other people\u2019s agents.', 'no longer lends desktops.'), ...needs(waits, asks('desktops')) }, disabled: !canDesktop && !c.shared_desktops, hint: canDesktop ? (desk.max ? `A desktop counts as a whole desk: up to ${desk.max} at once.` : '') : 'This computer lends no desktops yet. Set it up again with: openvibe-link install --desk-host --shared --desktops' }));
+            { saves: { ...saves('shared-desktops', lends('desktops'), 'no longer lends desktops.'), ...needs(waits, asks('desktops')) }, disabled: !canDesktop && !c.shared_desktops, hint: canDesktop ? (desk.max ? `A desktop counts as a whole desk: up to ${desk.max} at once.` : '') : 'This computer lends no desktops yet. Set it up again with: openvibe-link install --desk-host --shared --desktops' }));
         const ai = c.ai || {};
         if (ai.available) {
             field.append(mcEl('p', `mc-status-line${ai.offered ? ' is-on' : ''}`, [mcIcon(ai.offered ? 'fa-circle-check' : 'fa-circle'), ' ',
