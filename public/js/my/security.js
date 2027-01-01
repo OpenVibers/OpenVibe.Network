@@ -476,7 +476,7 @@ async function loadSignInMethods() {
                         : '<span class="svc-status" title="Set a password or link another app that works first">Your only working way in</span>';
             return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
                 <span class="svc-icon">${signInGlyph(p.id)}</span>
-                <div><div class="svc-name">${name}</div><div class="svc-user">${who}${down}</div></div>
+                <div class="svc-text"><div class="svc-name">${name}</div><div class="svc-user">${who}${down}</div>${inChatsSwitch(p.id, st)}</div>
                 ${remove}</div>`;
         }).join('');
         el.innerHTML = rows + (known ? '' : unread);
@@ -499,9 +499,28 @@ function drawConnectedAccounts(list, apps) {
             : `<button class="btn" type="button" onclick="linkSignInApp('${esc(p.id)}')">Link ${name}</button>`;
         return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
             <span class="svc-icon">${signInGlyph(p.id, st.icon)}</span>
-            <div><div class="svc-name">${name}</div><div class="svc-user">${who}</div></div>
+            <div class="svc-text"><div class="svc-name">${name}</div><div class="svc-user">${who}</div>${inChatsSwitch(p.id, st)}</div>
             ${act}</div>`;
     }).join('');
+}
+// Known in stream chats (a linked Twitch, Kick, YouTube or Discord only; in_chats is there only for those): off until the
+// person turns it on. On, a stream's chat shows what they write there as them, with their look; off, it is a name only.
+function inChatsSwitch(id, st) {
+    if (!st || typeof st.in_chats !== 'boolean') return '';
+    return `<button type="button" role="switch" class="in-chats" aria-checked="${st.in_chats ? 'true' : 'false'}" data-provider="${esc(id)}" onclick="setInChats(this)"
+        title="On: in a stream's chat, what you write with this account shows as you, with your look. Off: only its name.">
+        <span class="track" aria-hidden="true"></span><span>Show as me in stream chats</span></button>`;
+}
+async function setInChats(btn) {
+    const on = btn.getAttribute('aria-checked') !== 'true';
+    btn.disabled = true;
+    try {
+        const out = await apiFetch('/api/auth/connect/' + encodeURIComponent(btn.dataset.provider) + '/in-chats', { method: 'PUT', body: JSON.stringify({ on }) });
+        btn.setAttribute('aria-checked', out.in_chats ? 'true' : 'false');
+        toast(out.in_chats ? 'Stream chats now show this account as you.' : 'Stream chats now show only its name.', 'success');
+    } catch (err) {
+        toast(err.message || 'That was not saved. Try again.', 'error');
+    } finally { btn.disabled = false; }
 }
 function linkSignInApp(id) {
     // A full navigation, not a fetch: the provider's own page has to be shown, and it comes back to /my.

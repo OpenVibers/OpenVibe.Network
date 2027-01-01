@@ -58,6 +58,23 @@ The token is 32 random bytes, base64url (43 characters); the code is six digits 
 - `DELETE /api/v1/me/chat-apps/:app` — removes the person's own link (`telegram`, `discord` or
   all Slack workspaces for `slack`); `404` when there is none.
 
+## Known in stream chats (`/internal/identity/chatters`, `svc:chat` only)
+
+A different link from the one above: a person's Twitch, Kick, YouTube or Discord account linked through that place's
+own sign-in (Connected accounts on `/my`) may tell Chat "this chatter is me", so the lines they write in a relayed
+stream chat wear their OpenVibe look. It is **off** for every link (`linked_accounts.in_chats_at` is NULL, migration
+**0201**) until the person turns "Show as me in stream chats" on for that one account; linking another account of the
+same place in its stead turns it off again, and unlinking removes it.
+
+| Call | What it does |
+|---|---|
+| `PUT /api/auth/connect/:id/in-chats` `{ on }` | the person's own switch (session); `404 not_linked`, `404 not_a_chat` for any other place; an audit row `signin_in_chats` |
+| `POST /internal/identity/chatters` `{ platform, ids }` | `{ people: { "<the place's id>": "usr_…" } }`: only ids whose person turned it on, on a live, unbanned account; at most 100 ids |
+
+Only the place's own account id is matched, never a name. A link that is off answers like no link at all, so Chat
+cannot tell who linked what. `GET /api/auth/connect/apps/status` carries `in_chats` (true or false) on those four
+places when they are linked.
+
 ## Configuration
 
 - The `chat` OAuth client on Network holds `identity.subject.resolve` on `openvibe.network`
