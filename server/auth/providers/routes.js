@@ -10,6 +10,7 @@
  *   GET  /api/auth/connect/:id/status            the person's own link state for this provider
  *   POST /api/auth/connect/:id/link              start a link (a session is required)
  *   DELETE /api/auth/connect/:id/link            unlink, unless it is the last way in
+ *   PUT  /api/auth/connect/:id/in-chats          { on }: a linked Twitch, Kick, YouTube or Discord is known in stream chats
  *   GET  /api/auth/discord/link                  the old Discord path, kept as an alias of the sign-in start
  *   GET  /api/auth/discord/callback              and its callback
  *
@@ -33,6 +34,7 @@ const subjects = require('../../identity/subjects');
 const usernames = require('../../identity/usernames');
 const policyOf = require('../../identity/username-policy');
 const { transliterate } = require('../../identity/transliterate');
+const inChatsOf = require('../../identity/in-chats');
 
 // A sentinel that bcrypt never matches: an account made by a provider has no password until the person sets one.
 const NO_PASSWORD = '!provider';
@@ -220,7 +222,8 @@ async function link(db, userId, providerId, identity) {
     const mine = await db.prepare('SELECT service_user_id FROM linked_accounts WHERE user_id = ? AND service = ?').get(userId, providerId);
     const handle = String(identity.username || identity.display_name || '').slice(0, 100);
     if (mine) {
-        await db.prepare('UPDATE linked_accounts SET service_user_id = ?, service_username = ?, linked_at = ov_now(), last_used_at = ov_now() WHERE user_id = ? AND service = ?')
+        // Another account of the same place: "known in stream chats" was said of the old one, so it starts off again.
+        await db.prepare('UPDATE linked_accounts SET service_user_id = ?, service_username = ?, linked_at = ov_now(), last_used_at = ov_now(), in_chats_at = NULL WHERE user_id = ? AND service = ?')
             .run(identity.provider_user_id, handle, userId, providerId);
         return { ok: true, replaced: mine.service_user_id };
     }
@@ -382,7 +385,10 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
             const ids = [...offered, ...presets.PROVIDERS.filter((p) => mine.includes(p.id) && !offered.includes(p.id)).sort((a, b) => a.rank - b.rank).map((p) => p.id)];
             const apps = {};
             for (const id of ids) {
-                const linked = await db.prepare('SELECT service_user_id, service_username, linked_at, last_used_at FROM linked_accounts WHERE user_id = ? AND service = ?').get(req.user.id, id);
+                const linked = await db.prepare('SELECT service_user_id, service_username, linked_at, last_used_at, in_chats_at FROM linked_accounts WHERE user_id = ? AND service = ?').get(req.user.id, id);
+                // Known in stream chats: only for a linked place Chat relays (true/false), otherwise not there at all.
+                const inChats = linked && inChatsOf.isPlatform(id) ? { in_chats: linked.in_chats_at != null } : {};
+                if (linked) delete linked.in_chats_at;
                 const p = presets.BY_ID.get(id);
                 const linkOnly = !presets.signsIn(p);
                 apps[id] = {
@@ -396,6 +402,7 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
                     // Whether this one can be unlinked: some other way in that works today has to stay (a password,
                     // a passkey, or a second linked app confirmed usable now).
                     can_unlink: !!linked && (linkOnly || canRemove(w, id)),
+                    ...inChats,
                 };
             }
             if (only) {
@@ -600,6 +607,21 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         return res.json({ ok: true, unlinked: true });
     }
     r.delete('/:id/link', requireAuth, (req, res) => unlink(req, res, String(req.params.id || '').toLowerCase()));
+
+    // ── Known in stream chats: the person's own switch for one linked account (server/identity/in-chats.js) ──
+    r.put('/:id/in-chats', requireAuth, express.json({ limit: '1kb' }), async (req, res, next) => {
+        try {
+            const id = String(req.params.id || '').toLowerCase();
+            res.set('Cache-Control', 'no-store');
+            if (!inChatsOf.isPlatform(id)) return res.status(404).json({ ok: false, error: 'Only a Twitch, Kick, YouTube or Discord account can be known in stream chats', code: 'not_a_chat' });
+            if (typeof (req.body || {}).on !== 'boolean') return res.status(400).json({ ok: false, error: 'Say on: true or on: false', code: 'bad_request' });
+            const db = dbOf(req);
+            const out = await inChatsOf.setShown(db, req.user.id, id, req.body.on);
+            if (!out) return res.status(404).json({ ok: false, error: 'Link that account first', code: 'not_linked' });
+            await audit(db, 'signin_in_chats', { userId: req.user.id, provider: id, outcome: out.in_chats ? 'on' : 'off' });
+            return res.json({ ok: true, ...out });
+        } catch (err) { return next(err); }
+    });
 
     // ── The owner's "verify": one cheap read of the provider's own endpoints with the stored keys ──
     // Owner only: it names the provider's endpoints and makes an outbound call, which is a diagnostic for the person

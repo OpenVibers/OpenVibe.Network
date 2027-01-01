@@ -49,6 +49,8 @@ function ownSourceSystem(req, res, next) {
 router.use(requireServiceToken);
 require('../levels/routes').internalRoutes(router, principals);
 router.use('/chat-app-links', principals.guard('identity.subject.resolve'), require('../chat-apps/links').internalRouter());
+// Which relayed chatters are known: only linked accounts their person turned "known in stream chats" on for, Chat only.
+router.use('/identity/chatters', principals.guard('identity.subject.resolve'), require('../identity/in-chats').internalRouter());
 // Identity lookups accept a service token with identity.subject.resolve (or the key, as before).
 router.get('/identity/resolve', principals.guard('identity.subject.resolve'));
 router.post('/identity/resolve-batch', principals.guard('identity.subject.resolve', { allowCouponsQa: true }));
@@ -100,6 +102,7 @@ router.post('/link-account', principals.guard('identity.subject.resolve', { ownA
         INSERT INTO linked_accounts (user_id, service, service_user_id, service_username, linked_at)
         VALUES (?, ?, ?, ?, ov_now())
         ON CONFLICT(user_id, service) DO UPDATE SET
+            in_chats_at = CASE WHEN linked_accounts.service_user_id = excluded.service_user_id THEN linked_accounts.in_chats_at END,
             service_user_id = ?,
             service_username = ?,
             linked_at = ov_now()
