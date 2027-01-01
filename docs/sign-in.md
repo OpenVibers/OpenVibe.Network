@@ -152,6 +152,11 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   it is kept in the process's memory for that visit and that account only, ten minutes at most, never in a row, an
   event, a log line or another answer. With `staff`, `/admin/names-preview` shows staff the same screen with real
   names held for nobody (`GET /api/auth/names/preview`).
+  Sign-up by e-mail shows the same cards above the form (`signupNames`; `GET /api/auth/username/policy` says
+  `names_dealt: true` only when on): the three are dealt and held for the visit, the name field takes the front card's
+  name until the person types in it, and its small picture draws whatever it holds; the form itself is unchanged. A
+  dealt name kept at sign-up is made up, so it gets the one change; a typed one does not. `names-first.js` is loaded
+  only by a page that shows cards: off, the sign-in page loads nothing of them.
   A **verified email that matches an existing account never
   links or merges**: the person is sent back to `/login` with "This email has an OpenVibe account: sign in to it, then
   link <provider>" (ADR-029).

@@ -45,7 +45,12 @@ function options(req, mode) {
 }
 function personal(requireAuth) {
     const r = express.Router();
-    r.get('/policy', (_req, res) => res.json(names.publicFields));
+    // names_dealt: the sign-up form deals its cards (name-deal.js, switch on); absent, the form is exactly as before.
+    r.get('/policy', async (req, res) => {
+        let dealt = false;
+        try { dealt = await require('./name-deal').mode(req.app.locals.db) === 'on'; } catch { /* the form as before */ }
+        res.json(dealt ? { ...names.publicFields, names_dealt: true } : names.publicFields);
+    });
     r.use(requireAuth, guard);
     r.get('/', route(async (req, db) => {
         await ensureUserSubject(db, req.user);

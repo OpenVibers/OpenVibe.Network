@@ -1,10 +1,13 @@
 'use strict';
 /**
  * names-first.js — the cards after a first sign-in (item 124): three names that are already alive, one tap sets it.
- * login.js calls firstNames(done) for /login?names=first (a new account made by a provider sign-in) and for the staff
- * preview at /admin/names-preview. The cards are openvibe-shared's (names.js, name-art.js, name-cards.js), loaded only
- * here; when they, or the account's cards (GET /api/auth/names/first), cannot be had, the page goes on at once, as today.
+ * login.js loads this file only when it shows cards (withNames) and calls firstNames(done) for /login?names=first (a
+ * new account made by a provider sign-in) and for the staff preview at /admin/names-preview. The cards are
+ * openvibe-shared's (names.js, name-art.js, name-cards.js), loaded only here; when they, or the account's cards
+ * (GET /api/auth/names/first), cannot be had, the page goes on at once, as today.
  * Tapping a name renames the account through the ordinary rename (POST /api/auth/username); closing keeps the first.
+ * signupNames(field) draws the same cards above the sign-up form by e-mail (login.js, when the username policy says
+ * names_dealt): the name field is filled from them and stays the person's own to type in.
  */
 const NAMES_SHARED = ['/shared/names.js', '/shared/name-art.js', '/shared/name-cards.js'];
 
@@ -21,7 +24,8 @@ function namesToken() {
 async function namesApi(path, { method = 'GET', body } = {}) {
     const res = await fetch(API_BASE + path, {
         method, credentials: 'same-origin',
-        headers: { Authorization: 'Bearer ' + namesToken(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        // Sign-up has no session yet: no header rather than an empty one.
+        headers: { ...(namesToken() ? { Authorization: 'Bearer ' + namesToken() } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
     });
     const data = await res.json().catch(() => ({}));
@@ -93,4 +97,48 @@ async function firstNames(done, { preview = false } = {}) {
         if (preview) return say('This is a preview: closing would keep the first name.');
         if (!cards || !cards.close()) done();
     };
+}
+
+/**
+ * The cards at sign-up by e-mail: three names dealt and held for this visit (POST /api/auth/names/deal) above the form.
+ * The name field takes the front card's name until the person types in it (or the browser fills it), and the small
+ * picture in the field draws whatever it holds. The rest of the form is untouched: its order, autofill, the address
+ * check, its errors. Nothing is loaded before the form is opened; when the cards cannot be had, the form is as before.
+ */
+let signupStarted = false;
+async function signupNames(field) {
+    const box = document.getElementById('signup-names'), face = document.getElementById('register-face');
+    if (signupStarted || !box || !face || !field) return;
+    signupStarted = true;
+    const back = isOAuth ? params.get('redirect_uri') : requestedReturn();
+    const dealNow = () => namesApi('/api/auth/names/deal', { method: 'POST', body: { return: back || undefined, offset: -new Date().getTimezoneOffset() } });
+    let first;
+    try {
+        [first] = await Promise.all([dealNow(), NAMES_SHARED.reduce((p, src) => p.then(() => namesScript(src)), Promise.resolve())]);
+    } catch { return; }
+    if (!window.OVNameCards || !window.OVNameArt || !Array.isArray(first.names) || !first.names.length) return;
+    let follows = !field.value;
+    const draw = () => {
+        const name = field.value.trim();
+        face.hidden = !name;
+        field.parentElement.classList.toggle('has-face', !!name);
+        if (name) OVNameArt.mount(face, name, { size: 32, still: true });
+    };
+    const fill = (name) => { if (name && field.value !== name) { field.value = name; draw(); } };
+    const cards = OVNameCards.mount(box, {
+        hello: 'Which name is you?',
+        cards: first.names,
+        // "I'm VelvetComet": the name is in the field, and on to the next one.
+        onPick: (name) => { follows = true; fill(name); document.getElementById('register-email')?.focus(); },
+        onAgain: async () => (await dealNow()).names || [],
+    });
+    if (!cards) return;
+    box.hidden = false;
+    // A card brought forward (a tap, the arrows, a swipe, a new deal) fills the field while it follows the cards.
+    box.addEventListener('pointerdown', (e) => { if (e.target.closest('.ovnc-card, .ovnc-again')) follows = true; }, true);
+    box.addEventListener('keydown', (e) => { if (e.target.closest('.ovnc-card')) follows = true; }, true);
+    new MutationObserver(() => { if (follows) fill(cards.name()); })
+        .observe(box, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-checked'] });
+    field.addEventListener('input', () => { follows = false; draw(); });
+    if (follows) fill(first.names[0].name); else draw();
 }

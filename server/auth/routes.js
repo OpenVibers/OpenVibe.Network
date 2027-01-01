@@ -169,9 +169,13 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
                 VALUES (?, ?, ?, ?, '#8b5cf6', ?, ?) RETURNING *
             `).get(usernames.canonical(username), email || null, passwordHash, username, subjects.newUserSubjectId(), subjects.isTestUsername(username) ? 1 : 0);
             await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(created.id);
-            if (await nameDeal.mode(db) !== 'off' && !await nameDeal.take(db, visit, username, nameDeal.addressOf(req))) {
+            const dealing = await nameDeal.mode(db) !== 'off';
+            // A name the form dealt to this visit and kept is one we made up: its one change stays open (made-up.js).
+            const dealtHere = dealing && await nameDeal.heldFor(db, visit, username);
+            if (dealing && !await nameDeal.take(db, visit, username, nameDeal.addressOf(req))) {
                 throw Object.assign(new Error('Name held for another visit'), { code: '23505' });
             }
+            if (dealtHere) await require('../identity/made-up').offer(db, created.id);
             return created;
         }, { retries: 1 }); // only the committed account can receive the welcome/verification notices
     } catch (e) {

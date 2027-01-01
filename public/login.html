@@ -128,9 +128,12 @@
         <!-- Register Form -->
         <div class="form-panel" id="panel-register">
             <div class="message" id="register-msg"></div>
+            <!-- Names dealt at sign-up (js/names-first.js signupNames, switch names_dealt on): three cards, the field below follows. -->
+            <div class="signup-names" id="signup-names" hidden></div>
             <form id="register-form" onsubmit="handleRegister(event)" novalidate>
                 <div class="field">
                     <label for="register-username">Username</label>
+                    <span class="signup-face" id="register-face" aria-hidden="true" hidden></span>
                     <input id="register-username" type="text" name="username" placeholder="Choose a username" required autocapitalize="none" spellcheck="false" autocomplete="username" aria-describedby="register-username-rule">
                     <small class="panel-note" id="register-username-rule">Use letters, digits and underscores. You can edit capitalization later.</small>
                 </div>
@@ -219,7 +222,6 @@
 <script src="/js/passkeys.js" defer></script>
 <script src="/js/username-input.js" defer></script>
 <script src="/js/email-check.js" defer></script>
-<script src="/js/names-first.js" defer></script>
 <script src="/js/login.js" defer></script>
   <script src="/js/account-safety.js" defer></script>
   <script src="/shared/ov-mark.js" async></script>

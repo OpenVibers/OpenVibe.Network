@@ -333,3 +333,15 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .names-close{display:flex;justify-content:center;width:100%;min-height:44px;margin-top:4px;background:none;border:0;font-size:14px}
 @media (max-width:480px){.login-card:has(#panel-names.active){padding:28px 16px}}
 #panel-names .ovnc-acts{background:var(--bg-card)}
+
+/* The cards at sign-up (js/names-first.js signupNames): smaller, above the form; the field's picture draws its name. */
+.signup-names{margin:0 0 12px}
+.signup-names[hidden]{display:none}
+.signup-names .ovnc-card{width:min(46cqi,190px)}
+.signup-names .ovnc-hello{font-size:1.1rem}
+.signup-names .ovnc-acts{position:static;background:none;padding:4px 0}
+.signup-names .ovnc-keep{display:none}
+.signup-face{position:absolute;z-index:1;left:8px;top:27px;width:32px;height:32px;border-radius:50%;overflow:hidden;pointer-events:none}
+.signup-face[hidden]{display:none}
+.signup-face svg{display:block;width:100%;height:100%}
+.field.has-face input{padding-left:50px}

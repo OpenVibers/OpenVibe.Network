@@ -174,6 +174,13 @@ async function take(db, visit, name, address) {
     return true;
 }
 
+/** Whether `name` is one of the live names dealt to this visit (before take() makes it the account's). */
+async function heldFor(db, visit, name) {
+    if (!visit) return false;
+    return !!await db.prepare(`SELECT 1 FROM name_holds WHERE name_key = ? AND visit_hash = ? AND held_until > ${CLOCK_SQL}`)
+        .get(String(name).toLowerCase(), visit);
+}
+
 /**
  * POST /api/auth/names/deal { return?, offset? } → { names, held_until }: three names held for this visit. Off: 404, as
  * if it did not exist. Staff: a staff session only. `return` is the address the sign-in goes back to (its site's words).
@@ -221,5 +228,5 @@ function router(requireAuth) {
     return r;
 }
 
-module.exports = { router, COOKIE, HOLD_MS, DEALS_PER_VISIT, HELD_PER_ADDRESS, LimitError, library, mode, allowed, visitOf, addressOf, siteOf, sweep, deal, take,
+module.exports = { router, COOKIE, HOLD_MS, DEALS_PER_VISIT, HELD_PER_ADDRESS, LimitError, library, mode, allowed, visitOf, addressOf, siteOf, sweep, deal, take, heldFor,
     rememberFirst, firstOf, release };

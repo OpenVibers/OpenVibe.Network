@@ -15,6 +15,12 @@ async function dismiss(db, userId) {
     return r.changes > 0;
 }
 
+/** A name we made up (a dealt name kept at sign-up): its one change within 30 days, in the account's transaction. */
+async function offer(db, userId) {
+    await db.prepare(`INSERT INTO username_made_up (user_id, made_at, offer_until)
+        VALUES (?, ${CLOCK_SQL}, ${CLOCK_SQL} + ?::bigint) ON CONFLICT (user_id) DO NOTHING`).run(userId, DAYS * 86400000);
+}
+
 /**
  * An account a provider sign-in named after the provider before names were read from the person's own (no password,
  * a provider's or company's name like google3) gets the same offer at its next visit, and one notice in the bell,
@@ -40,4 +46,4 @@ async function offerProviderNamed(db, user) {
     });
 }
 
-module.exports = { DAYS, dismiss, offerProviderNamed };
+module.exports = { DAYS, dismiss, offer, offerProviderNamed };
