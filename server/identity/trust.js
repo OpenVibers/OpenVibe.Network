@@ -84,7 +84,7 @@ async function trustSignals(db, subjectId, { now = Date.now() } = {}) {
     if (!user || user.deleted_at) return null;
     const born = createdMs(user.created_at);
     const ageMs = Math.max(0, now - born);
-    const linked = await db.prepare('SELECT COUNT(*) AS n FROM linked_accounts WHERE user_id = ?').get(user.id);
+    const linked = await db.prepare('SELECT COUNT(*) AS n FROM linked_accounts WHERE user_id = ? AND proof IS NULL').get(user.id);
     const passkey = await db.prepare("SELECT 1 AS ok FROM locker_key_backups WHERE subject = ? AND kind = 'passkey' LIMIT 1").get(subjectId);
     const seen = user.last_seen ? createdMs(user.last_seen) : null;
     const active30 = ageMs >= 30 * DAY && seen != null && now - seen <= 30 * DAY;
