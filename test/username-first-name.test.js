@@ -35,7 +35,7 @@ const name = (display_name, username = null) => providers.suggestName({ username
         ['Han, which has no reading here', { display_name: '李小龙' }], ['the provider placeholder', { display_name: 'Google account' }],
         ['only underscores', { username: '____', display_name: '   ' }], ['a provider name', { username: 'Google', display_name: 'google' }],
         ['a provider name and a number', { display_name: 'Google8' }], ['a company name', { display_name: 'YouTube' }],
-        ['a site name', { display_name: 'RobotStreamer 2' }], ['our own name', { display_name: 'OpenVibe' }],
+        ['a site name', { display_name: 'Kick 2' }], ['our own name', { display_name: 'OpenVibe' }],
     ]) {
         for (const provider of ['google', 'discord', 'twitch', 'kick']) {
             const made = providers.suggestName(identity, provider);
@@ -48,7 +48,7 @@ const name = (display_name, username = null) => providers.suggestName({ username
 
     // ── usernames.policy refuses these names for everybody ──
     for (const refused of ['google', 'Google7', 'google31', 'GOOGLE9', 'google_12', 'g00gle', 'twitch', 'kick7', 'discord', 'github',
-        'apple', 'youtube', 'microsoft', 'steam_3', 'robotstreamer', 'openvibe', 'roblox1', 'facebook', 'x99']) {
+        'apple', 'youtube', 'microsoft', 'steam_3', 'openvibe', 'roblox1', 'facebook', 'x99']) {
         assert.equal(usernames.validation(refused), 'That username is unavailable.', refused);
     }
     for (const fine of ['Applesauce', 'kicker', 'googly_eyes', 'steamboat', 'vibe_k3x9', 'Ivan']) assert.equal(usernames.validation(fine), null, fine);

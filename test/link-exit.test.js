@@ -132,18 +132,32 @@ const accounts = require('../server/identity/account-data');
     await assert.rejects(egress.open(db, { ...req, link_id: spare.id }, now, { bot }), { code: 'egress.refused' }, 'only the exit the session was settled to');
 
     // ── Counted as it flows: reservations against the person's day and the exit's day ──
-    await assert.rejects(exits.reserve(db, spare.id, { session_id: session, bytes: 10 }, now), { code: 'egress.not_an_exit' });
-    for (const bytes of [0, -1, 1.5, '10', 67_108_865]) await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes }, now), { code: 'egress.invalid_bytes' });
-    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: `ses_${ids.ulid()}`, bytes: 10 }, now), { code: 'egress.refused' });
+    const stream = { id: 'stream-0001', host: 'example.org', port: 443 };
+    await assert.rejects(exits.reserve(db, spare.id, { session_id: session, bytes: 10, stream }, now, { bot }), { code: 'egress.not_an_exit' });
+    for (const bytes of [0, -1, 1.5, '10', 67_108_865]) await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes, stream }, now, { bot }), { code: 'egress.invalid_bytes' });
+    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: `ses_${ids.ulid()}`, bytes: 10, stream }, now, { bot }), { code: 'egress.refused' });
     const other = await mkSession('desk-other');
-    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: other, bytes: 10 }, now), { code: 'egress.refused' }, 'a session not settled to this exit');
+    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: other, bytes: 10, stream }, now, { bot }), { code: 'egress.refused' }, 'a session not settled to this exit');
+    // Bot is asked at every reservation, as at open(): an exit whose owner took its connection back carries no more
+    // bytes of a stream it already opened, and nothing is counted or logged.
+    const logged = () => db.prepare('SELECT COUNT(*) FROM link_exit_log WHERE session_id = ?').pluck().get(session).then(Number);
+    bot.lends = 'owner';
+    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes: 10, stream }, now, { bot }), { code: 'egress.exit_unavailable' }, 'its owner took the connection back');
+    bot.lends = 'everyone'; bot.official = false;
+    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes: 10, stream }, now, { bot }), { code: 'egress.exit_unavailable' }, 'no longer official');
+    bot.official = true; bot.down = true;
+    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes: 10, stream }, now, { bot }), { code: 'egress.exit_unavailable' }, 'Bot not answering');
+    bot.down = false;
+    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes: 10, stream }, now), { code: 'egress.exit_unavailable' }, 'no Bot to ask');
+    assert.equal(await db.prepare("SELECT COUNT(*) FROM link_exit_usage WHERE scope = 'person' AND holder = ?").pluck().get(person.subject_id).then(Number), 0, 'a refused reservation counts nothing');
+    assert.equal(await logged(), 0, 'and logs nothing');
     await set('link_exit_person_daily_bytes', 1000);
     await set('link_exit_daily_bytes', 1500);
-    assert.deepEqual(await exits.reserve(db, exitNode.id, { session_id: session, bytes: 600 }, now), { granted: 600, person_bytes_left: 400, exit_bytes_left: 900 });
-    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes: 401 }, now), { code: 'egress.daily_cap' });
+    assert.deepEqual(await exits.reserve(db, exitNode.id, { session_id: session, bytes: 600, stream }, now, { bot }), { granted: 600, person_bytes_left: 400, exit_bytes_left: 900 });
+    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes: 401, stream }, now, { bot }), { code: 'egress.daily_cap' });
     const usage = (scope, holder) => db.prepare('SELECT bytes FROM link_exit_usage WHERE scope = ? AND holder = ?').pluck().get(scope, holder);
     assert.deepEqual([Number(await usage('person', person.subject_id)), Number(await usage('exit', exitNode.id))], [600, 600], 'a refused reservation counts nothing');
-    await exits.reserve(db, exitNode.id, { session_id: session, bytes: 400 }, now);
+    await exits.reserve(db, exitNode.id, { session_id: session, bytes: 400, stream }, now, { bot });
     await refuses('daily_cap', 'the day is used: the next stream is refused');
     assert.equal((await route()).wait_reason, exits.WAIT_CAP, 'and the desk waits with the reason');
     await db.prepare('UPDATE link_egress_sessions SET expires_at = ? WHERE session_id = ?').run(now + 90_000_000, session);
@@ -152,10 +166,10 @@ const accounts = require('../server/identity/account-data');
     await set('link_exit_person_daily_bytes', 10_000);
     await db.prepare("UPDATE link_exit_usage SET bytes = 1500 WHERE scope = 'exit'").run();
     await refuses('exit_full', 'the exit\'s day is used');
-    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes: 1 }, now), { code: 'egress.exit_full' });
+    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes: 1, stream }, now, { bot }), { code: 'egress.exit_full' });
     assert.equal((await route()).mode, 'wait', 'a full exit is not offered');
     await db.prepare('UPDATE link_egress_sessions SET ended = true WHERE session_id = ?').run(session);
-    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes: 1 }, now), { code: 'egress.refused' }, 'an ended session reserves nothing');
+    await assert.rejects(exits.reserve(db, exitNode.id, { session_id: session, bytes: 1, stream }, now, { bot }), { code: 'egress.refused' }, 'an ended session reserves nothing');
 
     // ── The person's counts are in their export and go with the account; the exit's total names nobody ──
     const part = await accounts.networkPart(db, person.id);

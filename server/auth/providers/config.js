@@ -32,7 +32,10 @@ function schemaFor(baseUrl) {
     const properties = {};
     for (const p of [...presets.PROVIDERS].sort((a, b) => a.rank - b.rank)) {
         const redirect = presets.redirectUri(base(baseUrl), p.id);
-        const owner = { group: 'sign-in-apps', unlocks: `Sign in with ${p.name}`, get_it_at: presets.OWNER(p.id, p.name).get_it_at, get_it_how: presets.OWNER(p.id, p.name).get_it_how };
+        const owner = presets.OWNER(p.id, p.name);
+        const linkOnly = !presets.signsIn(p);
+        // A place people only link: its docs and what its own terms rule out, beside the redirect to copy.
+        const about = linkOnly ? ` It links ${p.name} to a person's account and never signs anyone in. Docs: ${p.docs}. Its terms: ${p.terms}` : '';
         for (const field of presets.fieldsOf(p)) {
             const secret = SECRET_FIELDS.has(field);
             // Test sits on the one row that stands for the app: its client id (Steam's Web API key is the only row a
@@ -43,7 +46,7 @@ function schemaFor(baseUrl) {
                 type: 'string',
                 title: `${p.name} ${TITLES[field] || field}`,
                 description: `${secret ? `The secret ${p.name} gave the OpenVibe app. It is sealed and never shown again. ` : ''}`
-                    + `Redirect URI to copy into the ${p.name} app: ${redirect}`,
+                    + `Redirect URI to copy into the ${p.name} app: ${redirect}${about}`,
                 'x-owner-input': testable ? { ...owner, test: true } : owner,
             };
         }
@@ -54,8 +57,10 @@ function schemaFor(baseUrl) {
         }
         properties[`${p.id}.enabled`] = {
             type: 'boolean',
-            title: `Sign in with ${p.name}`,
-            description: `Shows ${p.name} on the sign-in page when its keys are set. Off hides it without deleting the keys.`,
+            title: linkOnly ? `Link ${p.name}` : `Sign in with ${p.name}`,
+            description: linkOnly
+                ? `Offers ${p.name} under Connected accounts when its keys are set. Off hides it without deleting the keys.`
+                : `Shows ${p.name} on the sign-in page when its keys are set. Off hides it without deleting the keys.`,
             default: true,
             'x-owner-input': owner,
         };
@@ -122,6 +127,8 @@ function enabledProviders(store) {
         .filter((p) => isEnabled(store, p.id))
         .map((p) => ({
             id: p.id, name: p.name, rank: p.rank, kind: p.kind,
+            // false: linked under Connected accounts only, never a button on the sign-in page.
+            signin: presets.signsIn(p), group: p.group || null,
             icon: p.icon || { brand: null, icon: 'globe' },
             // Apple needs form_post; every other flow is a plain GET redirect.
             formPost: p.responseMode === 'form_post',
