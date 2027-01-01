@@ -117,8 +117,8 @@ const server = http.createServer(app);
             VALUES ('tev_01JDANASTREAM0001', ?, 2, 'scheduled', 'Dana builds', '2026-12-30T20:00:00.000Z', 'followers')`).run(dana.subject_id);
         // Linked accounts (plan-restream B1): metadata exported, credential never, and erased with the person.
         await db.prepare(`INSERT INTO connections (subject_id, platform, account_id, label, avatar, secret_enc, scopes, state)
-            VALUES (?, 'robotstreamer', 'rs-dana', 'Dana robot', NULL, 'k1.iv.tag.ciphertext-secret', '["chat"]', 'linked')`).run(dana.subject_id);
-        await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'robotstreamer', 'connections.use')").run(dana.subject_id);
+            VALUES (?, 'kick', 'kick-dana', 'Dana Kick', NULL, 'k1.iv.tag.ciphertext-secret', '["chat"]', 'linked')`).run(dana.subject_id);
+        await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'kick', 'connections.use')").run(dana.subject_id);
         // Live go-live notification bookkeeping (stream_live_announcements / stream_live_ends / stream_live_locks):
         // account-linked keys, display name and end time are part of the person's export and erasure.
         await db.prepare("INSERT INTO stream_live_announcements (streamer_key, stream_id, broadcast_id) VALUES (?, '501', '501')").run(String(dana.id));
@@ -199,8 +199,8 @@ const server = http.createServer(app);
         assert.strictEqual(JSON.parse(files['network/presence.json'])[0].status_text, 'Writing');
         assert.deepStrictEqual(JSON.parse(files['network/today_streams.json']).map((t) => [t.today_event_id, t.title]), [['tev_01JDANASTREAM0001', 'Dana builds']], 'kept Today versions are in the export');
         const exportedConns = JSON.parse(files['network/connections.json']);
-        assert.ok(Array.isArray(exportedConns) && exportedConns.some((c) => c.platform === 'robotstreamer' && c.account_id === 'rs-dana' && c.label === 'Dana robot'), 'connection metadata is exported');
-        assert.ok(Array.isArray(JSON.parse(files['network/connection_grants.json'])) && JSON.parse(files['network/connection_grants.json']).some((g) => g.site === 'live' && g.platform === 'robotstreamer'), 'connection grants are exported');
+        assert.ok(Array.isArray(exportedConns) && exportedConns.some((c) => c.platform === 'kick' && c.account_id === 'kick-dana' && c.label === 'Dana Kick'), 'connection metadata is exported');
+        assert.ok(Array.isArray(JSON.parse(files['network/connection_grants.json'])) && JSON.parse(files['network/connection_grants.json']).some((g) => g.site === 'live' && g.platform === 'kick'), 'connection grants are exported');
         const liveBookkeeping = JSON.parse(files['network/stream-live.json']);
         assert.ok(liveBookkeeping.announcements.some((a) => a.stream_id === '501' && a.broadcast_id === '501'), 'live announcement window is exported');
         assert.ok(liveBookkeeping.ends.some((e) => e.stream_id === '5900' && e.name === 'Dana Display' && e.duration_seconds === 42), 'live end proof is exported');

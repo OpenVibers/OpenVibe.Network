@@ -2,7 +2,7 @@
 /**
  * Linked accounts (connections) on OpenVibe.Network (plan-restream-accounts-1220 B1).
  *
- * A person keeps any number of outside accounts per platform (RobotStreamer, Twitch, Kick, YouTube, custom RTMP/SRT/
+ * A person keeps any number of outside accounts per platform (Twitch, Kick, YouTube, custom RTMP/SRT/
  * WHIP, …) here on their Network identity: account id, label, avatar, scopes, state and used timestamp, with the
  * credential stored only encrypted (AES-256-GCM under NETWORK_SECRETS_KEY, bound to subject/platform/account_id).
  * Secrets are write-only: no response, list or audit row ever returns one. Every view carries a bounded `status`
