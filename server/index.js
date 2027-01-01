@@ -1028,6 +1028,8 @@ app.use('/api/auth', require('./auth/email-verify').routes(requireAuth));
 app.use('/chat-apps', require('./chat-apps/links').pageRouter(requireAuth));
 // The account page's chat-app list and removal (the person's own links; no token is returned).
 app.use('/api/v1/me/chat-apps', rateLimit({ windowMs: 60_000, max: 60 }), require('./chat-apps/links').userRouter(requireAuth));
+// Linked Services by a one-time code: a profile elsewhere, proved by a code on it; never a way in (server/identity/code-links.js).
+app.use('/api/v1/me/code-links', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/code-links').router({ requireAuth }));
 
 // OAuth2 authorization endpoints (token issuance counted by grant type: server/observability.js).
 // The app limit is per address AND client (server/auth/oauth-limit.js); nginx keeps its own per-address zone.
@@ -1686,6 +1688,8 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
         } catch (e) { console.warn('[Modules] retired-owner sweep:', e.message); }
     };
     timers.push(setTimeout(sweepModules, 5 * 60 * 1000), setInterval(sweepModules, 24 * 60 * 60 * 1000));
+    // Profiles linked by a code: each looked up again about once a month, twenty an hour (server/identity/code-links.js).
+    timers.push(setInterval(() => require('./identity/code-links').recheck(db).catch((e) => console.warn('[Code links] recheck failed:', e.message)), 60 * 60 * 1000));
     // Exports past their deadline are built, archives past 7 days deleted, deletions past their 30-day grace carried out (ADR-033).
     const sweepAccountData = async () => {
         try {
