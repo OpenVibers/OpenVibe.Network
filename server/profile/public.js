@@ -411,7 +411,14 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         const body = await publicJson(`${spaceBase}/api/v1/people/${subject}/spaces`);
         return (Array.isArray(body.spaces) ? body.spaces : []).filter(s => s && typeof s.name === 'string'
             && typeof s.slug === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(s.slug)).slice(0, 8)
-            .map(s => ({ title: s.name.slice(0, 100), url: `${SPACE_SITE}/spaces/${s.slug}` }));
+            .map(s => {
+                const card = { title: s.name.slice(0, 100), url: `${SPACE_SITE}/spaces/${s.slug}` };
+                // The public Space feed already carries its immutable id. Keep the view ref for the renderer only.
+                if (typeof s.id === 'string' && /^spc_[0-9A-HJKMNP-TV-Z]{26}$/.test(s.id)) {
+                    Object.defineProperty(card, 'view', { value: `space:space:${s.id}` });
+                }
+                return card;
+            });
     }
 
     // The person's hosted websites (<name>.openvibe.website), live now: Space's public read (plan §AD.10 step 6).
@@ -638,7 +645,7 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
             const declined = String((req.headers && (req.headers.dnt || '')) || '') === '1' || String((req.headers && (req.headers['sec-gpc'] || '')) || '') === '1';
-            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, train, now: now() }));
+            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, train, now: now(), faces: await require('./faces').mode(db).catch(() => 'letters') }));
         } catch (err) { next(err); }
     }
 
@@ -737,7 +744,7 @@ function publicPlacesHtml(places, counted = false) {
     for (const video of (places.videos || []).filter((v) => v.url !== pinned)) cards.push(placeCard({ url: video.url, cls: 'pf-place--video',
         media: video.thumb ? `<span class="pf-place-pic"><img src="${esc(video.thumb)}?w=320&amp;fmt=webp" alt="" loading="lazy" decoding="async" width="96" height="54">${video.seconds ? `<b>${esc(clock(video.seconds))}</b>` : ''}</span>` : placeIcon('video'),
         title: esc(video.title), line: `Video${video.date ? ` · ${esc(monthDay(video.date))}` : ''}${!video.thumb && video.seconds ? ` · ${esc(clock(video.seconds))}` : ''}` }));
-    for (const space of places.spaces || []) cards.push(placeCard({ url: space.url, media: placeIcon('site'), title: esc(space.title), line: 'Published site' }));
+    for (const space of places.spaces || []) cards.push(placeCard({ url: space.url, view: counted ? space.view : null, media: placeIcon('site'), title: esc(space.title), line: 'Published site' }));
     for (const site of places.sites || []) cards.push(placeCard({ url: site.url, media: placeIcon('site'), title: esc(site.name), line: `Website · ${esc(site.hostname)}` }));
     for (const paste of places.community || []) cards.push(placeCard({ url: paste.url, view: counted ? paste.view : null, media: placeIcon(paste.kind === 'Picture' ? 'picture' : 'paste'), title: esc(paste.title),
         line: paste.kind && paste.kind !== 'Paste' ? `${esc(paste.kind)} · Community paste` : 'Community paste' }));
@@ -898,7 +905,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
     const ld = isPublic ? seo.jsonLdTag({
         '@context': 'https://schema.org', '@type': 'ProfilePage', url: canonicalUrl, name: title,
         ...(String(u.created_at || '').length >= 10 ? { dateCreated: String(u.created_at).slice(0, 10) } : {}),
-        mainEntity: { '@type': 'Person', name, alternateName: `@${u.username}`, image: avatarUrl(u, 256), url: canonicalUrl, ...(bio ? { description: bio } : {}) },
+        mainEntity: { '@type': 'Person', name, alternateName: `@${u.username}`, image: avatarUrl(u, 256, options && options.faces), url: canonicalUrl, ...(bio ? { description: bio } : {}) },
     }) : '';
     return `<!DOCTYPE html>
 <html lang="en">
@@ -913,7 +920,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
 <meta property="og:url" content="${esc(canonicalUrl)}">
-<meta property="og:image" content="${esc(avatarUrl(u, 256))}">
+<meta property="og:image" content="${esc(avatarUrl(u, 256, options && options.faces))}">
 <meta property="profile:username" content="${esc(u.username)}">
 ${viewMeta}
 <link rel="alternate" type="application/json" href="/api/v1/profiles/${esc(encodeURIComponent(u.username))}">
@@ -997,7 +1004,7 @@ ${require('openvibe-shared/frame').noscriptNav({ name: 'OpenVibe.Network', links
 <section class="pf-hero" aria-label="Profile">
 <div class="pf-banner" aria-hidden="true"></div>
 <div class="pf-head">
-<div class="pf-pic"><img class="pf-avatar" src="${esc(avatarUrl(u, PROFILE_AVATAR.request))}" alt="" width="${PROFILE_AVATAR.wide}" height="${PROFILE_AVATAR.wide}">${hatGlyph ? `<span class="pf-hat" title="${esc(hat.name)}" aria-hidden="true">${esc(hatGlyph)}</span>` : ''}</div>
+<div class="pf-pic"><img class="pf-avatar" src="${esc(avatarUrl(u, PROFILE_AVATAR.request, options && options.faces))}" alt="" width="${PROFILE_AVATAR.wide}" height="${PROFILE_AVATAR.wide}">${hatGlyph ? `<span class="pf-hat" title="${esc(hat.name)}" aria-hidden="true">${esc(hatGlyph)}</span>` : ''}</div>
 <div class="pf-who">${level ? `<p><a href="https://openvibe.quest/levels">Level ${level.level}</a> · ${level.xp} experience <progress aria-label="Experience to next level" value="${level.into}" max="${level.span}"></progress></p>` : ''}<h1>${badgeId ? `<img class="pf-name-badge" src="https://openvibe.media/o/${badgeId}?w=96&amp;fmt=webp" alt="" title="${esc(badge.name)}" width="32" height="32">` : ''}${fxClass ? `<span class="ov-fx ${fxClass}" title="${esc(fx.name)}"${mark}>${esc(name)}</span>` : mark ? `<span${mark}>${esc(name)}</span>` : esc(name)}</h1><p class="pf-handle">@${esc(u.username)}${isTest ? '<span class="pf-test-tag" title="A test account: it is hidden from public lists and never reaches a public feed">Test account</span>' : ''}${viewRef ? `<span class="pf-views" data-ov-view-count="network:profile:${esc(viewRef.id)}"></span>` : ''}</p></div>
 </div>
 ${bio ? `<p class="pf-bio">${esc(bio)}</p>` : ''}
@@ -1005,7 +1012,7 @@ ${isPublic && publicLinks.length ? `<nav aria-label="${esc(name)}'s links"><ul c
 ${isPublic ? `<ul class="pf-stats">${stats}</ul>` : '<p class="pf-private">This profile is private.</p>'}
 </section>
 ${isPublic ? publicPlacesHtml(places, !!viewRef) : ''}
-${isPublic ? recentHtml(recent, places, !!viewRef, options && options.now, avatarUrl(u, 64)) : ''}
+${isPublic ? recentHtml(recent, places, !!viewRef, options && options.now, avatarUrl(u, 64, options && options.faces)) : ''}
 ${isPublic ? showcaseHtml(inv, name) + badgesHtml(inv) + gamesHtml(inv) + itemsHtml(inv, u) : ''}
 </main>
 ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact' })}

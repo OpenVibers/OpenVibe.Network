@@ -79,6 +79,35 @@
         </div>
     </header>
 
+    <!-- A dead address (the provider refused it, or it bounced): only its owner sees this, from GET /api/auth/email/status
+         (my/security.js). Change it opens the Email field; Take it out empties it. -->
+    <section class="mail-dead" id="mail-dead" hidden role="alert" aria-labelledby="mail-dead-t">
+        <p id="mail-dead-t"><strong>Mail does not arrive at this address.</strong> Change it or take it out.</p>
+        <p class="mail-dead-why" id="mail-dead-why" hidden></p>
+        <div class="mail-dead-do">
+            <button type="button" class="ovk-btn ovk-btn--primary" id="mail-dead-change">Change it</button>
+            <button type="button" class="ovk-btn ovk-btn--quiet" id="mail-dead-remove">Take it out</button>
+        </div>
+        <p class="mail-dead-said" id="mail-dead-said" role="status" aria-live="polite"></p>
+    </section>
+
+    <!-- A username Network made up at sign-in (vibe_k3x9, or one named after the provider): one line, once, until it is
+         changed or pressed away, at most 30 days (GET /api/auth/username made_up; my/made-up.js). The bell's notice: #made-up. -->
+    <section class="made-up" id="made-up" hidden aria-labelledby="made-up-t">
+        <form id="made-up-form" novalidate>
+            <label id="made-up-t" for="made-up-input">Your name here is <b id="made-up-name"></b>. Change it?</label>
+            <!-- Names dealt (switch names_dealt on): the same living cards as the first sign-in, held for this account. -->
+            <div class="made-up-cards" id="made-up-cards" hidden></div>
+            <span class="made-up-row">
+                <input id="made-up-input" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" autocorrect="off"
+                       maxlength="24" aria-describedby="made-up-said">
+                <button type="submit" class="ovk-btn ovk-btn--primary" id="made-up-save" disabled>Change</button>
+                <button type="button" class="ovk-btn ovk-btn--quiet" id="made-up-keep">Keep it</button>
+            </span>
+        </form>
+        <p class="made-up-said" id="made-up-said" role="status" aria-live="polite"></p>
+    </section>
+
     <section class="ny" id="needs-you" hidden aria-labelledby="needs-you-h">
         <div class="ny-h">
             <h2 id="needs-you-h"><span class="ny-dot" aria-hidden="true"></span>Needs you</h2>
@@ -812,6 +841,7 @@
 <script src="/js/my/export-status.js" defer></script>
 <script src="/js/email-check.js" defer></script>
 <script src="/js/my/profile.js" defer></script>
+<script src="/js/my/made-up.js" defer></script>
 <script src="/js/my/username.js" defer></script>
 <script src="/js/my/standing.js" defer></script>
 <script src="/js/my/emails.js" defer></script>

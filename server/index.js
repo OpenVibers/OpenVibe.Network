@@ -1583,6 +1583,15 @@ app.use('/admin/review', require('./admin/review-queue').createReviewQueueRouter
 // a server-rendered staff page, read-only, before the admin SPA's catch-all.
 app.use('/admin/crawlers', require('./admin/crawlers').createCrawlersRouter({ requireAuth, config }));
 
+// The names preview (item 124): the cards a new person sees after a first sign-in, drawn on the sign-in page with real
+// dealt names that are held for nobody (login.js, GET /api/auth/names/preview answers staff only, switch staff or on).
+app.get('/admin/names-preview', async (req, res, next) => {
+    try {
+        const { html } = await require('./auth/providers/page').signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: false, path: req.path });
+        res.type('html').set({ 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex' }).send(html);
+    } catch (err) { next(err); }
+});
+
 // Admin panel — serve the SPA for /admin and any client-routed sub-path
 // (e.g. /admin/settings, /admin/analytics/overview). Auth is checked client-side.
 app.get(['/admin', '/admin/*'], (req, res) => {
@@ -1643,6 +1652,10 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
 
     // Process email queue every 2 minutes
     timers.push(setInterval(() => emailService.processQueue(notificationService).catch((e) => console.warn('[Email] queue failed:', e.message)), 2 * 60 * 1000));
+    // Failed mail rings the bell (server/notifications/email-watch.js): more than 20 failures in an hour, or one email
+    // failing for over an hour, sends the owner and the admins one bell notice a day, never an email.
+    const emailWatch = require('./notifications/email-watch').createEmailWatch({ db, notifications: notificationService, baseUrl: config.baseUrl });
+    timers.push(setInterval(() => emailWatch.check().catch((e) => console.warn('[Email] failure watch failed:', e.message)), 10 * 60 * 1000));
     // Finish any delivery-report merge a crash or a failed statement left undone (a send's row beside its waiting
     // report or stand-in row), so each email counts once without waiting for another report.
     const sweepEmailReports = () => require('./notifications/resend-webhook').reconcilePending(db).catch((e) => console.warn('[Email] report sweep failed:', e.message));

@@ -240,11 +240,19 @@ const serviceToken = (cap = 'network.presence.read') => {
     assert.strictEqual(invisible.payload.status_text, null);
     assert.strictEqual(invisible.payload.emoji, null);
     validEvent(invisible);
+    // A service asking for Cat herself is not Cat: it reads offline with no status line, never Invisible.
+    const asService = async (viewer, subjects) => bySubject((await call('GET', `/internal/presence?for=${viewer}&subjects=${subjects.join(',')}`, { headers: { authorization: `Bearer ${serviceToken()}` } })).body);
+    for (const subjects of [[CAT], [CAT, DAN]]) {
+        const own = (await asService(CAT, subjects))[CAT];
+        assert.deepStrictEqual([own.state, own.status_text, own.emoji, own.live], ['offline', null, null, false], `Chat reads Cat (${subjects.length} asked) as everyone does`);
+    }
 
     // ── show_status off reads as offline too, but invisible already hides the row ──
     await call('PUT', '/api/v1/me/presence', { body: { state: 'auto', show_status: false, status_text: 'Off' }, headers: await as(2) });
     seen = bySubject((await get(1, [BOB])).body);
     assert.deepStrictEqual(seen, {}, 'show_status off is not disclosed');
+    seen = await asService(BOB, [BOB]);
+    assert.deepStrictEqual([seen[BOB].state, seen[BOB].status_text, seen[BOB].live], ['offline', null, false], 'nor to a service asking for Bob himself');
     await call('PUT', '/api/v1/me/presence', { body: { show_status: true }, headers: await as(2) });
 
     // ── The event is debounced: a change inside 30 s waits, the flusher sends the standing view ──
@@ -253,6 +261,14 @@ const serviceToken = (cap = 'network.presence.read') => {
     const before = (await events(ANN)).length;
     r = await call('PUT', '/api/v1/me/presence', { body: { state: 'dnd', status_text: 'Heads down', emoji: '🔕' }, headers: await as(1) });
     assert.strictEqual(r.body.state, 'dnd');
+    assert.strictEqual((await asService(ANN, [ANN]))[ANN].state, 'dnd', 'Chat reads Ann\'s DND to mute her pings');
+    {
+        const at = NOW;
+        NOW = at + 4 * MIN;
+        const own = (await asService(ANN, [ANN]))[ANN];
+        assert.deepStrictEqual([own.state, own.status_text], ['dnd', null], 'her chosen DND outlasts the heartbeat for Chat; the status line does not');
+        NOW = at;
+    }
     assert.strictEqual((await events(ANN)).length, before + 1, 'the first change outside the window is announced at once');
     const changedAt = NOW + 1000;
     NOW = changedAt;

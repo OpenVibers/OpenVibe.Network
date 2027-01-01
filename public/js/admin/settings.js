@@ -4,6 +4,14 @@ const ADMIN_SETTING_COPY = {
         "Allow new accounts",
         "Allows people to register; the default is on. Turn it off to pause sign-ups, and on again to reopen them."
     ],
+    "names_dealt": [
+        "Names dealt to new people",
+        "off (the default): new accounts are named as before. staff: only staff can try the dealt names. on: a new account gets a name of two words dealt to it, never its sign-in's name."
+    ],
+    "faces": [
+        "Faces for people without a picture",
+        "letters (the default): they show the first letter of their name. names: they show the picture their name draws, the same one on every site and in mails."
+    ],
     "platform_name": [
         "Network name",
         "The name shown to people across Network; the default is OpenVibe. For example, keep OpenVibe for the shared network."
@@ -51,7 +59,7 @@ const ADMIN_SETTING_COPY = {
     ],
     "sub_price_usd": [
         "Subscription price (US dollars)",
-        "The fallback subscription price is US $4.99 when Billing supplies no price. Higher charges more and lower charges less; restore the old price for future checkouts, with refunds handled in Billing."
+        "The fallback subscription price is US $5 when Billing supplies no price. Higher charges more and lower charges less; restore the old price for future checkouts, with refunds handled in Billing."
     ],
     "sub_streamer_share_pct": [
         "Creator share (percent)",
@@ -281,7 +289,7 @@ const ADMIN_LIVE_DEFAULTS = {
     "site_name": "OpenVibe.Live",
     "stripe_enabled": "false",
     "stripe_publishable_key": "",
-    "sub_price_usd": "4.99",
+    "sub_price_usd": "5",
     "sub_site_route_fee_pct": "10",
     "sub_streamer_share_pct": "70",
     "tts_aws_region": "us-east-1",

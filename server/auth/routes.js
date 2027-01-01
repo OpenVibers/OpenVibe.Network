@@ -126,6 +126,7 @@ router.use('/mfa', require('./mfa').router({ requireAuth, signToken, sanitizeUse
 
 // ── Register ─────────────────────────────────────────────────
 router.use('/username', usernameRoutes.personal(requireAuth));
+router.use('/names', require('../identity/name-deal').router(requireAuth));
 router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
     const db = await getDb(req);
     const config = getConfig(req);
@@ -143,7 +144,10 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
     const invalid = usernames.validation(username, usernamePolicy);
     if (invalid) return res.status(400).json({ error: invalid });
     if (typeof password !== 'string' || password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
-    if (await usernames.problemWith(db, username, null, usernamePolicy)) return res.status(409).json({ error: 'Username already taken' });
+    // A name dealt to this visit is free for it; one held for somebody else is not (identity/name-deal.js).
+    const nameDeal = require('../identity/name-deal');
+    const visit = nameDeal.visitOf(req);
+    if (await usernames.problemWith(db, username, null, usernamePolicy, { visit })) return res.status(409).json({ error: 'Username already taken' });
 
     let emailSuggestion;
     if (email) {
@@ -165,6 +169,13 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
                 VALUES (?, ?, ?, ?, '#8b5cf6', ?, ?) RETURNING *
             `).get(usernames.canonical(username), email || null, passwordHash, username, subjects.newUserSubjectId(), subjects.isTestUsername(username) ? 1 : 0);
             await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(created.id);
+            const dealing = await nameDeal.mode(db) !== 'off';
+            // A name the form dealt to this visit and kept is one we made up: its one change stays open (made-up.js).
+            const dealtHere = dealing && await nameDeal.heldFor(db, visit, username);
+            if (dealing && !await nameDeal.take(db, visit, username, nameDeal.addressOf(req))) {
+                throw Object.assign(new Error('Name held for another visit'), { code: '23505' });
+            }
+            if (dealtHere) await require('../identity/made-up').offer(db, created.id);
             return created;
         }, { retries: 1 }); // only the committed account can receive the welcome/verification notices
     } catch (e) {
@@ -426,6 +437,8 @@ router.get('/me', requireAuth, async (req, res) => {
     const db = await getDb(req);
     const prefs = await db.prepare('SELECT * FROM user_preferences WHERE user_id = ?').get(req.user.id);
     await subjects.ensureUserSubject(db, req.user);
+    // A visit of an account still named after its sign-in provider: the one change offer and its bell notice.
+    try { await require('../identity/made-up').offerProviderNamed(db, req.user); } catch (e) { console.warn('[Username] made-up offer failed:', e.code || e.name); }
     // The shared menu reads feed_previews here: on | wifi | off, default on (server/preferences/feed-previews.js).
     const feedPreviews = await require('../preferences/feed-previews').read(db, req.user.id);
     // ai_activity_rev: each switch's revision, which /my sends back with a save so an older save is never stored last.
@@ -549,6 +562,7 @@ router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.
     }
     let emailChanged = false;
     let emailSuggestion;
+    let emailRemoved = null;
     if (email !== undefined) {
         const next = (email || '').trim() || null;
         emailChanged = (next || '').toLowerCase() !== String(req.user.email || '').toLowerCase();
@@ -556,6 +570,17 @@ router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.
         const checked = next && emailChanged ? await addressCheck.check(next) : { ok: true };
         if (!checked.ok) return res.status(400).json({ error: checked.error, code: checked.code });
         emailSuggestion = checked.suggestion;
+        if (!next && emailChanged) {
+            // An empty field takes the address out (email is optional). One that is confirmed and still gets mail is how
+            // the account gets back in: taking it out needs a fresh sign-in, as on the Email addresses card. A dead or
+            // unconfirmed one goes at once.
+            const was = await db.prepare('SELECT email_verified, email_bounced_at FROM users WHERE id = ?').get(req.user.id);
+            emailRemoved = { working: !!(was && Number(was.email_verified) && !was.email_bounced_at), address: req.user.email };
+            if (emailRemoved.working && !require('../identity/reauth').isFreshSignIn(req.tokenClaims)) {
+                return res.status(401).json({ error: 'auth.sign_in_again', code: 'auth.sign_in_again', detail: 'Sign in again to take out an address that works.',
+                    reauth_url: '/login?reauth=1&return=%2Fmy%23profile' });
+            }
+        }
         updates.push('email = ?'); params.push(next);
     }
     if (profile_color !== undefined) { updates.push('profile_color = ?'); params.push(profile_color); }
@@ -632,6 +657,13 @@ router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.
     if (online_listed !== undefined) require('../frame/seen').choicesChanged();
     // A new address is unverified until confirmed; kick off the confirmation email.
     if (emailChanged) { try { await require('./email-verify').onEmailChanged(req, req.user.id); } catch { /* */ } }
+    if (emailRemoved) {
+        try { await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'email_address_removed', JSON.stringify({ email: emailRemoved.address, from: 'profile' })); } catch { /* */ }
+        // The address that worked hears that it is no longer on the account; a dead one is not tried again.
+        if (emailRemoved.working) {
+            try { await req.app.locals.emailService?.sendAccountSecurityNotice?.({ to: emailRemoved.address, username: req.user.display_name || req.user.username, message: 'This address was taken out of your OpenVibe account.' }); } catch { /* best effort */ }
+        }
+    }
 
     const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
     if (beforePage && publicPageTouched) {

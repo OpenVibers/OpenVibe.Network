@@ -17,9 +17,6 @@ const emailLimits = require('./email-limits');
 
 // Staff and platform notices: never hidden by a block.
 const BLOCK_EXEMPT_CATEGORIES = new Set(['moderation', 'system', 'admin']);
-// A streamer's own notices to the people who follow them: the go-live and the Today schedule. Both are kept from a
-// person with a block either way when they are made (events-consumer.js), and their email checks that again (goLiveBlocked).
-const STREAMER_NOTICES = new Set(['STREAM_LIVE', 'STREAM_SCHEDULED']);
 // One page of the email queue's pending read (getPendingEmails).
 const EMAIL_PAGE = 200;
 
@@ -159,6 +156,10 @@ class NotificationService {
         this._dismiss = db.prepare('UPDATE notifications SET is_dismissed = 1 WHERE id = ? AND user_id = ?');
         this._dismissAll = db.prepare('UPDATE notifications SET is_dismissed = 1 WHERE user_id = ?');
         this._markEmailed = db.prepare('UPDATE notifications SET is_emailed = 1 WHERE id = ?');
+        // Give up on an email only while the account still has the address that could not be mailed: one changed
+        // while the send was out keeps the notice for the next pass, which mails the new address.
+        this._giveUpEmail = db.prepare(`UPDATE notifications SET is_emailed = 1 WHERE id = ? AND is_emailed = 0
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id = notifications.user_id AND u.email = ?)`);
 
         this._deleteExpired = db.prepare("DELETE FROM notifications WHERE expires_at IS NOT NULL AND expires_at < datetime('now')");
         // Keyed rows age by last activity (01:40): a frequently refreshed alert's creation
@@ -234,14 +235,6 @@ class NotificationService {
             SELECT 1 FROM user_blocks b JOIN users r ON r.subject_id = b.blocker_subject JOIN users s ON s.subject_id = b.blocked_subject
             WHERE r.id = ? AND s.id = ? AND b.active = 1 LIMIT 1
         `);
-        // A block either way between a go-live's recipient and its streamer (sender_id), as at the go-live itself.
-        this._blockedEitherWayById = db.prepare(`
-            SELECT 1 AS blocked FROM users r JOIN users s ON s.id = ? JOIN user_blocks b ON b.active = 1
-               AND ((b.blocker_subject = r.subject_id AND b.blocked_subject = s.subject_id)
-                 OR (b.blocker_subject = s.subject_id AND b.blocked_subject = r.subject_id))
-             WHERE r.id = ? LIMIT 1
-        `);
-
         this._recipient = db.prepare('SELECT subject_id, is_anon FROM users WHERE id = ?');
 
         this._newestForUser = db.prepare(`
@@ -258,7 +251,7 @@ class NotificationService {
      * Create a notification. Returns the created notification object.
      * @param {Object} data - { user_id, type, title, message, sender_id, sender_name, sender_avatar, service, url, rich_content, expires_at }
      */
-    async create(data, { securityNotice = false } = {}) {
+    async create(data, { securityNotice = false, noEmail = false } = {}) {
         const db = this.db;
         const typeDef = TYPES[data.type] || {};
         const id = uuidv4();
@@ -293,6 +286,9 @@ class NotificationService {
                 data.service || null, data.url || null, richContent,
                 normalizeExpires(data.expires_at || null),
             );
+            // A bell-only notice (noEmail, service-owned like securityNotice) is written as emailed: no queue pass,
+            // digest or email preference ever mails it.
+            if (noEmail) await this._markEmailed.run(id);
             announced = await this._announce({ id, userId: data.user_id, type: data.type, category, priority, service: data.service, createdAt });
         });
         // Wake the relay after the commit (the outbox row committed with the notification).
@@ -666,6 +662,11 @@ class NotificationService {
         return (await this._markEmailed.run(id)).changes > 0;
     }
 
+    /** End a notice's email because `address` cannot be mailed, only if it is still the account's address. */
+    async giveUpEmail(id, address) {
+        return (await this._giveUpEmail.run(id, address)).changes > 0;
+    }
+
     // ─── Preferences ──────────────────────────────────────────
 
     async getPreferences(userId) {
@@ -806,19 +807,6 @@ class NotificationService {
     }
 
     /**
-     * Whether a go-live's email must not go out because the recipient and the streamer blocked each other, either way,
-     * since the notice was made: the queue and the digest ask this right before each send. A streamer's go-live or
-     * schedule (STREAMER_NOTICES) with a sender; a read that fails throws, so the caller holds the email instead of
-     * reading "no block".
-     */
-    async goLiveBlocked(notification) {
-        if (!notification || !STREAMER_NOTICES.has(notification.type)) return false;
-        const sender = Number(notification.sender_id);
-        if (!Number.isInteger(sender) || sender < 1 || sender === Number(notification.user_id)) return false;
-        return !!(await this._blockedEitherWayById.get(sender, notification.user_id));
-    }
-
-    /**
      * Check if a notification should trigger an email.
      * Priority: user's per-category email preference > built-in rules.
      * Built-in: CRITICAL + system/moderation/admin always email.
@@ -850,6 +838,59 @@ class NotificationService {
         if (notification.priority === PRIORITY.CRITICAL) return false;
         const pref = await this._getPrefByCategory.get(notification.user_id, notification.category);
         return !!(pref && Number(pref.enabled) !== 0 && DIGEST_PERIODS.has(pref.digest));
+    }
+
+    /**
+     * Whether a notice's email must not go because of a block either way between its recipient and its sender, read
+     * now: a go-live written before the block and held (quiet hours, caps, a slow queue) is checked again right before
+     * its email. Staff notices (moderation, system, admin) are never stopped by a block. Throws when the blocks cannot
+     * be read: the caller holds the email for a later pass, never "no block".
+     */
+    async emailBlocked(notification) {
+        return (await this.emailBlockedIds([notification])).has(String(notification.id));
+    }
+
+    /**
+     * The ids (as strings) of the notices among `notifications` whose email must not go because of a block either way
+     * between each one's recipient and sender, all read in one query, so a digest's items are checked at one moment
+     * (one item at a time left a block made between two lookups unseen). The same exemptions as emailBlocked; throws
+     * when the blocks cannot be read.
+     */
+    async emailBlockedIds(notifications) {
+        const list = [...(notifications || [])];
+        // The pair a block between would stop, or null: a staff notice, no sender, or one's own.
+        const pairOf = (n) => {
+            if (!n || BLOCK_EXEMPT_CATEGORIES.has(n.category)) return null;
+            const sender = Number(n.sender_id);
+            const recipient = Number(n.user_id);
+            if (!Number.isSafeInteger(sender) || sender <= 0 || !Number.isSafeInteger(recipient) || sender === recipient) return null;
+            return [recipient, sender];
+        };
+        const pairs = new Map();
+        for (const n of list) {
+            const pair = pairOf(n);
+            if (pair) pairs.set(pair.join(':'), pair);
+        }
+        const blocked = new Set();
+        if (!pairs.size) return blocked;
+        const found = new Set((await this._blocksEitherWay([...pairs.values()])).map((r) => `${Number(r.recipient)}:${Number(r.sender)}`));
+        for (const n of list) {
+            const pair = pairOf(n);
+            if (pair && found.has(pair.join(':'))) blocked.add(String(n.id));
+        }
+        return blocked;
+    }
+
+    /** One read of the active blocks either way for [recipient, sender] Network user id pairs: [{ recipient, sender }]. */
+    async _blocksEitherWay(pairs) {
+        const where = pairs.map(() => '(r.id = ? AND s.id = ?)').join(' OR ');
+        return this.db.prepare(`
+            SELECT DISTINCT r.id AS recipient, s.id AS sender FROM users r CROSS JOIN users s
+              JOIN user_blocks b ON b.active = 1
+               AND ((b.blocker_subject = r.subject_id AND b.blocked_subject = s.subject_id)
+                 OR (b.blocker_subject = s.subject_id AND b.blocked_subject = r.subject_id))
+             WHERE ${where}
+        `).all(...pairs.flat());
     }
 
     /**

@@ -37,7 +37,7 @@ Identity and account service for the OpenVibe network. Manages user accounts, OA
 - **Public profiles** — `/@<username>`: one page per person with their picture, bio, when they joined, what they wear and the items they own in [OpenVibe.Inventory](https://inventory.openvibe.network) (plan T21). The same data is at `GET /api/v1/profiles/:username`, open to every origin. An old username answers 301 to the current one. A person can hide their profile from Edit Profile (`users.profile_public`); a hidden one shows only the name and picture and is not indexed. Items are read with the Network's own service token and kept 60 s per person (`server/profile/public.js`).
 - **OpenCoins Wallet** — Network-wide currency. User balance/history at `/api/coins/*`; atomic credit/debit/transfer for services at `/internal/coins/*` with idempotency-key dedupe.
 - **User modules** — versioned per-person preferences and summaries in namespaces owned by services (openvibe-contracts `manifests/namespaces`); see [User modules](#user-modules).
-- **Online status** — each person has a presence of online, away, do not disturb or invisible, with an optional status line and one emoji, carried across every site. `POST /api/v1/me/presence/heartbeat` keeps it fresh (the shared navbar sends it every 60 s while the page is visible), `PUT /api/v1/me/presence` sets the chosen state, and `GET /api/v1/presence?subjects=…` answers only for people who follow the caller or are their mutual friends (and themselves), never for someone the caller only follows or only shares a DM conversation with (anyone can open one with anyone), never for a stranger, never for someone who blocked the caller or whom the caller blocked, and never for an invisible person; last seen is never returned. `network.presence@1` and `network.presence.changed@1`, contracts 0.318.0, `server/presence/`. Chat reads it through `GET /internal/presence` (`network.presence.read`). Live streaming makes `live: true` (Live's list is cached 30 s, also after Live fails to answer, and callers at the same moment share one read). Every row is in the person's export and erased with the account (ADR-033).
+- **Online status** — each person has a presence of online, away, do not disturb or invisible, with an optional status line and one emoji, carried across every site. `POST /api/v1/me/presence/heartbeat` keeps it fresh (the shared navbar sends it every 60 s while the page is visible), `PUT /api/v1/me/presence` sets the chosen state, and `GET /api/v1/presence?subjects=…` answers only for people who follow the caller or are their mutual friends (and themselves), never for someone the caller only follows or only shares a DM conversation with (anyone can open one with anyone), never for a stranger, never for someone who blocked the caller or whom the caller blocked, and never for an invisible person; last seen is never returned. `network.presence@1` and `network.presence.changed@1`, contracts 0.318.0, `server/presence/`. Chat reads it through `GET /internal/presence` (`network.presence.read`); there a person's own entry is what everyone sees plus their chosen do not disturb, never Invisible or a hidden status line. Live streaming makes `live: true` (Live's list is cached 30 s, also after Live fails to answer, and callers at the same moment share one read). Every row is in the person's export and erased with the account (ADR-033).
 - **Who's online (the footer)** — `GET /api/frame/online` (also `/api/chrome/online`) is public: it counts the signed-in people seen in the last thirty minutes and names only those who turned on "Show me in Who's online" in Edit Profile (`users.online_listed`, off by default, `PUT /api/auth/profile { online_listed }`), with their status shown and not Invisible. The server holds the list 30 s, but never answers from a list read before a change to any of those choices (`server/frame/service.js`, `server/frame/seen.js`); a browser or the edge may still show an older answer until its own cache runs out (`max-age=30, stale-while-revalidate=120`).
 - **The Dock's state** — the little floating surface every OpenVibe site draws (your agent, your chats, your activity) follows the person across every domain, because `localStorage` is per site and the state lives here instead. `GET /api/v1/me/dock` and `PUT /api/v1/me/dock` (`network.dock-state@1`, `network.dock-result@1`, contracts 0.251.0; `server/dock/`). See [docs/dock.md](docs/dock.md).
 
@@ -562,6 +562,22 @@ failed, once, in the admin panel and the open stats; in the admin summary a fail
 by when Network received the report (`outcome_received_at`), and every time there is read as UTC. Without the
 webhook secret, rows stay **Accepted**: delivery is unknown, and nothing is sent again.
 
+When Resend refuses the address itself at send time (`Invalid \`to\` field`), for any kind of mail, the account that
+still holds that address gets `email_bounced_at` and `email_bounce_reason` (the provider's words, any address in them
+replaced): with a person, only their own account; without one, the account whose address it is as written, else the
+one account holding it in another case. An address changed since, or an outage, marks nothing. A marked address gets
+no more mail, and `/my` tells its owner first on the page: "Mail does not arrive at this address. Change it or take
+it out." An empty Email field in Profile takes the address out (off Email addresses too); a confirmed address that
+still works needs a fresh sign-in to go, and hears that it was taken out.
+
+Failing mail tells the staff (`server/notifications/email-watch.js`, every 10 minutes beside the queue): more than
+20 failures in the last hour, or one email failing for over an hour (three times or more, its first and last
+failure more than an hour apart), sends one notice a day (UTC) to the bell of the owner and the admins. It says how
+many failed, to how many addresses, the provider's most frequent reason with every address taken out, and links to
+Admin, Email. It is never emailed and names no address. The day is kept in `email_failure_notices` and taken in the
+notices' own transaction, so a restart or a second process says nothing more that day. An outage that ends within
+the hour under the line says nothing.
+
 ## Provider secrets
 
 Each provider secret has an environment variable, read first; the `site_settings` row is only a
@@ -999,6 +1015,8 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `notification_preferences` | Per-user category preferences |
 | `anon_users` | Anonymous user identities |
 | `user_sessions` | Active session tracking for multi-account |
+| `name_holds` | Names dealt to a visit, held ten minutes (hashed visit and address; name-deal.js) |
+| `name_deal_visits` | Deals a visit had, for one hour (the limit of 12) |
 | `user_effects` | Equipped name/particle effects |
 | `follows` | User follow relationships |
 | `wallets` | OpenCoins balance per Network user |
@@ -1022,6 +1040,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `mesh_names` | The name a person proposes for one of their paired machines under a domain they proved (`<machine>.<domain>`), stored only and never published (plan 167; same switch) |
 | `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
 | `mesh_domains` | Domains a person proved with a TXT record at `_openvibe.<domain>`, for a private network on their own domain (plan 167; `NETWORK_MESH_DOMAINS`, off by default; nothing uses them yet; looked up again daily; the proof ends when the record has been gone for `NETWORK_MESH_DOMAIN_LAPSE_DAYS` days, 7 by default) |
+| `email_failure_notices` | The UTC days a failing-mail notice went to the staff's bell, with the count of failures and addresses (no address); kept 30 days |
 
 ---
 
@@ -1226,7 +1245,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.521.0
+- openvibe-contracts: v0.522.0
 - openvibe-sdk: v0.266.0
-- openvibe-shared: v4.588.0
+- openvibe-shared: v4.594.0
 <!-- versions:end -->

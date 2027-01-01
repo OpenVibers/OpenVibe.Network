@@ -1388,7 +1388,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // suggestions, asked through Network because every site's connect-src already lets the navbar reach
     // openvibe.network, and 33 of them refused search.openvibe.network (2026-10-28). Anonymous, as the browser's own call
     // would be (public, published documents only); the person's address goes along so Search's per-person limit stays
-    // per person. Answers are kept 30 s; Search not answering is an empty list, never an error.
+    // per person. Successful answers are kept 30 s; Search not answering is a non-cacheable 503.
+    const searchUnavailable = (res, personal = false) => res.status(503)
+        .set('Cache-Control', personal ? 'private, no-store' : 'no-store').json({ error: 'Search is unavailable' });
     const suggested = new Map();
     router.get('/suggest', async (req, res) => {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=30', 'Content-Type': 'application/json; charset=utf-8' });
@@ -1404,11 +1406,10 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         u.searchParams.set('limit', String(limit));
         if (owner) u.searchParams.set('owner', owner);
         const d = await getJson(u.href, req.ip ? { 'X-Forwarded-For': req.ip } : undefined);
-        const body = JSON.stringify({ suggestions: d && Array.isArray(d.suggestions) ? d.suggestions : [] });
-        if (d) {
-            if (suggested.size >= 2000) suggested.clear();
-            suggested.set(key, { at: Date.now(), body });
-        }
+        if (!d || !Array.isArray(d.suggestions)) return searchUnavailable(res);
+        const body = JSON.stringify({ suggestions: d.suggestions });
+        if (suggested.size >= 2000) suggested.clear();
+        suggested.set(key, { at: Date.now(), body });
         res.send(body);
     });
 
@@ -1456,7 +1457,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // search.js, Enter): OpenVibe.Search's fabric (Contracts 0.225.0 search.fabric.query), asked through Network for the same
     // connect-src reason as /suggest. The restricted CORS above lets only OpenVibe's own sites send a person's token: with
     // one, Search answers as that person (their own scope, paid web providers within the daily caps) and nothing is kept;
-    // without, it answers as anyone and the answer is kept 60 s. Search not answering is an empty answer, never an error.
+    // without, it answers as anyone and a successful answer is kept 60 s. Search not answering is a non-cacheable 503.
     const SCOPES = new Set(['network', 'mine', 'web', 'news', 'images', 'video', 'products', 'people', 'places', 'code']);
     const queried = new Map();
     router.get('/query', async (req, res) => {
@@ -1477,18 +1478,18 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         if (auth) {
             res.set('Cache-Control', 'private, no-store');
             const d = await getJson(u.href, headers, 25000);
-            return res.send(d ? JSON.stringify(d) : empty);
+            if (!d || !Array.isArray(d.results)) return searchUnavailable(res, true);
+            return res.send(JSON.stringify(d));
         }
         res.set('Cache-Control', 'public, max-age=60');
         const key = u.search.toLowerCase();
         const kept = queried.get(key);
         if (kept && Date.now() - kept.at < 60_000) return res.send(kept.body);
         const d = await getJson(u.href, headers, 25000);
-        const body = d ? JSON.stringify(d) : empty;
-        if (d) {
-            if (queried.size >= 1000) queried.clear();
-            queried.set(key, { at: Date.now(), body });
-        }
+        if (!d || !Array.isArray(d.results)) return searchUnavailable(res);
+        const body = JSON.stringify(d);
+        if (queried.size >= 1000) queried.clear();
+        queried.set(key, { at: Date.now(), body });
         res.send(body);
     });
 

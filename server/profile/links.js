@@ -8,9 +8,11 @@ function publicSubject(user) {
 function profileUrl(username) {
     return `${SITE}/@${encodeURIComponent(username.toLowerCase())}`;
 }
-function avatarUrl(user, size = 160) {
+/** `faces`: the setting in force (server/profile/faces.js). With 'names' the address carries f=n, a new address when the
+ *  switch turns, so a link preview or a mail program that keeps pictures by address never shows the old one. */
+function avatarUrl(user, size = 160, faces = 'letters') {
     const subject = publicSubject(user);
     const path = subject ? 'u/' + subject : encodeURIComponent(user.username.toLowerCase());
-    return `${SITE}/avatar/${path}?s=${size}`;
+    return `${SITE}/avatar/${path}?s=${size}${faces === 'names' ? '&f=n' : ''}`;
 }
 module.exports = { SUBJECT_RE, SITE, publicSubject, profileUrl, avatarUrl };

@@ -10,7 +10,8 @@
  *   GET  /api/v1/presence?subjects=…    the people who follow the caller or are their mutual friends, and
  *                                       themselves (never someone the caller only follows)
  *   GET  /internal/presence?for=usr_…&subjects=…   the same for a first-party service
- *                                                  (network.presence.read)
+ *                                                  (network.presence.read); the person's own entry is
+ *                                                  the public view plus their chosen DND, never Invisible
  *
  * Derived state: online while the newest heartbeat is under 2 minutes old; away after 10 minutes without
  * input (the client's idle heartbeat leaves last_active_at alone); offline after 3 minutes without a
@@ -253,19 +254,32 @@ async function allowedFor(db, viewer, candidates) {
     return others.filter((s) => allowed.has(s));
 }
 
+/**
+ * The viewer's own entry. For the person, their chosen view (invisible stays invisible, the status line stays).
+ * For a service asking on their behalf (`service`), the public view plus their chosen DND, which Chat needs to
+ * mute their pings: invisible and "Show my status" off read as offline with no status line or emoji, as everyone
+ * else sees them.
+ */
+async function ownEntry(db, viewer, { nowMs, streaming, service }) {
+    const { row, view } = await viewOf(db, viewer, { nowMs, streaming: streaming.has(viewer), self: !service });
+    if (!service || !view) return view;
+    const hidden = !Number(row.show_status) || row.state === 'invisible';
+    return !hidden && row.state === 'dnd' ? { ...view, state: 'dnd' } : view;
+}
+
 /** The public view of `subjects` for `viewer`: themselves, and the people allowedFor() lets them see. */
-async function visiblePresence(db, viewer, subjects, { nowMs = Date.now(), streaming = new Set() } = {}) {
+async function visiblePresence(db, viewer, subjects, { nowMs = Date.now(), streaming = new Set(), service = false } = {}) {
     const self = subjects.includes(viewer);
     const others = subjects.filter((s) => s !== viewer);
     if (!others.length) {
-        const own = await viewOf(db, viewer, { nowMs, streaming: streaming.has(viewer), self: true });
-        return own.view ? [own.view] : [];
+        const own = await ownEntry(db, viewer, { nowMs, streaming, service });
+        return own ? [own] : [];
     }
     const allowed = await allowedFor(db, viewer, others);
     const out = [];
     if (self) {
-        const own = await viewOf(db, viewer, { nowMs, streaming: streaming.has(viewer), self: true });
-        if (own.view) out.push(own.view);
+        const own = await ownEntry(db, viewer, { nowMs, streaming, service });
+        if (own) out.push(own);
     }
     if (allowed.length) {
         const found = await db.prepare('SELECT * FROM person_presence WHERE subject_id = ANY(?)').all(allowed);
@@ -402,7 +416,8 @@ function createPresence({ db, requireAuth, guard, config = {}, fetchImpl = globa
         try {
             const subjects = parseSubjects(req.query.subjects);
             res.set('Cache-Control', 'private, max-age=15');
-            return res.json({ presence: await visiblePresence(db, viewer, subjects, { nowMs: now(), streaming: await streamingSubjects() }) });
+            // A service is not the person: it never reads their Invisible or a hidden status line (only their DND).
+            return res.json({ presence: await visiblePresence(db, viewer, subjects, { nowMs: now(), streaming: await streamingSubjects(), service: true }) });
         } catch (err) {
             if (err instanceof PresenceError) return res.status(err.status).json({ error: err.code, detail: err.detail });
             throw err;
