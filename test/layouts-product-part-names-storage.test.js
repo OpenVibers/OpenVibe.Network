@@ -9,7 +9,8 @@ const { ids } = require('openvibe-contracts');
 const { createLayouts } = require('../server/layouts');
 const relay = require('../server/developer/event-relay');
 const realWriter = relay.writerFor;
-relay.writerFor = () => ({ enqueue: async () => {} });
+const events = [];
+relay.writerFor = () => ({ enqueue: async e => { events.push(e); } });
 const db = createDb({ pglite:true, service:'layout-label-test' });
 const migration = name => fs.readFileSync(path.join(__dirname,'..','migrations',name),'utf8');
 
@@ -55,8 +56,19 @@ const layout={surface:catalog.id,surface_version:1,device:'phone',name:'Example 
         // arrangements supplies labels as metadata without changing the DTO.
         await store.activate(user,saved.id,{catalog:newer});
         assert.deepEqual(await read(saved.id),{...named,stop:'Emergency stop'});
-        await store.activate(user,saved.id,{catalog});
-        assert.deepEqual(await read(saved.id),named);
+        // Activating the layout that is already active changes nothing, so it writes nothing: no names, no
+        // revision, no event. A write that no revision or event records would be a change nobody can follow.
+        const renewed={...named,stop:'Emergency stop'};
+        const before=await db.prepare('SELECT revision,updated_at FROM ui_layouts WHERE id=?').get(saved.id),eventsBefore=events.length;
+        const again=await store.activate(user,saved.id,{catalog});
+        assert.equal(again.revision,Number(before.revision));
+        assert.deepEqual(await read(saved.id),renewed,'the no-op activation leaves the stored names as they were');
+        assert.deepEqual(await db.prepare('SELECT revision,updated_at FROM ui_layouts WHERE id=?').get(saved.id),before);
+        assert.equal(events.length,eventsBefore,'and queues no event');
+        // Saving it as the active layout is the recorded way to refresh them: a new revision and an event.
+        const refreshed=await store.setActive(user,catalog.id,'phone',{catalog,layout});
+        assert.equal(refreshed.id,saved.id);assert.equal(refreshed.revision,Number(before.revision)+1);
+        assert.deepEqual(await read(saved.id),named);assert.equal(events.length,eventsBefore+1);
         // Seed public-display status on the dummy fixture, without calling
         // a publishing endpoint or exercising visibility or account controls.
         await db.prepare("UPDATE ui_layouts SET sharing='gallery',published_at=now() WHERE id=?").run(saved.id);
@@ -67,6 +79,17 @@ const layout={surface:catalog.id,surface_version:1,device:'phone',name:'Example 
         const copy=await store.copy(user,saved.id);
         assert.deepEqual(await read(copy.id),named,'the copied dummy arrangement keeps the same product labels');
         assert.ok(!Object.hasOwn(copy,'partNames'));
+        // A made-up catalog can't store a URL or code as a part name, and one already stored is dropped on every
+        // read: the gallery, the share link and a copy of it.
+        const spoof=structuredClone(catalog);spoof.parts[0].name='Free coins: https://evil.example';spoof.parts[1].name='<script>x</script>';
+        const spoofed=await store.save(user,{catalog:spoof,layout});
+        assert.deepEqual(await read(spoofed.id),{},'no URL or code is stored');
+        await db.prepare("UPDATE ui_layouts SET part_names=?::jsonb WHERE id=?").run(JSON.stringify({...named,stop:'Free coins: https://evil.example'}),saved.id);
+        assert.deepEqual((await store.gallery({previewNames:true}))[0].partNames,{battery:'Power reserve'},'gallery drops a stored URL');
+        await db.prepare("UPDATE ui_layouts SET share_token=? WHERE id=?").run('t'.repeat(32),saved.id);
+        assert.deepEqual((await store.shared('t'.repeat(32),{previewNames:true})).partNames,{battery:'Power reserve'},'share link drops it');
+        const copied=await store.copy(user,saved.id);
+        assert.deepEqual(await read(copied.id),{battery:'Power reserve'},'a copy does not inherit it');
         // The public gallery label projection has no reason to invent old names.
         await db.prepare("UPDATE ui_layouts SET part_names='{}'::jsonb WHERE id=?").run(saved.id);
         assert.deepEqual((await store.gallery({previewNames:true}))[0].partNames,{});

@@ -22,7 +22,7 @@ const express = require('express');
 const { ids, validate, http, serviceAuth, capabilities } = require('openvibe-contracts');
 const uiLayout = require('openvibe-sdk/ui-layout');
 const eventRelay = require('../developer/event-relay');
-const { catalogPartNames, previewPartNames } = require('./part-names');
+const { BAD_TEXT, catalogPartNames, previewPartNames } = require('./part-names');
 
 const CONTRACT = 'ui.layout@1';
 const SURFACE_CONTRACT = 'ui.surface@1';
@@ -44,7 +44,6 @@ const MAX_BODY = '192kb';
 // standing: a banned, merged or deleted account is hidden here as on its public profile (server/profile/public.js).
 const AUTHOR_STANDING = `EXISTS (SELECT 1 FROM users au WHERE au.subject_id = ui_layouts.subject_id
     AND au.deleted_at IS NULL AND au.merged_into IS NULL AND COALESCE(au.is_banned, 0) = 0)`;
-const BAD_TEXT = /(?:https?:\/\/|www\.|(?:^|[\s"'(])(?:javascript|data|vbscript|file):|<\s*\/?\s*(?:script|iframe|img|svg|style|a|object|embed)\b|\bon[a-z]{3,}\s*=|=>|\bfunction\s*\(|\beval\s*\(|\brequire\s*\(|\bimport\s*\()/i;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const iso = (v) => (v instanceof Date ? v.toISOString() : new Date(v).toISOString());
@@ -296,11 +295,10 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
             if (!doc) throw new LayoutError(422, 'layout.corrupt', 'this layout cannot be read; delete it or reset to the default');
             const stored = { ...doc, surface: row.surface, surface_version: Number(row.surface_version), device: row.device, name: row.name, sharing: row.sharing || doc.sharing || 'private' };
             validateWithCatalog(body.catalog, stored, row.surface, row.device);
+            // Already the active one: nothing changes, so nothing is written (no revision, no event). Its part
+            // names are refreshed by the recorded writes: saving it as the active layout, or activating it later.
+            if (row.active) return layoutOf(row);
             const partNames = JSON.stringify(catalogPartNames(body.catalog, stored));
-            if (row.active) {
-                await db.prepare('UPDATE ui_layouts SET part_names = ? WHERE id = ?').run(partNames, id);
-                return layoutOf(row);
-            }
             const revision = Number(row.revision) + 1;
             await db.prepare('UPDATE ui_layouts SET active = FALSE WHERE subject_id = ? AND surface = ? AND device = ? AND active').run(user.subject_id, row.surface, row.device);
             await db.prepare('UPDATE ui_layouts SET active = TRUE, part_names = ?, revision = ?, updated_at = ? WHERE id = ?').run(partNames, revision, stamp, id);

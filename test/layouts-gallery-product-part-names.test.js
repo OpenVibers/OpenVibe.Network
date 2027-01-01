@@ -31,6 +31,20 @@ assert.ok(!drawn.includes('Drive stick'),'never present an invented name where a
     assert.deepEqual(previewPartNames(null,layout),{},'legacy layout has no retained names');
     assert.deepEqual(previewPartNames('invalid',layout),{},'unavailable metadata never invents names');
     assert.deepEqual(catalogPartNames({parts:[{id:'drive_stick',name:'a'.repeat(80)},{id:'edge_tool',name:'b'.repeat(81)}]},layout),{drive_stick:'a'.repeat(80)});
+    // A part name is shown under openvibe.network, so it follows the no-URL/no-code rule of every layout string:
+    // a made-up catalog can't put a link or code on /layouts, neither when stored nor when an older row is read.
+    const hostile = {
+        drive_stick:'Free coins: https://evil.example', status_readout:'visit www.evil.example', edge_tool:'javascript:alert(1)',
+    };
+    const alsoBad = ['<script>x</script>', '<a href=x>win</a>', 'x onclick=go()', '() => 1', 'eval(1)', 'data:text/html,x', 'function(){}'];
+    assert.deepEqual(catalogPartNames({parts:Object.entries(hostile).map(([id,name])=>({id,name}))},layout),{},'no URL or scheme is stored as a part name');
+    for (const bad of alsoBad) assert.deepEqual(catalogPartNames({parts:[{id:'drive_stick',name:bad}]},layout),{},`"${bad}" is not stored as a part name`);
+    assert.deepEqual(previewPartNames(JSON.stringify({...hostile,drive_stick:'Steering & speed'}),layout),{drive_stick:'Steering & speed'},
+        'an already-stored bad name is dropped on read; the good ones stay');
+    const spoofed = preview({...layout,partNames:hostile});
+    assert.ok(!/evil\.example|javascript:/.test(spoofed),'the preview never prints a stored URL or scheme');
+    assert.match(spoofed, /<span>drive_stick<\/span>/, 'a dropped name falls back to the identifier');
+    assert.ok(!/evil\.example/.test(renderGallery({layouts:[{...layout,partNames:hostile}]})+renderShared({layout:{...layout,partNames:hostile}})));
     const legacy = preview({...layout,partNames:{}});
     assert.match(legacy, /<span>drive_stick<\/span>/, 'no catalog name: display identifier, not a guessed name');
     assert.match(legacy, /<li>status_readout: hidden<\/li>/);
