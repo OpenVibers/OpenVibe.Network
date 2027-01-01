@@ -209,7 +209,7 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
         assert.ok(await db.prepare("SELECT 1 FROM linked_accounts WHERE user_id = 9311 AND service = 'github'").get(), 'and GitHub is still linked');
         // The account page draws it: its own code, run on the two answers it reads.
         const rows = { innerHTML: '' };
-        await vm.runInNewContext(`${fnSource(SECURITY_JS, 'signInGlyph')}; ${fnSource(SECURITY_JS, 'drawConnectedAccounts')}; ${fnSource(SECURITY_JS, 'loadSignInMethods')}; loadSignInMethods();`, {
+        await vm.runInNewContext(`${fnSource(SECURITY_JS, 'signInGlyph')}; ${fnSource(SECURITY_JS, 'inChatsSwitch')}; ${fnSource(SECURITY_JS, 'drawConnectedAccounts')}; ${fnSource(SECURITY_JS, 'loadSignInMethods')}; loadSignInMethods();`, {
             SIGNIN_ICONS: {}, esc: (v) => String(v), isAnonSession: () => false,
             document: { getElementById: (id) => (id === 'sign-in-methods' ? rows : null) },
             apiFetch: async (u) => (u === '/api/auth/connect' ? JSON.parse((await get('/api/auth/connect')).text) : st),
@@ -468,7 +468,7 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
             // The account page: an unknown app says so; a list it could not read never says "not linked".
             const draw = async (statuses) => {
                 const rows = { innerHTML: '' };
-                await vm.runInNewContext(`${fnSource(SECURITY_JS, 'signInGlyph')}; ${fnSource(SECURITY_JS, 'drawConnectedAccounts')}; ${fnSource(SECURITY_JS, 'loadSignInMethods')}; loadSignInMethods();`, {
+                await vm.runInNewContext(`${fnSource(SECURITY_JS, 'signInGlyph')}; ${fnSource(SECURITY_JS, 'inChatsSwitch')}; ${fnSource(SECURITY_JS, 'drawConnectedAccounts')}; ${fnSource(SECURITY_JS, 'loadSignInMethods')}; loadSignInMethods();`, {
                     SIGNIN_ICONS: {}, esc: (v) => String(v), isAnonSession: () => false,
                     document: { getElementById: (id) => (id === 'sign-in-methods' ? rows : null) },
                     apiFetch: async (u) => {
