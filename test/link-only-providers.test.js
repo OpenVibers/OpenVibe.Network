@@ -230,6 +230,13 @@ function jar(token = null) {
             slack: { sub: 'U1', 'https://slack.com/team_id': 'T1', name: 'Sla' },
             gitlab: { sub: '1', nickname: 'gl', name: 'Git' },
             huggingface: { sub: 'hf1', preferred_username: 'hug', name: 'Hug' },
+            // The fifteen of 01-01 (test/link-more-providers.test.js links four of them end to end).
+            instagram: { user_id: '1784', username: 'ig' }, threads: { id: 't1', username: 'th' }, pinterest: { id: 'p1', username: 'pin' },
+            amazon: { user_id: 'amzn1', name: 'Ama' }, yahoo: { sub: 'Y1', name: 'Yah' }, zoom: { id: 'z1', display_name: 'Zo' },
+            soundcloud: { urn: 'soundcloud:users:7', username: 'sc' }, tumblr: { response: { user: { name: 'tum', blogs: [{ uuid: 't:1', primary: true }] } } },
+            vimeo: { uri: '/users/1', name: 'Vim' }, strava: { id: 5, firstname: 'St' }, battlenet: { sub: 'b1', battle_tag: 'Bn#1' },
+            figma: { id: 'f1', handle: 'Fig' }, wordpress: { ID: 7, display_name: 'Word' }, deviantart: { userid: 'D1', username: 'dev' },
+            dribbble: { id: 3, login: 'dri' },
         };
         for (const p of only) {
             for (const k of ['docs', 'apps']) assert.match(String(p[k]), /^https:\/\//, `${p.id}: ${k}`);
