@@ -133,11 +133,26 @@ function newCode() {
 // The name as the place writes it when it is the one typed (its case), else the checked name typed: never free text.
 const shownName = (found, pr) => (String(found.name || '').toLowerCase() === pr.name.toLowerCase() ? String(found.name) : pr.name);
 
+// An account merged into another (users.merged_into, directly or through another merged account) is the same person:
+// its code links are the surviving account's, as account-data.js foldedAccountIds reads that tree for export and
+// erasure. A merge moves no row; every read, Check and Unlink below goes through the tree.
+const TREE = 'WITH RECURSIVE tree(id) AS (SELECT id FROM users WHERE id = ? UNION SELECT u.id FROM users u JOIN tree t ON u.merged_into = t.id) SELECT id FROM tree';
+const FOLD = `user_id IN (${TREE})`;
+
+/**
+ * The code links of a person and every account merged into them, one per place: the surviving account's own row
+ * first, else the newest. Lapsed ones too (the caller chooses who sees those). Raw rows, for mine, shown and the card.
+ */
+async function held(db, userId) {
+    const rows = await db.prepare(`SELECT user_id, service, service_username, profile_url, linked_at, checked_at, lapsed FROM linked_accounts
+        WHERE ${FOLD} AND proof = 'code' ORDER BY service, CASE WHEN user_id = ? THEN 0 ELSE 1 END, linked_at DESC NULLS LAST`).all(userId, userId);
+    const seen = new Set();
+    return rows.filter((r) => !seen.has(r.service) && seen.add(r.service));
+}
+
 /** The person's own code links, lapsed ones too (they are the only one who sees those). */
 async function mine(db, userId) {
-    const rows = await db.prepare(`SELECT service, service_username, profile_url, linked_at, checked_at, lapsed FROM linked_accounts
-        WHERE user_id = ? AND proof = 'code' ORDER BY service`).all(userId);
-    return rows.map((r) => ({ place: r.service.slice(5), name: r.service_username, url: r.profile_url, linked_at: r.linked_at, checked_at: r.checked_at, lapsed: r.lapsed || null, proof: 'code' }));
+    return (await held(db, userId)).map((r) => ({ place: r.service.slice(5), name: r.service_username, url: r.profile_url, linked_at: r.linked_at, checked_at: r.checked_at, lapsed: r.lapsed || null, proof: 'code' }));
 }
 
 /**
@@ -146,8 +161,7 @@ async function mine(db, userId) {
  * profile card would show them.
  */
 async function shown(db, userId) {
-    const rows = await db.prepare(`SELECT service, service_username, profile_url FROM linked_accounts
-        WHERE user_id = ? AND proof = 'code' AND lapsed IS NULL ORDER BY service`).all(userId);
+    const rows = (await held(db, userId)).filter((r) => !r.lapsed);
     const out = [];
     for (const r of rows) {
         const p = BY_ID.get(String(r.service).slice(5));
@@ -203,11 +217,15 @@ function router({ requireAuth, get = guardedGet, now = () => Date.now() } = {}) 
             const shown = String(found.text || '').match(CODE) || [];
             if (!shown.some((c) => crypto.timingSafeEqual(hashOf(uid, p.id, pr.key, c), want))) throw new Fail(409, 'code_missing');
             const other = await db.prepare('SELECT user_id FROM linked_accounts WHERE service = ? AND service_user_id = ?').get(`code:${p.id}`, found.id);
-            if (other && Number(other.user_id) !== Number(uid)) throw new Fail(409, 'linked_elsewhere');
+            // Held by an account merged into this one is this person's: the fresh link replaces it below.
+            if (other && Number(other.user_id) !== Number(uid)
+                && !await db.prepare(`SELECT 1 AS ok FROM (${TREE}) f WHERE f.id = ?`).get(uid, other.user_id)) throw new Fail(409, 'linked_elsewhere');
             await db.tx(async (t) => {
                 // Works once: the code is taken in the same transaction that writes the link.
                 const took = await t.prepare('DELETE FROM link_codes WHERE user_id = ? AND place = ? AND code_hash = ? RETURNING user_id').get(uid, p.id, pending.code_hash);
                 if (!took) throw new Fail(409, 'no_code');
+                // One link per place for the person: a merged account's row for this place gives way to the new one.
+                await t.prepare(`DELETE FROM linked_accounts WHERE ${FOLD} AND user_id <> ? AND service = ? AND proof = 'code'`).run(uid, uid, `code:${p.id}`);
                 await t.prepare(`INSERT INTO linked_accounts (user_id, service, service_user_id, service_username, profile_url, proof, checked_at, lapsed, linked_at)
                     VALUES (?, ?, ?, ?, ?, 'code', ?, NULL, ov_now())
                     ON CONFLICT (user_id, service) DO UPDATE SET service_user_id = excluded.service_user_id, service_username = excluded.service_username,
@@ -219,7 +237,7 @@ function router({ requireAuth, get = guardedGet, now = () => Date.now() } = {}) 
     });
     r.delete('/:place', place, async (req, res) => {
         try {
-            const out = await req.app.locals.db.prepare("DELETE FROM linked_accounts WHERE user_id = ? AND service = ? AND proof = 'code'").run(req.user.id, `code:${req.place.id}`);
+            const out = await req.app.locals.db.prepare(`DELETE FROM linked_accounts WHERE ${FOLD} AND service = ? AND proof = 'code'`).run(req.user.id, `code:${req.place.id}`);
             res.json({ unlinked: out.changes > 0 });
         } catch (e) { fail(res, e); }
     });
@@ -251,4 +269,4 @@ async function recheck(db, { get = guardedGet, now = Date.now(), limit = 20 } = 
     return out;
 }
 
-module.exports = { router, recheck, mine, shown, profileOf, newCode, guardedGet, PLACES, BY_ID, CODE_MS, RECHECK_MS };
+module.exports = { router, recheck, held, mine, shown, profileOf, newCode, guardedGet, PLACES, BY_ID, CODE_MS, RECHECK_MS };

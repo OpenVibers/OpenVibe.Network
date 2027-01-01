@@ -555,8 +555,11 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         // The pin is one of the person's videos: with Videos unticked under "Places to show" it is not shown (nor read).
         const [places, featured] = Number(u.profile_public) ? await Promise.all([placesOf(u, choices), choices.media === false ? null : featuredOf(u)]) : [{ spaces: [], sites: [], community: [], videos: [] }, null];
         if (featured) places.featured = featured;
+        // Profiles linked by a code (server/identity/code-links.js shown): the badges /@name draws, so another site can
+        // draw the same ones; only on a public page, none when they cannot be read.
+        const code_links = Number(u.profile_public) ? await codeLinks.shown(db, u.id).catch(() => []) : [];
         return { ...(publicSubject(u) ? { subject: u.subject_id, identity_version: u.identity_version } : {}),
-            username: u.username, display_name: u.display_name || u.username, avatar_url: avatarUrl(u), profile_url: profileUrl(u.username), bio: Number(u.profile_public) ? String(u.public_page_bio || '').slice(0, 280) : '', links: Number(u.profile_public) && Array.isArray(links) ? links.slice(0, 8) : [], places };
+            username: u.username, display_name: u.display_name || u.username, avatar_url: avatarUrl(u), profile_url: profileUrl(u.username), bio: Number(u.profile_public) ? String(u.public_page_bio || '').slice(0, 280) : '', links: Number(u.profile_public) && Array.isArray(links) ? links.slice(0, 8) : [], code_links, places };
     }
 
     /** profile@1: what every site may show about a person. */
@@ -647,9 +650,8 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
             const declined = String((req.headers && (req.headers.dnt || '')) || '') === '1' || String((req.headers && (req.headers['sec-gpc'] || '')) || '') === '1';
-            // Profiles linked by a code (server/identity/code-links.js): only on a public page, as the card shows them.
-            const proofs = Number(u.profile_public) ? await codeLinks.shown(db, u.id).catch(() => []) : [];
-            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, train, now: now(), faces: await require('./faces').mode(db).catch(() => 'letters'), proofs }));
+            // Profiles linked by a code: the page JSON's own list (pageOf), so /@name and other sites show the same badges.
+            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, train, now: now(), faces: await require('./faces').mode(db).catch(() => 'letters'), proofs: page.code_links }));
         } catch (err) { next(err); }
     }
 
