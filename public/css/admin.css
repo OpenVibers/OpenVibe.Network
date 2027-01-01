@@ -595,6 +595,29 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
 .oin-cost-n{font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
 .oin-models{margin:0 14px 12px;width:calc(100% - 28px)}
 .oin-models td{font-variant-numeric:tabular-nums}
+/* What it cost (2027-01-01, the owner: "so many failed"): answered, then quietly what another model answered instead,
+   and the warning colour only for what nobody answered. A table on a computer; a card per provider on a phone. */
+.oin-cost-lead{font-size:13.5px;line-height:1.5;margin:0 0 10px;color:var(--text)}
+.oin-answered{color:var(--text);font-weight:600}
+.oin-passed{color:var(--text-muted)}
+.oin-failed{color:var(--warning-text,var(--warning));font-weight:700}
+.oin-spend-wrap{border:1px solid var(--border);border-radius:11px;background:var(--bg-card);overflow:hidden}
+.oin-spend{width:100%;border-collapse:collapse;font-size:12.5px}
+.oin-spend>thead th{text-align:left;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--text-muted);padding:8px 14px;border-bottom:1px solid var(--border)}
+.oin-spend-p+.oin-spend-p{border-top:1px solid var(--border)}
+.oin-spend-row>*{padding:0 14px;text-align:left;vertical-align:middle;font-weight:400}
+.oin-spend-row>th{width:30%}
+.oin-spend-open{display:flex;align-items:center;justify-content:flex-start;gap:8px;width:100%;min-height:44px;padding:0;border:0;background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.oin-spend-open:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.oin-spend-open .oin-cost-name{min-width:0}
+.oin-spend-open .oin-chev{margin-left:auto}
+.oin-spend-open[aria-expanded="true"] .oin-chev{transform:rotate(180deg)}
+.oin-spend-calls{font-variant-numeric:tabular-nums;line-height:1.5}
+.oin-spend-money{width:24%;white-space:nowrap;font-variant-numeric:tabular-nums}
+.oin-spend-money b{display:inline-block;min-width:64px}
+.oin-spend-money .oin-cost-bar{display:inline-block;vertical-align:middle;width:calc(100% - 76px);margin-left:8px}
+.oin-spend-models>td{padding:0}
+.oin-spend-models[hidden]{display:none}
 @media(max-width:760px){
     .oin-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
     .oin-tile.is-good{grid-column:1 / -1}
@@ -606,6 +629,22 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
     .oin-limit-set input{width:100%}
     .oin-cost>summary{grid-template-columns:minmax(0,1fr) auto}
     .oin-cost-bar{grid-column:1 / -1;grid-row:2}
+    .oin-spend-wrap{border:0;border-radius:0;background:none;overflow:visible}
+    .oin-spend,.oin-spend-p,.oin-spend-row,.oin-spend-row>*,.oin-spend-models,.oin-spend-models>td{display:block;width:auto}
+    .oin-spend>thead,.oin-spend .oin-models thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+    .oin-spend-p{margin-bottom:8px;border:1px solid var(--border);border-radius:11px;background:var(--bg-card)}
+    .oin-spend-row>*,.oin-spend-row>th{width:auto;padding:0 12px}
+    .oin-spend-calls{padding-bottom:4px}
+    .oin-spend-money{display:flex;align-items:center;gap:10px;padding-bottom:10px}
+    .oin-spend-money .oin-cost-bar{flex:1;width:auto;margin:0}
+    .oin-spend-models[hidden]{display:none}
+    .oin-spend .oin-models,.oin-spend .oin-models tbody,.oin-spend .oin-models tr{display:block;width:auto}
+    .oin-spend .oin-models{margin:0 12px 10px}
+    .oin-spend .oin-models tr{padding:8px 0;border-top:1px solid var(--border)}
+    .oin-spend .oin-models td{display:inline;padding:0;border:0}
+    .oin-spend .oin-models td:nth-child(-n+2){display:block;margin-bottom:2px}
+    .oin-spend .oin-models td[data-k]{margin-right:12px;white-space:nowrap}
+    .oin-spend .oin-models td[data-k]::before{content:attr(data-k) ' ';color:var(--text-muted)}
 }
 @media(max-width:640px){
     #platform-ai .oin-seg-opt span,#platform-ai .oin-icon{min-height:44px;min-width:44px;justify-content:center}

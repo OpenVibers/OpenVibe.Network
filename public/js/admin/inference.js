@@ -10,7 +10,8 @@
        a million output tokens may cost, providers never to use, and the ways of paying less;
      - the uncensored kind carries its two locks, shown and never switchable;
      - spending limits per provider (a day, a month), with what was spent;
-     - what it cost, per provider and model, for the last day or week.
+     - what it cost, per provider and model, for the last day or week: what was answered, what another model
+       answered instead ("passed on") and what nobody answered ("failed").
    Classic script, global scope: it uses admin/core.js (api, esc, toast) and admin/ai.js (paiApi, paiFriendly).
    ═══════════════════════════════════════════════════════════════ */
 const OIN_KINDS = [
@@ -87,21 +88,40 @@ function oinRender() {
 }
 
 // ── The strip: the last day, the last week, what was saved ──────────────────────────────────────────────────────
+// What happened to the calls of one provider or model. OpenVibe.AI (#1301) counts an attempt that timed out or failed
+// as `stepped_in` when a later attempt of the same call answered, and as `failed` only when nothing after it did: the
+// person got an error. `failures` stays the two together. A reading without the split shows `failures` as before.
+function oinTally(r) {
+    const split = !!r && (r.failed != null || r.stepped_in != null);
+    return { answered: Number(r && r.calls) || 0, passed: split ? Number(r.stepped_in) || 0 : 0, failed: Number(r && (split ? r.failed : r.failures)) || 0, split };
+}
 function oinTotals(c) {
-    const t = { cost: 0, calls: 0, failures: 0, tokens: 0 };
-    for (const p of (c && c.by_provider) || []) { t.cost += Number(p.cost) || 0; t.calls += Number(p.calls) || 0; t.failures += Number(p.failures) || 0; t.tokens += (Number(p.tokens_in) || 0) + (Number(p.tokens_out) || 0); }
+    const rows = (c && c.by_provider) || [];
+    const t = { cost: 0, calls: 0, failures: 0, tokens: 0, answered: 0, passed: 0, failed: 0, split: rows.length > 0 };
+    for (const p of rows) {
+        const n = oinTally(p);
+        t.cost += Number(p.cost) || 0; t.calls += Number(p.calls) || 0; t.failures += Number(p.failures) || 0; t.tokens += (Number(p.tokens_in) || 0) + (Number(p.tokens_out) || 0);
+        t.answered += n.answered; t.passed += n.passed; t.failed += n.failed; t.split = t.split && n.split;
+    }
     return t;
+}
+const OIN_PASSED_TIP = 'Too slow or busy; another model answered';
+/** "53 answered · 142 passed on · 4 failed": passed on is quiet, failed (nobody answered) alone takes the warning colour. */
+function oinCallWords(n) {
+    return '<span class="oin-answered">' + oinCount(n.answered) + ' answered</span>'
+        + (n.passed ? ' · <span class="oin-passed" title="' + OIN_PASSED_TIP + '">' + oinCount(n.passed) + ' passed on</span>' : '')
+        + (n.failed ? ' · <span class="oin-failed">' + oinCount(n.failed) + ' failed</span>' : '');
 }
 function oinStrip() {
     const day = oinTotals(OIN.data.costs_24h), week = oinTotals(OIN.data.costs_7d);
     const s = (OIN.data.kinds && OIN.data.kinds.chat && OIN.data.kinds.chat.savings) || {};
     const batch = s.batches || {}, cache = s.prompt_cache || {}, answers = s.answer_cache || {};
     const tile = (label, big, sub, tone = '') => '<div class="oin-tile' + (tone ? ' is-' + tone : '') + '"><span class="oin-tile-k">' + label + '</span><b>' + big + '</b><span class="oin-tile-sub">' + sub + '</span></div>';
-    const failed = (t) => t.failures ? ' · <span class="oin-bad">' + oinCount(t.failures) + ' failed</span>' : '';
+    const failed = (t) => t.failed ? ' · <span class="oin-failed">' + oinCount(t.failed) + ' failed</span>' : '';
     const saved = batch.saved_usd != null ? oinMoney(batch.saved_usd) : '—';
     return '<div class="oin-strip">'
-        + tile('Last 24 hours', oinMoney(day.cost), oinCount(day.calls) + ' calls · ' + oinCount(day.tokens) + ' tokens' + failed(day))
-        + tile('Last 7 days', oinMoney(week.cost), oinCount(week.calls) + ' calls · ' + oinCount(week.tokens) + ' tokens' + failed(week))
+        + tile('Last 24 hours', oinMoney(day.cost), oinCount(day.answered) + ' answered · ' + oinCount(day.tokens) + ' tokens' + failed(day))
+        + tile('Last 7 days', oinMoney(week.cost), oinCount(week.answered) + ' answered · ' + oinCount(week.tokens) + ' tokens' + failed(week))
         + tile('Saved this week', saved, (batch.runs ? oinCount(batch.runs) + ' batch runs' : 'no batch runs yet') + ' · ' + oinCount(cache.cached_tokens) + ' cached tokens · ' + oinCount(answers.cached_runs) + ' reused answers', batch.saved_usd > 0 ? 'good' : '')
         + '</div>';
 }
@@ -217,19 +237,31 @@ function oinLimits() {
 }
 
 // ── What it cost ─────────────────────────────────────────────────────────────────────────────────────────────────
+/** The line on top, in plain words: the calls people made in these days, and how many nobody answered. */
+function oinCostsLead(c) {
+    const t = oinTotals(c), when = OIN.window === '7d' ? 'In the last 7 days' : 'In the last 24 hours';
+    if (!t.split) return '<p class="oin-cost-lead">' + when + ': ' + oinCount(t.answered) + ' calls answered' + (t.failed ? ', <span class="oin-failed">' + oinCount(t.failed) + ' failed</span>' : '') + '.</p>';
+    return '<p class="oin-cost-lead">' + when + ' people made ' + oinCount(t.answered + t.failed) + ' calls; ' + (t.failed ? '<span class="oin-failed">' + oinCount(t.failed) + ' got no answer</span>' : 'every one was answered') + '.</p>';
+}
+/** A table on a computer, a card per provider on a phone; a provider opens to its models. Most expensive first. */
 function oinCosts() {
     const c = OIN.window === '7d' ? OIN.data.costs_7d : OIN.data.costs_24h;
     const rows = ((c && c.by_provider) || []).slice().sort((a, b) => (Number(b.cost) || 0) - (Number(a.cost) || 0));
     const seg = '<div class="oin-seg oin-seg-sm" role="radiogroup" aria-label="Which days">' + [['24h', 'Last 24 hours'], ['7d', 'Last 7 days']].map(([id, label]) => '<label class="oin-seg-opt"><input type="radio" name="oin-window" value="' + id + '" data-oin="window" data-ov-native' + (OIN.window === id ? ' checked' : '') + '><span>' + label + '</span></label>').join('') + '</div>';
     if (!rows.length) return seg + '<p class="muted oin-note">No calls in this window.</p>';
     const max = Math.max(...rows.map((r) => Number(r.cost) || 0), 0.000001);
-    const row = (r) => '<details class="oin-cost"><summary><span class="oin-cost-name">' + esc(oinProviderName(r.provider)) + '</span>'
-        + '<span class="oin-cost-bar" aria-hidden="true"><span style="width:' + Math.max(2, Math.round((Number(r.cost) || 0) / max * 100)) + '%"></span></span>'
-        + '<span class="oin-cost-n"><b>' + oinMoney(r.cost) + '</b> <span class="muted">' + oinCount(r.calls) + ' calls' + (r.failures ? ' · <span class="oin-bad">' + oinCount(r.failures) + ' failed</span>' : '') + '</span></span></summary>'
-        + '<table class="pai-table oin-models"><thead><tr><th>Model</th><th>Calls</th><th>Tokens in</th><th>Tokens out</th><th>Cost</th></tr></thead><tbody>'
-        + (r.by_model || []).map((m) => '<tr><td><code>' + esc(m.model) + '</code></td><td>' + oinCount(m.calls) + (m.failures ? ' <span class="oin-bad">(' + oinCount(m.failures) + ' failed)</span>' : '') + '</td><td>' + oinCount(m.tokens_in) + '</td><td>' + oinCount(m.tokens_out) + '</td><td>' + oinMoney(m.cost) + '</td></tr>').join('')
-        + '</tbody></table></details>';
-    return seg + '<div class="oin-costs">' + rows.map(row).join('') + '</div>';
+    const models = (r) => '<table class="pai-table oin-models"><thead><tr><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Tokens in</th><th scope="col">Tokens out</th><th scope="col">Cost</th></tr></thead><tbody>'
+        + (r.by_model || []).map((m) => '<tr><td><code>' + esc(m.model) + '</code></td><td>' + oinCallWords(oinTally(m)) + '</td><td data-k="In">' + oinCount(m.tokens_in) + '</td><td data-k="Out">' + oinCount(m.tokens_out) + '</td><td data-k="Cost">' + oinMoney(m.cost) + '</td></tr>').join('')
+        + '</tbody></table>';
+    const row = (r, i) => '<tbody class="oin-spend-p" data-provider="' + esc(r.provider) + '"><tr class="oin-spend-row">'
+        + '<th scope="row"><button type="button" class="oin-spend-open" data-oin-act="models" aria-expanded="false" aria-controls="oin-spend-m' + i + '"><span class="oin-cost-name">' + esc(oinProviderName(r.provider)) + '</span><i class="fa-solid fa-chevron-down oin-chev" aria-hidden="true"></i></button></th>'
+        + '<td class="oin-spend-calls">' + oinCallWords(oinTally(r)) + '</td>'
+        + '<td class="oin-spend-money"><b>' + oinMoney(r.cost) + '</b><span class="oin-cost-bar" aria-hidden="true"><span style="width:' + Math.max(2, Math.round((Number(r.cost) || 0) / max * 100)) + '%"></span></span></td></tr>'
+        + '<tr class="oin-spend-models" id="oin-spend-m' + i + '" hidden><td colspan="3">' + models(r) + '</td></tr></tbody>';
+    const passed = rows.some((r) => oinTally(r).passed);
+    return seg + oinCostsLead(c)
+        + '<div class="oin-spend-wrap"><table class="oin-spend"><thead><tr><th scope="col">Provider</th><th scope="col">Calls</th><th scope="col">Cost</th></tr></thead>' + rows.map(row).join('') + '</table></div>'
+        + (passed ? '<p class="muted oin-note">Passed on: ' + OIN_PASSED_TIP.toLowerCase() + '. Failed: nobody answered, the person got an error.</p>' : '');
 }
 
 
@@ -360,6 +392,12 @@ async function oinClick(ev) {
     if (act === 'save-rules') return oinSaveRules(btn);
     if (act === 'save-endpoint') return oinSaveEndpoint(btn);
     if (act === 'propose-prices') return oinProposePrices(btn);
+    if (act === 'models') {
+        const open = btn.getAttribute('aria-expanded') !== 'true', list = document.getElementById(btn.getAttribute('aria-controls'));
+        btn.setAttribute('aria-expanded', String(open));
+        if (list) list.hidden = !open;
+        return;
+    }
     const card = btn.closest('.oin-kind');
     if (!card) return;
     const kind = card.dataset.kind, d = oinDraft(kind), i = Number(btn.dataset.i);
