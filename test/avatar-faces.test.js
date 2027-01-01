@@ -101,6 +101,13 @@ const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
         assert.deepStrictEqual(rasterised, [192, 512], 'two callers at once: rasterised once');
         ({ r } = await get('velvetcomet?s=200', BROWSER));
         assert.match(r.headers.get('content-type'), /^image\/svg\+xml/, 'a browser takes SVG');
+        // svg-quality-zero: a caller that names SVG at q=0 declines it (RFC 9110 §12.4.2), so a size gets the PNG.
+        for (const [accept, want] of [['image/png, image/svg+xml;q=0', 'image/png'], ['image/png', 'image/png'],
+            ['IMAGE/SVG+XML ; Q=0.000, */*', 'image/png'], ['image/svg+xml;q=bad', 'image/png'],
+            ['image/png, image/svg+xml;q=0.5', 'image/svg+xml'], ['image/svg+xml;q=0, image/svg+xml;q=0.1', 'image/svg+xml']]) {
+            ({ r } = await get('velvetcomet?s=200', { accept }));
+            assert.strictEqual(r.headers.get('content-type').split(';')[0], want, `Accept: ${accept}`);
+        }
         ({ r } = await get('velvetcomet.svg?s=200', { accept: '*/*' }));
         assert.match(r.headers.get('content-type'), /^image\/svg\+xml/, '.svg is SVG');
         rasterOn = false;

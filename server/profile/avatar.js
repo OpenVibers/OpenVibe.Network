@@ -280,6 +280,25 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
 
     const pub = express.Router();
     const EXT = /\.(png|jpg|svg)$/i;
+    // Does the caller name SVG with a quality above zero (RFC 9110 §12.4.2)? Only an explicit image/svg+xml range
+    // counts, as before; "image/svg+xml;q=0" declines it, and a range with a malformed q is not read as taking it.
+    function acceptsSvg(accept) {
+        let best = 0;
+        for (const range of String(accept || '').split(',')) {
+            const [type, ...params] = range.split(';');
+            if (type.trim().toLowerCase() !== 'image/svg+xml') continue;
+            let q = 1;
+            for (const param of params) {
+                const [k, v = ''] = param.split('=');
+                if (k.trim().toLowerCase() !== 'q') continue;
+                const t = v.trim();
+                q = /^(0(\.\d{0,3})?|1(\.0{0,3})?)$/.test(t) ? Number(t) : 0;
+                break;
+            }
+            if (q > best) best = q;
+        }
+        return best > 0;
+    }
     async function sendAvatar(req, res, row, fallback = '?', ext = '') {
         // Do not cache redirects or missing-name initials; both can change owners immediately.
         res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' });
@@ -291,7 +310,7 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
             const drawn = drawings.svg(person, req.query.s);
             if (drawn) {
                 res.vary('Accept');
-                const takesSvg = /image\/svg\+xml/i.test(String(req.get('accept') || ''));
+                const takesSvg = acceptsSvg(req.get('accept'));
                 const png = ext === 'png' || (ext !== 'svg' && req.query.s != null && !takesSvg) ? await drawings.png(person, req.query.s) : null;
                 if (png) return res.type('image/png').send(png);
                 return res.type('image/svg+xml').send(drawn);

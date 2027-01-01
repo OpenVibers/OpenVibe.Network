@@ -205,8 +205,8 @@ cacheable: 302 to the picture, or a generated initial; usable in any `<img>` on 
 address is ever redirected to (a legacy off-network row gets the initial).
 With the admin setting `faces` = `names` (default `letters`; `server/profile/faces.js`), somebody without a picture
 gets the drawing their name makes (openvibe-shared `faces` + `name-art`, still) in place of the letter: SVG, or PNG for
-`.png` and for `?s=` from a caller that does not take SVG (rasterised by the host's `rsvg-convert` or `resvg`, kept in
-`data/avatar-faces`). A hidden profile, a ban, an anon or a name not in use answers the letter, as an unknown name does.
+`.png` and for `?s=` from a caller that does not take SVG (its `Accept` names no `image/svg+xml` with q above 0;
+rasterised by the host's `rsvg-convert` or `resvg`, kept in `data/avatar-faces`). A hidden profile, a ban, an anon or a name not in use answers the letter, as an unknown name does.
 Until the installed Shared has `faces.js` the setting reads as letters. The profile page's addresses carry `&f=n` while
 it is on, so a preview kept by address is not the old one.
 Sync: the Network pushes changes to Live (`POST /internal/user-avatar` on Live); Live reports its own avatar
