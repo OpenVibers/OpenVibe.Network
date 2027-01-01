@@ -45,8 +45,9 @@ const { createFrameService } = require('../server/frame/service');
 
     down = true;
     ({ r, d } = await get('?q=down'));
-    assert.strictEqual(r.status, 200);
-    assert.deepStrictEqual(d, { suggestions: [] }, 'Search not answering is an empty list');
+    assert.strictEqual(r.status, 503);
+    assert.strictEqual(r.headers.get('cache-control'), 'no-store');
+    assert.deepStrictEqual(d, { error: 'Search is unavailable' }, 'Search failing is not an empty answer');
 
     server.close(); search.close();
     console.log('frame suggest: Search through Network for the navbar, per person, kept 30 s ok');
