@@ -89,12 +89,16 @@ async function checkOpen(db, bot, row, device, now) {
  * The exit reserves bytes before it sends them (both directions), for one stream { id, host, port } of a session settled
  * to it. Both counters and the stream's log row move together or not at all: over the person's allowance is daily_cap,
  * over the exit's limit is exit_full, a stream that changed its site or exit, or was ended, is stream_mismatch.
+ * Bot is asked each time, as at open(): a machine whose owner took its connection back, or that is no longer official,
+ * carries no more bytes of a stream already open (exit_unavailable); no Bot to ask is the same.
  */
-async function reserve(db, nodeId, { session_id: session, bytes, stream: given } = {}, now) {
+async function reserve(db, nodeId, { session_id: session, bytes, stream: given } = {}, now, { bot } = {}) {
     if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > 67_108_864) throw fail(422, 'invalid_bytes');
     const stream = streamOf(given);
     const s = await exitSettings(db);
     if (!s.on || !s.nodes.includes(nodeId)) throw fail(403, 'not_an_exit');
+    // asked before the transaction, so no lock waits on Bot
+    if (!await isExit(db, bot, nodeId)) throw fail(403, 'exit_unavailable');
     const d = day(now);
     return db.tx(async (tx) => {
         // The session is read under a share lock, so a stop or a move to another exit settles before or after, never between.

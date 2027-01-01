@@ -377,11 +377,14 @@ async function networkPart(db, userId) {
     });
     // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
     add('today_streams.json', (await rowsFor('today_streams.json', 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
-    // Their bytes through an OpenVibe exit, one row a day (server/link/exit.js; kept two days).
-    add('browsing_exit.json', (await rowsFor('browsing_exit.json', 'link_exit_usage', "scope = 'person' AND holder = ?", [u.subject_id])).rows);
-    // The abuse log's streams of theirs through an OpenVibe exit (the last 30 days, or longer under a complaint's hold);
-    // the complaint's own words are staff's note about someone else's report and stay out.
-    add('browsing_exit_log.json', (await rowsFor('browsing_exit_log.json', 'link_exit_log', 'owner_subject = ?', [u.subject_id], { omit: ['held_for'] })).rows);
+    // The OpenVibe exit's rows (server/link/exit.js) for the person and every account folded into it, the same rows
+    // erasure deletes. Their bytes through an exit, one row a day (kept two days):
+    const inExit = `(${subjects.map(() => '?').join(',')})`;
+    const exitRows = async (name, table, where, opts) => (subjects.length ? (await rowsFor(name, table, `${where} IN ${inExit}`, subjects, opts)).rows : []);
+    add('browsing_exit.json', await exitRows('browsing_exit.json', 'link_exit_usage', "scope = 'person' AND holder"));
+    // The abuse log's streams of theirs (the last 30 days, or longer under a complaint's hold). Whether and when a
+    // complaint holds a row, and its words, are staff's handling of someone else's report: they stay out.
+    add('browsing_exit_log.json', await exitRows('browsing_exit_log.json', 'link_exit_log', 'owner_subject', { omit: ['held_for', 'held_at'] }));
     add('developer_projects.json', {
         owned: (await rowsFor('developer_projects.json', 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
         memberships: (await rowsFor('developer_projects.json', 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,

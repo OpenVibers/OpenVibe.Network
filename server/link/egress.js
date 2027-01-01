@@ -370,7 +370,7 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
         // An OpenVibe exit reserves the bytes of a session settled to it before it sends them (./exit.js).
         self.post('/egress/exit/usage', express.json({ limit: '2kb' }), wrap(async (req, res) => {
             const db = req.app.locals.db, n = await ownNode(db, req);
-            res.json(await exits.reserve(db, n.id, req.body || {}, now()));
+            res.json(await exits.reserve(db, n.id, req.body || {}, now(), { bot: exitBot(req.app.locals) }));
         }));
         // ...and says when a stream closed, for the abuse log's end.
         self.post('/egress/exit/streams/end', express.json({ limit: '2kb' }), wrap(async (req, res) => {
@@ -413,8 +413,12 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
                     await tx.prepare('UPDATE link_egress_sessions SET expires_at = ? WHERE session_id = ?').run(b.expires_at, req.params.session);
                     await tx.prepare('UPDATE link_egress_route_sessions SET expires_at = ? WHERE parent_session = ? AND ended = false').run(b.expires_at, req.params.session);
                 } else {
-                    await tx.prepare(`UPDATE link_egress_sessions SET machine = ?, desk = ?, node_id = ?, credential_hash = ?, expires_at = ?, ended = false
-                        WHERE session_id = ?`).run(b.machine, b.desk, route.device || null, sha(b.credential), b.expires_at, req.params.session);
+                    // A reopen or a move starts as a first registration does: the old host's node and its exit-only mark
+                    // are that host's (a stale host_node made Bot's read of the new machine's plan desk_unknown for good,
+                    // and its lease was refused before the new host could read its own plan). Until the new host reads
+                    // it, Bot's read settles the strict plan (exit-only); only the host's own read hands out a credential.
+                    await tx.prepare(`UPDATE link_egress_sessions SET machine = ?, desk = ?, node_id = ?, credential_hash = ?, expires_at = ?, ended = false,
+                        exit_only = false, host_node = NULL WHERE session_id = ?`).run(b.machine, b.desk, route.device || null, sha(b.credential), b.expires_at, req.params.session);
                     await tx.prepare('UPDATE link_egress_route_sessions SET ended = true WHERE parent_session = ?').run(req.params.session);
                 }
             });

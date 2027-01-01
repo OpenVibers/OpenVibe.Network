@@ -119,12 +119,33 @@ const exitLogPage = require('../server/privacy/exit-log');
             assert.equal((await res.json()).exit, true);
             res = await fetch(url.replace('desk=desk-log', 'desk=desk-nope'));
             assert.equal(res.status, 404);
+
+            // Run moves a desk whose host had read its plan to another machine: the old host's node and mark go with
+            // the move, so Bot's read for the new machine is the strict plan (before the review: desk_unknown for good).
+            const moving = await mkSession('desk-move');
+            await egress.settleDesk(db, moving, keyBytes, now, { host: (await egress.cloudHost(bot, await nodeRow(homeNode.id))).host, bot });
+            const marks = () => db.prepare('SELECT machine, host_node, exit_only FROM link_egress_sessions WHERE session_id = ?').get(moving);
+            assert.deepEqual(await marks(), { machine: homeMachine, host_node: homeNode.id, exit_only: true });
+            sub = 'svc:run';
+            const put = (body) => fetch(`http://127.0.0.1:${server.address().port}/internal/egress/sessions/${moving}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ owner: person.subject_id, desk: 'desk-move', credential: 'A'.repeat(43), expires_at: now + 3_600_000, ...body }) });
+            assert.equal((await put({ machine: homeMachine })).status, 200);
+            assert.deepEqual(await marks(), { machine: homeMachine, host_node: homeNode.id, exit_only: true }, 'a retry of the live registration keeps its host');
+            const newMachine = `dev_${ids.ulid()}`;
+            assert.equal((await put({ machine: newMachine })).status, 200);
+            assert.deepEqual(await marks(), { machine: newMachine, host_node: null, exit_only: false }, 'a move starts as a first registration');
+            sub = 'svc:bot';
+            assert.deepEqual(await plan({ machine: newMachine, desk: 'desk-move' }, moving),
+                { session_id: moving, machine: newMachine, desk: 'desk-move', exit_only: true, mode: 'link', exit: true, routes: [] },
+                'Bot\'s read for the new machine: the strict plan, so its lease can go ahead and the new host read its own');
+            await unknown({ machine: homeMachine, desk: 'desk-move' }, moving, 'never the old machine again');
+            await db.prepare('UPDATE link_egress_sessions SET ended = true WHERE session_id = ?').run(moving);
         } finally { server.close(); }
     }
 
     // ── Every reservation names its stream; the log row moves with the counters or not at all ──
     const stream = { id: 'stream-a1', host: 'Shop.Example.', port: 443 };
-    const reserve = (body, t = now, node = exitNode.id) => exits.reserve(db, node, { session_id: session, bytes: 100, stream, ...body }, t);
+    const reserve = (body, t = now, node = exitNode.id) => exits.reserve(db, node, { session_id: session, bytes: 100, stream, ...body }, t, { bot });
     for (const bad of [undefined, {}, { ...stream, id: 'short' }, { ...stream, id: 12345678 }, { ...stream, host: 'bad host' }, { ...stream, host: '' },
         { ...stream, port: 22 }, { ...stream, port: 8080 }, { ...stream, port: '443' }, { ...stream, host: 'a'.repeat(254) }]) {
         await assert.rejects(reserve({ stream: bad }), { code: 'egress.invalid_stream' }, JSON.stringify(bad));
@@ -202,8 +223,8 @@ const exitLogPage = require('../server/privacy/exit-log');
         assert.equal(await audits('exit_log_hold'), 1);
         const other = await mkSession('desk-log-2');
         await egress.settleDesk(db, other, keyBytes, now, { host: { owner: home.subject_id, lends: false }, bot });
-        await exits.reserve(db, exitNode.id, { session_id: other, bytes: 10, stream: { id: 'stream-b1', host: 'news.example', port: 443 } }, now);
-        await exits.reserve(db, exitNode.id, { session_id: other, bytes: 10, stream: { id: 'stream-b2', host: 'news.example', port: 443 } }, now);
+        await exits.reserve(db, exitNode.id, { session_id: other, bytes: 10, stream: { id: 'stream-b1', host: 'news.example', port: 443 } }, now, { bot });
+        await exits.reserve(db, exitNode.id, { session_id: other, bytes: 10, stream: { id: 'stream-b2', host: 'news.example', port: 443 } }, now, { bot });
         await db.prepare("UPDATE link_exit_log SET last_at = ? WHERE stream_id = 'stream-b2'").run(now + exits.KEEP_MS - 1000);   // its last bytes later
         const count = (s) => db.prepare('SELECT COUNT(*) FROM link_exit_log WHERE session_id = ?').pluck().get(s).then(Number);
         clock = now + exits.KEEP_MS + 1;
@@ -212,22 +233,32 @@ const exitLogPage = require('../server/privacy/exit-log');
         await exits.prune(db, now + 2 * exits.KEEP_MS);
         assert.equal(await count(session), 2, 'however long the complaint takes');
         assert.equal(await count(other), 0);
-        await exits.reserve(db, exitNode.id, { session_id: other, bytes: 10, stream: { id: 'stream-b3', host: 'news.example', port: 443 } }, now);
+        await exits.reserve(db, exitNode.id, { session_id: other, bytes: 10, stream: { id: 'stream-b3', host: 'news.example', port: 443 } }, now, { bot });
         assert.deepEqual((await post('/release', { session_id: session })).body, { session_id: session, streams: 2, held: false });
         assert.equal((await post('/release', { session_id: session })).status, 404, 'nothing left to release');
         await post('/hold', { session_id: session, complaint: 'TierHive ticket 2' });
     } finally { server.close(); }
 
     // ── In the export, without staff's note; erased with the account unless a complaint holds it ──
+    // An account folded into theirs: its rows are in the export as erasure deletes them.
+    const folded = await mkUser('logfolded');
+    await db.prepare('UPDATE users SET merged_into = ? WHERE id = ?').run(person.id, folded.id);
+    await db.prepare(`INSERT INTO link_exit_log(session_id, stream_id, owner_subject, exit_node, site_host, site_port, started_at, last_at, bytes)
+        VALUES (?, 'stream-f1', ?, ?, 'old.example', 443, ?, ?, 5)`).run(`ses_${ids.ulid()}`, folded.subject_id, exitNode.id, now, now);
+    await db.prepare("INSERT INTO link_exit_usage(day, scope, holder, bytes) VALUES (?, 'person', ?, 5)").run(new Date(now).toISOString().slice(0, 10), folded.subject_id);
     const part = await accounts.networkPart(db, person.id);
     const file = part.files.find((f) => f.name === 'browsing_exit_log.json');
-    assert.deepEqual(file.content.map((x) => x.stream_id).sort(), ['stream-a1', 'stream-b3', 'stream-ip']);
-    assert.ok(file.content.every((x) => !('held_for' in x)), 'the complaint\'s words are not in the export');
+    assert.deepEqual(file.content.map((x) => x.stream_id).sort(), ['stream-a1', 'stream-b3', 'stream-f1', 'stream-ip']);
+    assert.equal(Number(await db.prepare("SELECT COUNT(*) FROM link_exit_log WHERE owner_subject = ? AND held_at IS NOT NULL").pluck().get(person.subject_id)), 2, 'two of them are held');
+    assert.ok(file.content.every((x) => !('held_for' in x) && !('held_at' in x)), 'neither the complaint\'s words nor that a complaint holds a row are in the export');
+    assert.deepEqual(part.files.find((f) => f.name === 'browsing_exit.json').content.map((x) => x.holder).sort(), [person.subject_id, folded.subject_id].sort(),
+        'the folded account\'s bytes too');
     const scheduled = await accounts.scheduleDeletion(db, person, { auth_time: Math.floor(Date.now() / 1000) }, 'logperson');
     const work = await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(scheduled.body.deletion_id);
     await accounts.erase(db, work, { now: Date.parse(work.delete_after) + 1 });
     const left = await db.prepare('SELECT stream_id FROM link_exit_log WHERE owner_subject = ? ORDER BY stream_id').pluck().all(person.subject_id);
     assert.deepEqual(left, ['stream-a1', 'stream-ip'], 'erased with the account, except the streams a complaint holds');
+    assert.equal(await db.prepare('SELECT COUNT(*) FROM link_exit_log WHERE owner_subject = ?').pluck().get(folded.subject_id).then(Number), 0, 'and the folded account\'s');
 
     // ── The privacy page says so ──
     const legal = require('openvibe-shared/legal');
