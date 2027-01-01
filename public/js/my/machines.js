@@ -100,7 +100,7 @@ function mcCard(read, t) {
 
     // What it does for you, and, kept apart, what it does for other people (2026-11-12).
     const forYou = mcForYou(card, m);
-    const forOthers = mcForOthers(m);
+    const forOthers = mcOthersDrawn(saver, () => mcForOthers(m));
     const screen = mcScreenBlock(card, m);
     const links = mcSharesBlock(m);
     const desks = mcDesksBlock(card, m);
@@ -394,11 +394,12 @@ function mcSaves({ m, parts, side, said, names, labels, needs }, { row, box, tex
     s.rows.push(r);
     if (r.needs && r.needs.offer) {
         const id = `${box.getAttribute('id')}-offer`;
-        const yes = mcEl('button', 'btn btn-primary btn-small', ['Turn on both'], { type: 'button' });
-        const no = mcEl('button', 'btn btn-outline btn-small', ['Not now'], { type: 'button' });
+        const yes = mcEl('button', 'btn btn-primary btn-small', ['Turn on both'], { type: 'button', id: `${id}-yes` });
+        const no = mcEl('button', 'btn btn-outline btn-small', ['Not now'], { type: 'button', id: `${id}-no` });
         r.offer = row.mcOffer = mcEl('div', 'mc-offer', [mcEl('p', '', [r.needs.offer], { id }), mcEl('div', 'mc-acts', [yes, no])], { role: 'group', 'aria-describedby': id });
         r.offer.hidden = true;
         r.offerYes = yes;
+        r.offerNo = no;
         yes.addEventListener('click', () => { r.offer.hidden = true; mcAsk(s, [...parts, r.needs.part], true); box.focus(); });
         no.addEventListener('click', () => { r.offer.hidden = true; box.focus(); });
     }
@@ -432,8 +433,47 @@ function mcShow(s, r) {
     return st;
 }
 
+/** Whether Bot says whose jobs may use the machine's connection: only then has "For others" its switch (mcForOthers). */
+const mcNetSaid = (m) => typeof ((m && m.controls) || {}).network_for === 'string';
+/** "For others" as drawn by `draw`, remembered with its rows and what it was drawn for, so a read can draw it again. */
+function mcOthersDrawn(s, draw) {
+    const from = s.rows.length;
+    const field = draw();
+    s.others = { field, net: mcNetSaid(s.m), rows: s.rows.slice(from) };
+    return field;
+}
+/**
+ * A read that adds or takes away Bot's word on the connection (a Bot updated, or rolled back, while the page was away)
+ * changes what "For others" holds: its switch, and whether lending asks first. So it is drawn again from the saver:
+ * taps still saving stay asked (they live in the saver, not the rows), a row that was saving still says when it saved,
+ * and the focus stays on the same switch (a button of an offer that is gone hands it to that offer's switch).
+ */
+function mcRedrawOthers(s) {
+    const was = s.others;
+    if (!was || mcNetSaid(s.m) === was.net) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusId = active && active !== was.field && was.field.contains(active) ? active.getAttribute('id') || '' : null;
+    const old = new Map(was.rows.map((r) => [r.box.getAttribute('id'), r]));
+    s.rows = s.rows.filter((r) => !was.rows.includes(r));
+    const field = mcOthersDrawn(s, () => mcForOthers(s.m));
+    for (const r of s.others.rows) {
+        const o = old.get(r.box.getAttribute('id'));
+        if (o) { r.asked = o.asked; r.state = o.state; }
+    }
+    was.field.replaceWith(field);
+    if (focusId === null) return;
+    const places = s.others.rows.flatMap((r) => [r.box, r.offerYes, r.offerNo]).filter(Boolean);
+    const at = (id) => places.find((n) => n.getAttribute('id') === id);
+    const to = at(focusId) || at(focusId.replace(/-offer-(yes|no)$/, '')) || (s.others.rows[0] && s.others.rows[0].box);
+    if (!to) return;
+    // An access switch drawn again waits for the answer already read (access.js) before it can take the focus.
+    if (to.disabled && s.draw.access) s.draw.access.then(() => to.focus(), () => {});
+    else to.focus();
+}
+
 /** The card as it is now: each switch, how its save goes, the words at the top and the numbers on the tabs. */
 function mcPaint(s) {
+    mcRedrawOthers(s);
     for (const r of s.rows) {
         const st = mcShow(s, r);
         const why = r.parts.map((p) => s.why.get(p)).find(Boolean) || '';
@@ -640,7 +680,7 @@ function mcForYou(card, m) {
 /** For other people: what this computer lends to people other than you. Off unless turned on. */
 function mcForOthers(m) {
     const c = m.controls || {};
-    const saves = (route, yes, no) => ({ m, parts: [`sw:${route}`], side: 'others', said: (on) => `Saved. ${m.name || 'This computer'} ${on ? yes : no}` });
+    const saves = (route, yes, no) => ({ m, parts: [`sw:${route}`], side: 'others', said: (on) => `Saved. ${m.name || 'This computer'} ${on ? (typeof yes === 'function' ? yes() : yes) : no}` });
     const field = mcEl('fieldset', 'mc-roles mc-switches mc-others', [mcEl('legend', '', ['For other people'])]);
     // 12-12 (the owner: "make sure we're clear, transparent"): each switch says what it shares, the connection included.
     field.append(mcEl('p', 'mc-lede', ['Everything here is off until you turn it on, and each needs its setup on this computer first. Other people never see your files, your screen, your programs or your sign-ins. ',
@@ -689,11 +729,15 @@ function mcForOthers(m) {
     // same sandbox as yours, never with your sign-ins. Shown wherever the machine has a job worker or could have one.
     const w = c.worker || null;
     if (w || (m.roles || []).includes('codes.worker')) {
+        // As its note says: while the connection is only for your own jobs, only their tools (with no network) run.
+        const jobsYes = () => ((mcSaver(m).m.controls || {}).network_for === 'owner'
+            ? 'runs other people\u2019s tools, with no network. Their coding tasks and agents run here once its internet connection is for everybody\u2019s jobs.'
+            : 'runs other people\u2019s coding tasks, agents and tools.');
         const canJobs = !!(w && w.serve_others && w.classes && w.classes.length);
         field.append(mcRow(`mc-${m.id}-jobs`, 'fa-people-group', 'Run other people\u2019s coding tasks, agents and tools',
             'Coding tasks, agents and the tools people make on openvibe.tools may run here, each in its own locked box: tasks and agents with only the public internet (through this computer\u2019s connection), tools with no network at all. They never get your files, your sign-ins or your keys.',
             false, null,
-            { saves: { ...saves('shared-jobs', 'runs other people\u2019s coding tasks, agents and tools.', 'runs only yours.'), ...needs('Only their tools run now, with no network: its internet connection is only for your own jobs.') }, disabled: !canJobs && !c.shared_jobs, hint: canJobs ? '' : 'This computer runs only your own tasks. Set it up again with: openvibe-link install --worker --serve-others' }));
+            { saves: { ...saves('shared-jobs', jobsYes, 'runs only yours.'), ...needs('Only their tools run now, with no network: its internet connection is only for your own jobs.') }, disabled: !canJobs && !c.shared_jobs, hint: canJobs ? '' : 'This computer runs only your own tasks. Set it up again with: openvibe-link install --worker --serve-others' }));
     }
     if (typeof mcAccessSwitches === 'function') field.append(...[mcAccessSwitches(m, 'others')].filter(Boolean));
     return field;

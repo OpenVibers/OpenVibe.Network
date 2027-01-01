@@ -5,6 +5,7 @@
 // stops; and a Bot that does not say shows no switch at all. The hub passes only Bot's two words through.
 //   node test/machines-network-for.test.js
 const assert = require('assert');
+const vm = require('vm');
 const { page } = require('./helpers/machines-page');
 const machines = require('../server/registry/machines');
 
@@ -23,16 +24,19 @@ const giver = (over = {}) => ({ id: 'dev_G', kind: 'server', online: true, name:
         screen: { available: false, live: false }, desk: { available: true, sandboxed: true, max: 7, kinds: ['browser', 'desktop'] },
         ai: { available: false }, worker: { classes: ['code'], serve_others: true }, ...over } });
 
-/** The page against a hub that keeps what it is told about one machine. */
-async function open(machine) {
+/** The page against a hub that keeps what it is told about one machine; a switch in `hold` answers when let go. */
+async function open(machine, hold = new Map()) {
     const p = page({ answers: (m, url, body) => {
         if (url === '/api/v1/machines/roles') return { roles: ROLES };
-        if (m === 'GET' && url === '/api/v1/machines') return { machines: [machine] };
+        if (m === 'GET' && url === '/api/v1/machines') return { machines: [JSON.parse(JSON.stringify(machine))] };
         const sw = /^\/api\/v1\/machines\/dev_G\/(shared-desks|shared-desktops|shared-jobs|network-for)$/.exec(url);
         if (m === 'POST' && sw) {
-            if (sw[1] === 'network-for') machine.controls.network_for = body.network_for;
-            else machine.controls[sw[1].replace('-', '_')] = body.on;
-            return { machine: JSON.parse(JSON.stringify(machine)) };
+            const save = () => {
+                if (sw[1] === 'network-for') machine.controls.network_for = body.network_for;
+                else machine.controls[sw[1].replace('-', '_')] = body.on;
+                return { machine: JSON.parse(JSON.stringify(machine)) };
+            };
+            return hold.has(sw[1]) ? new Promise((go) => hold.set(sw[1], () => go(save()))) : save();
         }
         return {};
     } });
@@ -43,7 +47,16 @@ async function open(machine) {
     const offers = () => card.all((n) => n.className === 'mc-offer');
     const posts = () => p.calls.filter((c) => c[0] === 'POST').map(bare);
     const tap = async (b, on) => { b.checked = on; b.fire('change'); await flush(); };
-    return { p, card, box, button, offers, posts, tap, status: () => p.ids['mc-status'].textContent };
+    // Back on the page `ms` after the list was read (mcReturn reads again from 10 s on).
+    const back = async (ms) => {
+        const readAt = vm.runInContext('mcReadAt', p.sandbox);
+        p.sandbox.Date = class extends Date { static now() { return readAt + ms; } };
+        await Promise.all(p.leave('visibilitychange'));
+        await flush();
+    };
+    const reads = () => p.calls.filter((c) => c[0] === 'GET' && c[1] === '/api/v1/machines').length;
+    const focused = () => p.sandbox.document.activeElement;
+    return { p, card, box, button, offers, posts, tap, back, reads, focused, status: () => p.ids['mc-status'].textContent };
 }
 
 (async () => {
@@ -134,6 +147,92 @@ async function open(machine) {
         const t = await open(giver({ network_for: 'everyone' }));
         await t.tap(t.box('net'), false);
         assert.match(t.status(), /^Saved\. Only your own jobs use the internet connection of ov-node-01\.$/);
+    }
+    // ── support-on-return: Bot starts (or stops) saying whose jobs use the connection while the page is away ──
+    // Old → owner: the card gains the switch, and lending asks first; a tap still saving and the focus carry over.
+    {
+        const machine = giver({ shared_jobs: false });
+        const hold = new Map([['shared-jobs', null]]);
+        const t = await open(machine, hold);
+        assert.strictEqual(t.box('net'), undefined);
+        await t.tap(t.box('jobs'), true);   // saving, and its answer waits
+        assert.deepStrictEqual(t.posts(), [['POST', '/api/v1/machines/dev_G/shared-jobs', { on: true }]]);
+        const oldLend = t.box('lend');
+        oldLend.focus();
+        machine.controls.network_for = 'owner';   // Bot updated meanwhile: only the owner's jobs, its default
+
+        await t.back(9999);
+        assert.strictEqual(t.reads(), 1, 'under 10 s: no read');
+        assert.strictEqual(t.box('net'), undefined);
+        await t.back(10000);
+        assert.strictEqual(t.reads(), 2, 'at 10 s: read again');
+        const net = t.box('net');
+        assert.ok(net, 'the switch for the connection, once Bot says');
+        assert.strictEqual(net.checked, false);
+        assert.strictEqual(t.card.all((n) => n.tagName === 'INPUT' && /-net$/.test(n.getAttribute('id') || '')).length, 1, 'drawn once');
+        assert.strictEqual(t.offers().length, 2, 'lending browsers and desktops each ask first now');
+        assert.notStrictEqual(t.box('lend'), oldLend, 'the rows were drawn again');
+        assert.strictEqual(t.focused(), t.box('lend'), 'the focus stays on Lend browsers');
+        assert.strictEqual(t.box('jobs').checked, true, 'the tap still saving stays asked');
+        assert.strictEqual(t.box('jobs').parent.getAttribute('data-save'), 'saving');
+
+        // Space on Lend browsers: nothing saved; the offer opens with Turn on both focused.
+        await t.tap(t.focused(), true);
+        assert.deepStrictEqual(t.posts().length, 1, 'no POST before the offer is answered');
+        const offer = t.offers().find((o) => !o.hidden);
+        assert.ok(offer && /Lending browsers/.test(offer.textContent));
+        assert.strictEqual(t.focused().textContent, 'Turn on both');
+        t.focused().click();
+        await flush();
+        assert.deepStrictEqual(t.posts().slice(1).sort((a, b) => a[1].localeCompare(b[1])), [
+            ['POST', '/api/v1/machines/dev_G/network-for', { network_for: 'everyone' }],
+            ['POST', '/api/v1/machines/dev_G/shared-desks', { on: true }],
+        ]);
+        assert.strictEqual(t.focused(), t.box('lend'));
+
+        // The held jobs save lands on the new row and says it saved.
+        hold.get('shared-jobs')();
+        await flush();
+        assert.strictEqual(t.box('jobs').checked, true);
+        assert.strictEqual(t.box('jobs').parent.getAttribute('data-save'), 'saved');
+    }
+    // Owner → old: the switch and the offers go; the focus on an open offer goes back to its switch, which saves directly.
+    {
+        const machine = giver({ network_for: 'owner' });
+        const t = await open(machine);
+        await t.tap(t.box('lend'), true);
+        assert.strictEqual(t.focused().textContent, 'Turn on both');
+        delete machine.controls.network_for;
+        await t.back(10001);
+        assert.strictEqual(t.reads(), 2);
+        assert.strictEqual(t.box('net'), undefined, 'no switch once Bot no longer says');
+        assert.strictEqual(t.offers().length, 0);
+        assert.doesNotMatch(t.card.textContent, /Its internet connection|Nobody borrows one now/);
+        assert.strictEqual(t.focused(), t.box('lend'), 'the focus on the gone offer goes to its switch');
+        await t.tap(t.box('lend'), true);
+        assert.deepStrictEqual(t.posts(), [['POST', '/api/v1/machines/dev_G/shared-desks', { on: true }]], 'an older Bot: lending saves at once');
+    }
+    // Back with the same word: the rows are not drawn again.
+    {
+        const machine = giver({ network_for: 'owner' });
+        const t = await open(machine);
+        const net = t.box('net');
+        machine.controls.network_for = 'everyone';
+        await t.back(10000);
+        assert.strictEqual(t.box('net'), net, 'the same switch');
+        assert.strictEqual(net.checked, true, 'now saying everybody’s jobs');
+    }
+
+    // ── Other people's jobs turned on: the sentence says what runs, as the row's note does ──
+    {
+        const t = await open(giver({ network_for: 'owner' }));
+        await t.tap(t.box('jobs'), true);
+        assert.deepStrictEqual(t.posts(), [['POST', '/api/v1/machines/dev_G/shared-jobs', { on: true }]]);
+        assert.match(t.card.textContent, /Only their tools run now, with no network/);
+        assert.strictEqual(t.status(), 'Saved. ov-node-01 runs other people’s tools, with no network. Their coding tasks and agents run here once its internet connection is for everybody’s jobs.');
+        const u = await open(giver({ network_for: 'everyone' }));
+        await u.tap(u.box('jobs'), true);
+        assert.strictEqual(u.status(), 'Saved. ov-node-01 runs other people’s coding tasks, agents and tools.');
     }
     console.log('machines-network-for: ok');
 })().catch((e) => { console.error(e); process.exit(1); });
