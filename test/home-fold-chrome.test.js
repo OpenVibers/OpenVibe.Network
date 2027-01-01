@@ -57,12 +57,15 @@ const GLIMPSES = `(() => { window.__glimpses = [];
         const b = n.closest('[data-ov-fold]');
         window.__glimpses.push(document.documentElement.hasAttribute('data-ov-folding') && b && !b.hasAttribute('data-ov-open') ? 'folded' : 'open'); } })
         .observe(document, { childList: true, subtree: true }); })()`;
-// Every frame of a swipe: a folded block that is on the screen.
-const SAMPLE = `(() => { window.__seen = []; window.__frames = 0; window.__sampling = true;
-    const tick = () => { if (!window.__sampling) return; window.__frames++;
-        for (const b of document.querySelectorAll('[data-ov-fold]:not([data-ov-open])')) { const r = b.getBoundingClientRect(); if (r.height && r.top < innerHeight && r.bottom > 0) window.__seen.push(b.dataset.ovFold + '@' + Math.round(scrollY)); }
-        requestAnimationFrame(tick); };
-    requestAnimationFrame(tick); })()`;
+// Every frame of a swipe: a folded block that is on the screen as the frame is drawn. The fold opens what a fast scroll
+// reaches in a frame callback it asks from its scroll listener (ov-fold.js ahead), in the frame it is drawn: it is read by
+// one asked from a scroll listener added after the fold's, so it runs after the fold's. A callback asked a frame before
+// runs first and saw blocks that were open before the frame was drawn (CI 01-01, a page at 4x its speed here: 3 frames, 1 drawn).
+const SAMPLE = `(() => { window.__seen = []; window.__frames = 0; window.__sampling = true; let asked = false;
+    const tick = () => { if (!window.__sampling) return; window.__frames++; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    addEventListener('scroll', () => { if (asked || !window.__sampling) return; asked = true; requestAnimationFrame(() => { asked = false;
+        for (const b of document.querySelectorAll('[data-ov-fold]:not([data-ov-open])')) { const r = b.getBoundingClientRect(); if (r.height && r.top < innerHeight && r.bottom > 0) window.__seen.push(b.dataset.ovFold + '@' + Math.round(scrollY)); } }); }, { passive: true }); })()`;
 
 // In how many frames of a swipe a folded block was on the screen (several blocks in one frame are one).
 const framesWith = (swipe) => new Set(swipe.seen.map((x) => x.split('@')[1])).size;
