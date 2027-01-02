@@ -369,6 +369,14 @@ router.post('/confirm', async (req, res) => {
         }
     }
 
+    // The session again, right before the code: a sign-out, ban or revocation that landed while the email or consent
+    // answer above was written gets no code and no cookie.
+    const still = await require('./session').checkSessionUser(db, out.decoded);
+    if (still.error) {
+        if (still.status === 403) return res.status(403).json({ error: 'User not found or banned' });
+        return res.status(401).json({ error: 'Invalid or expired token' });
+    }
+
     if (devApp) {
         const out = await devTokens.issueCode(db, { app: devApp.app, project: devApp.project, user, redirectUri: redirect_uri, scope, challenge: String(req.body.code_challenge) });
         if (out.error) return res.status(out.status).json({ error: out.error });

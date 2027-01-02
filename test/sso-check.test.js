@@ -51,7 +51,8 @@ app.use(cookieParser());
 const jwt = require('jsonwebtoken');
 const secret = 'test-secret';
 const config = { jwt: { issuer: 'https://openvibe.network', expiresIn: '1h' } };
-const db = { prepare: () => ({ get: (id) => ({ id, username: 'goosely', is_banned: 0, token_valid_after: null }) }) };
+// No session here was signed out of (ended_sessions has no row).
+const db = { prepare: (sql) => ({ get: (id) => (/ended_sessions/.test(sql) ? undefined : { id, username: 'goosely', is_banned: 0, token_valid_after: null }) }) };
 app.get('/sso/check', createSsoCheckRoute(() => ({ db, publicKey: secret, config })));
 app.post('/sso/sync', createSsoSyncRoute(() => ({ db, publicKey: secret, config })));
 const server = http.createServer(app);
