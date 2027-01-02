@@ -57,13 +57,6 @@ function tdAgo(at) {
 const tdNum = (n) => Number(n || 0).toLocaleString();
 const tdSafeUrl = (u) => (/^https:\/\//.test(String(u || '')) ? String(u) : null);
 
-/** The greeting above your name, by your own clock. */
-function renderGreeting() {
-    const h = new Date().getHours();
-    const el = document.getElementById('user-greeting');
-    if (el) el.textContent = h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-}
-
 /** Now: the people you follow who are live, your unread notifications, and Go live for a streamer. */
 function renderNow(live, unread) {
     const box = document.getElementById('td-now');
@@ -299,8 +292,8 @@ function renderContinue(hist) {
     box.hidden = items.length === 0;
 }
 
-/** Your money: OpenCoins and Vibes, with the last change. */
-function renderMoney(coins, last) {
+/** Your balances in the top card: OpenCoins and Vibes, two plain numbers beside Wallet. */
+function renderMoney(coins) {
     const box = document.getElementById('coins');   // the navbar's OpenCoins chip links to /my#coins
     if (!coins || coins.balance == null) { box.hidden = true; return; }
     document.getElementById('td-coins').textContent = tdNum(coins.balance);
@@ -315,22 +308,6 @@ function renderMoney(coins, last) {
             ? (raw / Math.pow(10, scale)).toLocaleString(undefined, { minimumFractionDigits: scale, maximumFractionDigits: scale })
             : tdNum(raw);
     }
-    const t = last && last.transactions && last.transactions[0];
-    const line = document.getElementById('td-money-last');
-    line.replaceChildren();
-    if (t) {
-        // The server makes the words (billing.money-reason@1). The raw key never reaches this line:
-        // an undeclared reason already reads "for something on <site>".
-        const phrase = t.reason_text || `for something on ${t.reason_site || 'OpenVibe'}`;
-        line.append(document.createTextNode(`${t.delta > 0 ? '+' : ''}${tdNum(t.delta)} `));
-        if (t.reason_subject && t.reason_subject.url) {
-            const a = document.createElement('a');
-            a.href = t.reason_subject.url; a.textContent = phrase; a.target = '_blank'; a.rel = 'noopener';
-            line.append(a);
-        } else line.append(document.createTextNode(phrase));
-        line.append(document.createTextNode(` · ${tdAgo(t.created_at)}`));
-    }
-    line.hidden = !t;
     box.hidden = false;
 }
 
@@ -668,19 +645,17 @@ function renderMachineSummary(doc) {
 
 async function loadToday() {
     if (!document.getElementById('today')) return;
-    renderGreeting();
     if (typeof isAnonSession === 'function' && isAnonSession()) return;   // a guest identity keeps no history, follows or coins
     const quiet = (p) => p.catch(() => null);
     renderActions(null);
     renderStatus();
     agWatchDialogs();
     const asked = agAsk;   // an Action Center closed while these were asked already drew a newer answer
-    const [acts, live, hist, coins, last, unread, sites, nodes, frame, tryNext, confirmationsDoc, machineList] = await Promise.all([
+    const [acts, live, hist, coins, unread, sites, nodes, frame, tryNext, confirmationsDoc, machineList] = await Promise.all([
         quiet(apiFetch('/api/v1/me/actions')),
         quiet(apiFetch('/api/v1/me/live-follows')),
         quiet(apiFetch('/api/history?limit=30')),
         quiet(apiFetch('/api/coins/me?with=vibes')),
-        quiet(apiFetch('/api/coins/me/history?limit=1')),
         quiet(apiFetch('/api/notifications/unread-count')),
         quiet(apiFetch('/api/themes/me/sites')),
         quiet(apiFetch('/api/v1/me/nodes')),
@@ -697,7 +672,8 @@ async function loadToday() {
     renderNet(frame);
     renderNow(live, unread);
     renderContinue(hist);
-    renderMoney(coins, last);
+    renderMoney(coins);
+    if (typeof meFollowing === 'function') meFollowing(live);
     renderSites(hist, sites, tryNext);
     renderStuff(live, hist, nodes);
     renderMachineSummary(machineList);

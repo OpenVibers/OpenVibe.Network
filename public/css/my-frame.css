@@ -60,3 +60,82 @@ body.my-anon:not(.link-hub) .myf-anon { display: block; margin: -6px 0 14px; col
     .settings > .section { grid-column: 2; grid-row: 1; min-width: 0; }
     .myf-row::after { display: none; }
 }
+
+/* The top card (ask 152 §1, my/card.js): one plain card, no box inside it. A phone: you and your name, one line of counts
+   and balances, your items, then status and the two buttons (about 230 px at 390). A computer: one row, you on the left,
+   counts, balances and the buttons in the middle, your items on the right (about 170 px). */
+.me { --me: var(--accent); display: grid; grid-template-columns: 56px minmax(0, 1fr); grid-template-areas: "face who" "sum sum" "wear wear" "do do";
+    align-items: center; gap: 8px 12px; margin: 4px 0 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 20px;
+    background: radial-gradient(90% 120% at 0% 0%, color-mix(in srgb, var(--me) 14%, transparent), transparent 60%), var(--bg-card); }
+.me [hidden] { display: none !important; }
+.me-face { grid-area: face; display: block; width: 56px; height: 56px; padding: 2px; border-radius: 50%; background: var(--me); }
+.me-face .avatar { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; border: 2px solid var(--bg-card); background: var(--bg-card); }
+/* Until the picture is set the face is empty, not a broken image (12-10, UI note #454); it keeps its place. */
+.me-face .avatar:not([src]) { visibility: hidden; }
+.me-face:focus-visible, .me a:focus-visible, .me-status:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.me .info { grid-area: who; min-width: 0; container-type: inline-size; }
+/* A long name shrinks to fit its line (down to 18 px) before it breaks; --me-len is its longest word (profile.js). */
+.me h1 { margin: 0; font-size: max(18px, min(22px, calc(100cqi / (var(--me-len, 9) * .58)))); line-height: 1.15; font-weight: 800; overflow-wrap: anywhere; }
+.me-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 2px; }
+.me .subtitle { font-size: 13px; color: var(--text-secondary); }
+.me .badges { display: flex; gap: 6px; }
+.me .badges:empty { display: none; }
+.me .badges .badge, .me-chip { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+.me-chip { border: 1px solid var(--border); color: var(--text-secondary); text-decoration: none; }
+.me-chip:hover { color: var(--text); border-color: var(--accent); }
+.me-sum { grid-area: sum; display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; min-width: 0; }
+.me-sum:not(:has(> :not([hidden]))) { display: none; }
+.me-do { grid-area: do; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.me-status { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px 0 10px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 650; }
+.me-status:hover { border-color: var(--accent); }
+.me-status i { width: 10px; height: 10px; border-radius: 50%; background: var(--success, #22c55e); flex: none; }
+.me-status[data-state="away"] i { background: var(--warning, #f59e0b); }
+.me-status[data-state="dnd"] i, .me-status[data-state="live"] i { background: var(--live-red, #ef4444); }
+.me-status[data-state="invisible"] i, .me-status[data-state="offline"] i { background: transparent; box-shadow: inset 0 0 0 2px var(--text-muted); }
+.me-status small { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.me-status small::before { content: "·"; margin-right: 6px; }
+.me-nums, .me-money { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin: 0; min-width: 0; font-size: 14px; }
+.me-num, .me-wallet { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; color: var(--text-secondary); text-decoration: none; }
+.me-num b { color: var(--text); font-weight: 800; font-variant-numeric: tabular-nums; }
+.me-num:hover, .me-wallet:hover { color: var(--text); text-decoration: underline; }
+.me-bal { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; }
+.me-bal b { font-weight: 800; font-variant-numeric: tabular-nums; }
+.me-bal small { font-size: 13px; color: var(--text-secondary); }
+.me-wallet { color: var(--accent-light, var(--accent)); font-weight: 650; }
+.me-wear { grid-area: wear; display: flex; gap: 6px; min-height: 44px; align-items: center; }
+.me-tile { position: relative; flex: none; display: grid; place-items: center; width: 44px; height: 44px; overflow: hidden; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--bg-secondary); color: var(--text); text-decoration: none; }
+.me-tile.is-worn { border-color: var(--accent); }
+/* The emoji stands until the picture has arrived, then the picture covers it. */
+.me-tile img { position: absolute; inset: 0; margin: auto; width: 36px; height: 36px; object-fit: contain; opacity: 0; background: var(--bg-secondary); }
+.me-tile img.is-in { opacity: 1; }
+.me-tile-e { font-size: 22px; font-weight: 800; line-height: 1; }
+.me-tile, .me-tile * { animation: none !important; transition: none !important; }
+.me-tile-more { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--bg-card) 78%, transparent); font-size: 14px; font-weight: 800; }
+.me-tile:hover { border-color: var(--accent); }
+.me-wear-none { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.me-wear-none a { color: var(--accent-light, var(--accent)); }
+.me-go { display: flex; gap: 8px; margin-left: auto; }
+.me-go .ovk-btn { min-height: 44px; padding: 0 14px; font-size: 14px; white-space: nowrap; }
+body.my-anon .me { grid-template-areas: "face who" "do do"; }
+/* A phone: the balances keep their mark; the currency's name is read out, not drawn.
+   Status, Public page and Edit profile share one row: "Change" is read out and the chip shows a small arrow instead. */
+@media (max-width: 899px) {
+    .me-bal small, .me-status small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .me-status::after { content: ""; width: 6px; height: 6px; margin: -3px 0 0 2px; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+    .me-go .ovk-btn { padding: 0 12px; }
+}
+@media (max-width: 379px) { .me-go .ovk-btn { padding: 0 10px; font-size: 13px; } .me-status { padding: 0 10px 0 9px; } }
+@media (min-width: 900px) {
+    .me { grid-template-columns: 72px minmax(0, 1fr) auto auto; grid-template-areas: "face who sum wear" "face who do wear"; gap: 6px 24px; padding: 18px 22px; }
+    .me-sum { flex-direction: column; align-items: flex-start; align-self: end; }
+    .me-do { align-self: start; }
+    .me-go { margin-left: 0; }
+    body.my-anon .me { grid-template-areas: "face who" "face do"; }
+    .me-face { width: 72px; height: 72px; }
+    .me h1 { font-size: max(18px, min(26px, calc(100cqi / (var(--me-len, 9) * .58)))); }
+    .me-wear { display: grid; grid-template-columns: repeat(3, 48px); grid-auto-rows: 48px; gap: 8px; width: 160px; min-height: 104px; align-content: center; }
+    .me-tile { width: 48px; height: 48px; }
+    .me-wear-none { grid-column: 1 / -1; }
+}
