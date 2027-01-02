@@ -44,6 +44,15 @@ body{
 .check{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;margin:0 auto 14px;background:var(--accent);color:var(--on-accent);font-size:26px;font-weight:800}
 .foot{max-width:390px;text-align:center;font-size:12px;line-height:1.5;color:var(--muted);padding:0 8px}
 [hidden]{display:none!important}
+/* Sign in with your phone (public/js/q-approve.js): three numbers to pick from and two answers, 44 px and more. */
+.picks{display:flex;justify-content:center;gap:10px;margin:14px 0 18px}
+.pick{min-width:76px;min-height:60px;border-radius:14px;border:2px solid var(--line);background:transparent;color:var(--text);font:inherit;font-size:28px;font-weight:800;font-variant-numeric:tabular-nums;cursor:pointer}
+.pick[aria-pressed="true"]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:48px;margin-top:10px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--text);font:inherit;font-size:16px;font-weight:700;text-decoration:none;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn:disabled{opacity:.45;cursor:default}
+.pick:focus-visible,.btn:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.note{margin-top:16px;font-size:13px;line-height:1.5;color:var(--muted)}
 @media (max-width:359px){
     body{padding:18px 12px}
     .card{padding:22px 16px;border-radius:16px}
@@ -51,6 +60,7 @@ body{
 }
 </style>
 <script src="/shared/ov-mark.js" defer></script>
+<script src="/js/q-approve.js" defer></script>
 </head>
 <body>
 <header class="brand"><span class="ov-mark" data-size="32" data-wide aria-hidden="true"></span><span class="brand-name">OpenVibe</span></header>
@@ -74,6 +84,23 @@ body{
         <p class="muted">Taking you to OpenVibe…</p>
     </section>
 
+    <section id="page-ask" hidden>
+        <p class="eyebrow">Sign in with your phone</p>
+        <p class="big">Sign in on another screen?</p>
+        <p class="muted" id="page-what"></p>
+        <p class="label" id="page-pick-label">Which number does that screen show?</p>
+        <div class="picks" id="page-picks" role="group" aria-labelledby="page-pick-label"></div>
+        <button class="btn primary" id="page-yes" type="button" disabled>Yes, sign it in</button>
+        <button class="btn" id="page-no" type="button">No</button>
+        <p class="note">Only say yes to a screen in front of you. OpenVibe never asks you to scan a code someone sent you.</p>
+    </section>
+
+    <section id="page-signin" hidden>
+        <p class="big" id="page-signin-title">You are not signed in on this phone</p>
+        <p class="muted" id="page-signin-text">Sign in here first. Then you come back to this request.</p>
+        <a class="btn primary" id="page-signin-go" href="/login?return=%2Fq">Sign in first</a>
+    </section>
+
     <section id="state-stopped" hidden>
         <p class="big" id="stopped-title">This code expired</p>
         <p class="muted" id="stopped-text">Ask your other device for a new code.</p>
@@ -86,6 +113,10 @@ body{
 (function () {
     'use strict';
     var $ = function (id) { return document.getElementById(id); };
+    // Sign in with your phone (the sign-in page shows the code) has its own script, public/js/q-approve.js.
+    var pageCode = /^#p\./.test(location.hash);
+    try { pageCode = pageCode || (!location.hash && !!sessionStorage.getItem('ov_qrp')); } catch (e) { /* no storage */ }
+    if (pageCode) return;
     var STATES = ['state-scan', 'state-code', 'state-done', 'state-stopped'];
     function show(id) { STATES.forEach(function (s) { $(s).hidden = s !== id; }); }
     function stop(title, text) { $('stopped-title').textContent = title; $('stopped-text').textContent = text; show('state-stopped'); }

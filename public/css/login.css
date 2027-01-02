@@ -363,3 +363,30 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
     .ovnc .ovnc-say{flex:none;justify-content:center;width:44px;padding:0;gap:0;font-size:0}
     .ovnc .ovnc-say>*{font-size:18px}
 }
+
+/* Sign in with your phone (js/login-phone.js, server/auth/qr-page-signin.js): from 700 px a quiet panel beside the
+   form; below that one line under the buttons that opens the same panel under the card. The code sits on a white
+   tile in every theme (a camera needs the contrast); everything around it wears the page's own names. */
+.phone-signin{flex:none;width:220px;display:flex;flex-direction:column;align-items:center;gap:10px;padding:20px 18px;text-align:center;
+    background:var(--bg-card);border:1px solid var(--border);border-radius:20px;position:relative;z-index:10}
+.phone-signin h2{font-size:14px;font-weight:700;color:var(--text);line-height:1.35}
+.phone-signin-qr{width:176px;height:176px;border-radius:12px;background:#fff;overflow:hidden}
+.phone-signin-qr svg{display:block;width:100%;height:100%}
+.phone-signin-number{font-size:13px;color:var(--text-muted)}
+.phone-signin-number b{font-size:22px;color:var(--text);font-variant-numeric:tabular-nums;letter-spacing:.06em;margin-left:4px}
+.phone-signin-line{font-size:12px;line-height:1.5;color:var(--text-muted)}
+.phone-signin-again,.phone-signin-open{min-height:44px;padding:0 14px;border-radius:10px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.phone-signin-again{border:1px solid var(--border);background:transparent;color:var(--text)}
+.phone-signin-open{display:block;width:100%;margin-top:8px;border:0;background:transparent;color:var(--accent)}
+.phone-signin-again:focus-visible,.phone-signin-open:focus-visible{outline:2px solid var(--border-focus);outline-offset:2px}
+@media (min-width:700px){
+    .login-container:has(.phone-signin){gap:24px}
+    .login-container:has(.phone-signin) .login-card{min-width:0}
+    .phone-signin-open{display:none}
+}
+@media (max-width:699px){
+    .login-container:has(.phone-signin){flex-direction:column;gap:16px}
+    .phone-signin:not(.open){display:none}
+    .phone-signin{width:100%;max-width:420px}
+}
+.login-container:has(#panel-names.active) .phone-signin,.login-card:has(#panel-names.active) .phone-signin-open{display:none}
