@@ -319,6 +319,9 @@ const DEFAULT_GRANTS = [
     // 15 s), and its Restream tab reads and changes the person's destinations there, in their name (X-OV-Subject).
     ...['openre.stream.read', 'openre.stream.write', 'openre.key.rotate', 'openre.session.read', 'openre.session.end', 'openre.output.read', 'openre.output.write']
         .map(c => ['live', c, 'openvibe.openre', []]),
+    // The final caption lines of a live session, handed over so the places that take captions show them (2027-01-02); it
+    // opens PUT /api/v1/sessions/:id/captions and nothing else.
+    ['live', 'openre.session.captions', 'openvibe.openre', []],
     ['openre', 'events.event.publish', 'openvibe.events', []],
     // OpenRestream answers account export and deletion (its pair is with the other services' above): it subscribes to
     // network.account.export_requested and network.account.deleted at boot, through openvibe-sdk/account-data.
