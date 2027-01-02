@@ -221,7 +221,8 @@ function startUsernameEditor(user) {
         }
         const canonical = name.toLowerCase();
         el('url').textContent = 'Profile: openvibe.network/@' + canonical;
-        if (name === state.display_name) return message('Only changing capital letters? That is free anytime and does not use your ' + cooldownDays() + '-day change.');
+        // With usernames off the line above already says that only capital letters change, and that it is free: said once.
+        if (name === state.display_name) return message(state.enabled ? 'Only changing capital letters? That is free anytime and does not use your ' + cooldownDays() + '-day change.' : '');
         if (canonical === state.username) return ready('capitalization', name);
         if (!recover.hidden && canonical === state.recovery.username.toLowerCase()) {
             return ready('recovery', state.recovery.username);

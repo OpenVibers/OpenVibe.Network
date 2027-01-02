@@ -1387,6 +1387,7 @@ async function loadMachines() {
         const machines = out.machines;
         machines.sort((a, b) => (b.online === true) - (a.online === true));
         if (count) count.textContent = `${machines.length} paired · ${machines.filter((m) => m.online).length} online now`;
+        if (typeof myRowState === 'function') myRowState('machines', machines.length ? `${machines.length} paired, ${machines.filter((m) => m.online).length} online` : 'None paired yet');
         if (!machines.length) {
             const jobsBox = document.getElementById('mc-jobs-all');
             if (jobsBox) { mcJobsRead++; jobsBox.replaceChildren(); jobsBox.hidden = true; }

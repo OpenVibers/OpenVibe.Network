@@ -180,7 +180,7 @@ body:not(.link-hub) .td-grid { display: none; }
 .ap-star { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-right: 4px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .ap-star i { width: 20px; height: 20px; font-size: 20px; }
 .ap-star:hover { background: var(--bg-secondary); color: var(--text); }
-.ap-star[aria-pressed="true"] { color: var(--warning, var(--accent)); }
+.ap-star[aria-pressed="true"] { color: var(--warning-text, var(--warning)); }
 .ap-star[aria-pressed="true"] svg { fill: currentColor; }
 /* The kinds stand side by side as small tiles: 18 closed drawers over the whole width were a phone book. The open one takes
    the width under its row, and the tiles after it close the gap it leaves. */

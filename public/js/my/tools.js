@@ -250,7 +250,6 @@ async function loadDataSection() {
         document.getElementById('ai-perspective').value = d.perspective || '';
         document.getElementById('ai-history').checked = d.history !== false;
     } catch { if (status) status.textContent = 'Could not load your AI preferences.'; }
-    loadModules();
 }
 async function saveAiPrefs(event) {
     event.preventDefault();
@@ -314,6 +313,8 @@ function exportModules() {
 let adultWired = false, adultState = null;
 function renderAdult(state) {
     adultState = state || { adult: false, confirmed_at: null };
+    // Its row says the same (my/frame.js myRowState); a read that failed says nothing there.
+    if (typeof myRowState === 'function') myRowState('content', adultState.unknown ? '' : adultState.adult ? 'On: you confirmed you are 18+' : 'Off');
     const status = document.getElementById('adult-status');
     const box = document.getElementById('adult-confirm-box');
     const yes = document.getElementById('adult-confirm');
@@ -331,7 +332,7 @@ async function loadAdultSection() {
     if (!box) return;
     const msg = document.getElementById('adult-msg');
     try { renderAdult(await apiFetch('/api/v1/me/adult')); }
-    catch { renderAdult({ adult: false, confirmed_at: null }); if (msg) msg.textContent = 'Could not read your account. Try again later.'; }
+    catch { renderAdult({ adult: false, confirmed_at: null, unknown: true }); if (msg) msg.textContent = 'Could not read your account. Try again later.'; }
     if (adultWired) return;
     adultWired = true;
     document.getElementById('adult-confirm').addEventListener('click', async () => {

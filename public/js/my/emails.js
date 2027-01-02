@@ -48,5 +48,7 @@
             message.textContent = error.message || 'Could not add this email address.';
         }
     });
+    // It loads with its part (my/core.js MY_PART_SCRIPTS), so this first read is the part's.
+    if (typeof window !== 'undefined') window.loadEmails = refresh;
     refresh();
 })();

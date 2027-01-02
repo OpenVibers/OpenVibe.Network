@@ -579,7 +579,7 @@ router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.
             emailRemoved = { working: !!(was && Number(was.email_verified) && !was.email_bounced_at), address: req.user.email };
             if (emailRemoved.working && !require('../identity/reauth').isFreshSignIn(req.tokenClaims)) {
                 return res.status(401).json({ error: 'auth.sign_in_again', code: 'auth.sign_in_again', detail: 'Sign in again to take out an address that works.',
-                    reauth_url: '/login?reauth=1&return=%2Fmy%23profile' });
+                    reauth_url: '/login?reauth=1&return=%2Fmy%23emails' });
             }
         }
         updates.push('email = ?'); params.push(next);
