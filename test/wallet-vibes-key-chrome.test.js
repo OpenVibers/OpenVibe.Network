@@ -118,7 +118,7 @@ const server = http.createServer((req, res) => {
         assert.match(await buy(1000), /couldn't confirm/, 'a lost reply is said as not confirmed');
         billing.lose = false;
         assert.match(await buy(50), /not offered/, 'too small is refused');
-        assert.match(await buy(1000), /1,000 Vibes added/, 'the retry answers as added');
+        assert.match(await buy(1000), /last purchase went through/, 'the retry is replayed: said as the earlier purchase');
         assert.deepStrictEqual(billing.bought, [{ sub: ANA, vibes: 1000 }], `bought once, not twice: ${JSON.stringify(billing.keys)}`);
         assert.strictEqual(new Set(billing.keys.map((k) => k.key)).size, 1, 'one key for the three asks');
 
@@ -195,7 +195,7 @@ const server = http.createServer((req, res) => {
         await buy(500);
         await signIn(ANA);
         await openSheet();
-        assert.match(await buy(1000), /1,000 Vibes added/, 'the retry after a reload answers as added');
+        assert.match(await buy(1000), /last purchase went through/, 'the retry after a reload is replayed: said as the earlier purchase');
         assert.deepStrictEqual(billing.bought, [{ sub: ANA, vibes: 1000 }, { sub: BEN, vibes: 500 }], `bought once across the reload: ${JSON.stringify(billing.keys)}`);
         assert.strictEqual(billing.keys[2].key, billing.keys[0].key, 'the retry after a reload is under the first key');
         assert.notStrictEqual(billing.keys[1].key, billing.keys[0].key, 'Ben never gets Ana\'s key');
@@ -210,14 +210,33 @@ const server = http.createServer((req, res) => {
         assert.match(await buy(1000), /1,000 Vibes added/);
         assert.match(billing.keys[0].key, /^[A-Za-z0-9._:-]{8,128}$/, 'a key Network takes');
 
-        // 8. The storage can't be read or written (private mode): the key is kept in memory, as before.
+        // 8. Lost, reloaded (the Vibes read after it show the purchase made), and the same pack bought again: the stored
+        // key goes again and Billing replays the old purchase, buying nothing. The sheet says the last purchase went
+        // through, never "1,000 Vibes added", and the next press is a new purchase.
+        reset();
+        await openSheet();
+        billing.lose = true;
+        await buy(1000);
+        billing.lose = false;
+        await reload();
+        await openSheet();
+        const replayed = await buy(1000);
+        assert.strictEqual(billing.bought.length, 1, 'Billing replayed: nothing more bought');
+        assert.doesNotMatch(replayed, /Vibes added/, 'a replay is never said as Vibes added now');
+        assert.match(replayed, /last purchase went through/);
+        assert.strictEqual(await stored(ANA), null, 'the replayed key is no longer kept');
+        assert.match(await buy(1000), /1,000 Vibes added/, 'pressed again, a new purchase');
+        assert.strictEqual(billing.bought.length, 2);
+        assert.notStrictEqual(billing.keys[2].key, billing.keys[0].key, 'under a new key');
+
+        // 9. The storage can't be read or written (private mode): the key is kept in memory, as before.
         reset();
         await p.evaluate(`void Object.defineProperty(window, 'sessionStorage', { configurable: true, get() { throw new Error('denied'); } })`);
         await openSheet();
         billing.lose = true;
         await buy(1000);
         billing.lose = false;
-        assert.match(await buy(1000), /1,000 Vibes added/);
+        assert.match(await buy(1000), /last purchase went through/, 'the retry is replayed: said as the earlier purchase');
         assert.deepStrictEqual(billing.bought, [{ sub: ANA, vibes: 1000 }], 'bought once without storage');
         assert.strictEqual(billing.keys[0].key, billing.keys[1].key);
 
