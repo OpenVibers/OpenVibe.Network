@@ -17,6 +17,7 @@
 const crypto = require('crypto');
 const { serviceAuth, capabilities, assertValid, http } = require('openvibe-contracts');
 require('./connections-capability');
+const LINKED_PEOPLE = require('./linked-people');
 const AI_ACTIVITY_CAPABILITY = require('../consent/ai-activity-capability');
 const runTokens = require('./run-tokens');
 
@@ -137,6 +138,9 @@ const DEFAULT_GRANTS = [
     // subject, and register/confirm/unlink the one-time links. Only svc:chat may reach those routes;
     // the grant is what its service token is minted with.
     ['chat', 'identity.subject.resolve', SELF_AUDIENCE, []],
+    // One person, known everywhere (server/identity/linked-people.js): which person a linked Twitch, Kick or YouTube
+    // account is, only where the person shows it and said so. By name, to Chat only.
+    ...LINKED_PEOPLE.APPROVED_CALLERS.map((svc) => [svc, LINKED_PEOPLE.CAPABILITY.id, SELF_AUDIENCE, []]),
     ['ai', 'network.modules.read', SELF_AUDIENCE, ['ai.preferences', 'ai.usage_summary']],
     ['ai', 'network.modules.write', SELF_AUDIENCE, ['ai.usage_summary']],
     // The Exchange remake's uncensored tier: AI reads the account's 18+ confirmation before serving an uncensored

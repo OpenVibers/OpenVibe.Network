@@ -1006,7 +1006,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `oauth_clients` | Registered OAuth2 applications |
 | `oauth_codes` | Authorization codes (5-min TTL) |
 | `refresh_tokens` | Rotating refresh tokens (30-day) |
-| `linked_accounts` | Connected external service accounts; `proof = 'code'` rows are profiles linked by a one-time code (`server/identity/code-links.js`), never a way in |
+| `linked_accounts` | Connected external service accounts; `proof = 'code'` rows are profiles linked by a one-time code (`server/identity/code-links.js`), never a way in; those of an account merged into another are the surviving account's (the /my list, the card's `linked_services`, `/@name` and the `code_links` of `GET /api/v1/people/@name/page`) |
 | `link_codes` | The one-time code waiting on a profile: one per person and place, a hash only, 30 minutes |
 | `themes` | Theme catalog entries |
 | `user_theme_prefs` | Per-user theme selections |
@@ -1247,6 +1247,6 @@ MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
 - openvibe-contracts: v0.527.0
-- openvibe-sdk: v0.273.0
-- openvibe-shared: v4.602.0
+- openvibe-sdk: v0.274.0
+- openvibe-shared: v4.603.0
 <!-- versions:end -->

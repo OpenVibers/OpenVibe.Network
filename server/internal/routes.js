@@ -51,6 +51,9 @@ require('../levels/routes').internalRoutes(router, principals);
 router.use('/chat-app-links', principals.guard('identity.subject.resolve'), require('../chat-apps/links').internalRouter());
 // Which relayed chatters are known: only linked accounts their person turned "known in stream chats" on for, Chat only.
 router.use('/identity/chatters', principals.guard('identity.subject.resolve'), require('../identity/in-chats').internalRouter());
+// Which person a linked Twitch, Kick or YouTube account is, with name and picture, only where the person shows it.
+const linkedPeople = require('../identity/linked-people');
+router.use('/identity/linked-people', principals.guard(linkedPeople.CAPABILITY.id), linkedPeople.internalRouter());
 // Identity lookups accept a service token with identity.subject.resolve (or the key, as before).
 router.get('/identity/resolve', principals.guard('identity.subject.resolve'));
 router.post('/identity/resolve-batch', principals.guard('identity.subject.resolve', { allowCouponsQa: true }));

@@ -236,6 +236,13 @@ async function networkPart(db, userId) {
     const byUser = async (name, table, opts) => { const r = await rowsOf(db, table, 'user_id = ?', [u.id], opts); add(name, r.rows, r.truncated); };
     await byUser('sign_in_providers.json', 'linked_accounts');
     await byUser('link_codes.json', 'link_codes');
+    // Profiles linked by a code that an account merged into this one still holds: the person's too (code-links.js held),
+    // and erased with them below.
+    const mergedIds = (await foldedAccountIds(db, u.id)).filter((id) => Number(id) !== Number(u.id));
+    if (mergedIds.length) {
+        const r = await rowsOf(db, 'linked_accounts', `proof = 'code' AND user_id IN (${mergedIds.map(() => '?').join(',')})`, mergedIds);
+        add('code_links_merged.json', r.rows, r.truncated);
+    }
     await byUser('sessions.json', 'user_sessions');
     const subjects = await foldedSubjects(db, u.id);
     if (subjects.length) {

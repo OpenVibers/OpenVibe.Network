@@ -14,6 +14,8 @@ The aggregate has a process-local 30-second cache capped at 2,000 entries; concu
 
 `GET/PUT /api/v1/me/card-visibility` reads/patches booleans for `display_name`, `avatar_url`, `live`, `level`, `streak`, `badges_count`, `followers`, `active_sites`, `channel_url`. Fields default on except `active_sites`, which requires explicit opt-in to share site names from the last seven days of history. A private profile suppresses every enrichment; hidden Live places suppress live/channel links, hidden presence suppresses live state, and leaderboard opt-out suppresses level. Paused history or retaining private/mature history suppresses weekly sites. Public-place exclusions also filter sites. These stronger choices override card preferences. Preferences are included in account export and cleared on deletion.
 
+`code_links` is always present: the profiles elsewhere the person proved with a one-time code, exactly as `server/identity/code-links.js` `shown()` gives them to `/@name` (`[{ place, label, handle, url, mark, proof: "code" }]`, lapsed ones left out, an account merged into this one counted as the person's). A private profile's card has `[]`, and so does a card whose links cannot be read. `GET /api/users/:id/card` likewise leaves every `proof: "code"` entry out of `linked_services` on a private profile.
+
 ## Actions (ask 287)
 
 The read gains `actions: [{ id, label, href|method, state }]`, computed per request with the

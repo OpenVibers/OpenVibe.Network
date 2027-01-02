@@ -4,6 +4,7 @@ const { SUBJECT_RE, publicSubject, profileUrl, avatarUrl } = require('./links');
 const levels = require('../levels/store');
 const follows = require('../identity/follows');
 const aiTraining = require('../identity/ai-training');
+const codeLinks = require('../identity/code-links');
 const { staff } = require('openvibe-contracts');
 const { SITES } = require('../frame/sites');
 const TTL_MS = 30_000;
@@ -38,10 +39,11 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
         if (row.show_status === 0 || row.show_status === '0' || row.state === 'invisible') visible.live = false;
         if (row.leaderboard === false) visible.level = false;
         if (Number(row.history_paused) || Number(row.history_keep_private) || Number(row.history_keep_mature)) visible.active_sites = false;
-        return { visible, places };
+        // A private profile's card carries no code links; public is part of the rules, so turning it off changes the key.
+        return { visible, places, public: Number(user.profile_public) === 1 };
     }
     async function build(user, rules) {
-        const { visible, places } = rules;
+        const { visible, places, public: isPublic } = rules;
         const out = { username: user.username, profile_url: profileUrl(user.username) };
         if (visible.display_name) out.display_name = user.display_name || user.username;
         if (visible.avatar_url) out.avatar_url = avatarUrl(user);
@@ -74,6 +76,9 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
                 && places[s.id] !== false && !(places.media === false && ['media-hub', 'pics', 'video'].includes(s.id)))
                 .map(s => ({ id: s.id, name: s.name, url: `https://${s.host}` }));
         }));
+        // Profiles linked by a code (server/identity/code-links.js shown), the same badges /@name draws; none on a
+        // private profile, none when they cannot be read.
+        tasks.push((isPublic ? codeLinks.shown(db, user.id) : Promise.resolve([])).catch(() => []).then(value => { out.code_links = value; }));
         await Promise.all(tasks);
         return out;
     }

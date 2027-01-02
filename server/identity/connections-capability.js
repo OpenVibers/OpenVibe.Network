@@ -6,11 +6,9 @@
  * could not grant it through grants-admin and capabilities.check would answer capability.unknown for a legitimate
  * service token. The manifest lives in docs/capabilities-proposal/network.connections.use.json for the next Contracts
  * release; until this service pins that release, register the same active, first-party capability in the shared
- * catalog object so normal issuance, grants-admin and capability checks all agree on it. Once Contracts ships it,
- * capabilities.get() already finds it and this module only re-exports the id.
+ * catalog object (server/identity/local-capability.js) so normal issuance, grants-admin and capability checks all
+ * agree on it.
  */
-const { capabilities } = require('openvibe-contracts');
-
 const CAPABILITY = Object.freeze({
     id: 'network.connections.use',
     version: '1.0',
@@ -31,18 +29,4 @@ const CAPABILITY = Object.freeze({
     ],
 });
 
-if (!capabilities.get(CAPABILITY.id)) {
-    capabilities.manifests.push({ ...CAPABILITY, permissions: [...CAPABILITY.permissions], implementedBy: [...CAPABILITY.implementedBy] });
-    const get = capabilities.get.bind(capabilities);
-    capabilities.get = (id) => (id === CAPABILITY.id ? CAPABILITY : get(id));
-    const check = capabilities.check.bind(capabilities);
-    capabilities.check = (claims, capabilityId, opts) => {
-        if (capabilityId !== CAPABILITY.id) return check(claims, capabilityId, opts);
-        if (!capabilities.grants(claims && claims.cap, CAPABILITY.id)) {
-            return { allowed: false, code: 'capability.denied', reason: `${CAPABILITY.id} not granted` };
-        }
-        return { allowed: true, code: null, reason: null };
-    };
-}
-
-module.exports = CAPABILITY;
+module.exports = require('./local-capability').register(CAPABILITY);
