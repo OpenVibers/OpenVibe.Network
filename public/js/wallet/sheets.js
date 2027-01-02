@@ -256,11 +256,16 @@
         const here = () => ctx === mine && sheet.open;
         try {
             const out = await W.api('/api/wallet/vibes/from-balance', { method: 'POST', body: { vibes: c.vibes, idempotency_key: key } });
+            // Billing replayed a purchase made earlier under this key (replay: true) and bought nothing now. The key
+            // outlives a reload, so the person may have seen that purchase made and meant a new one: it is said as the
+            // earlier purchase, never as Vibes added now; the key is dropped, so the next press buys.
+            const replayed = !!(out && out.replay === true);
             made();
             if (here()) {
                 const credit = out && Number.isFinite(Number(out.vibes_credit)) ? Number(out.vibes_credit) : null;
                 if (credit != null) mine.balanceNano = null;
-                state.textContent = `${M.vibes(c.vibes)} Vibes added to your wallet.`;
+                state.textContent = replayed ? 'Your last purchase went through. Your Vibes are up to date.'
+                    : `${M.vibes(c.vibes)} Vibes added to your wallet.`;
             }
             if (typeof mine.onDone === 'function') {
                 try { await mine.onDone(out); } catch { /* the next visit to the sheet still shows the new number */ }
