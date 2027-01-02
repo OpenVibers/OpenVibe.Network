@@ -197,6 +197,9 @@ const DEFAULT_GRANTS = [
     ['live', 'vision.text.read', 'openvibe.vision', []],
     // media-hub: a record-only stream records into OpenVibe.Video's tenant as its owner's private video (plan 2026-10-22 §3 D1).
     ['openre', 'media.object.upload', 'openvibe.media', ['live', 'media-hub']],
+    // Always on (2027-01-02): what Media says of a recording before and while it plays again, its signed address, and the list of
+    // the recordings Live made of a stream. Live's tenant only; OpenRestream plays none that is not its owner's own and public.
+    ['openre', 'media.object.read', 'openvibe.media', ['live']],
     // Compatibility register C-71: Inventory (Workshop badge images) and MediaHub (its library) reach Media with their
     // own tokens on their own tenants, not with app keys. Upload also covers the delete of an object.
     ['inventory', 'media.object.upload', 'openvibe.media', ['inventory']],
