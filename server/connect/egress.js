@@ -95,7 +95,7 @@ async function checkUrl(url, { lookup, isAllowed } = {}) {
  * The request the gateway makes. -> { status, headers, body, url }.
  * The redirect is not followed by the http client: every hop is checked here.
  */
-async function request(def, { method = 'GET', path: requestPath, query = {}, headers = {}, body = null, timeoutMs = DEFAULT_TIMEOUT_MS, lookup, isAllowed, tls = null } = {}) {
+async function request(def, { method = 'GET', path: requestPath, query = {}, headers = {}, body = null, timeoutMs = DEFAULT_TIMEOUT_MS, lookup, isAllowed, tls = null, maxRedirects = MAX_REDIRECTS } = {}) {
     let url = urlFor(def, { path: requestPath, query });
     let hops = 0;
     for (;;) {
@@ -106,7 +106,7 @@ async function request(def, { method = 'GET', path: requestPath, query = {}, hea
         if (![301, 302, 303, 307, 308].includes(res.status) || !location) {
             return { ...res, url: url.toString(), redirects: hops };
         }
-        if (hops >= MAX_REDIRECTS) throw new ConnectError(502, 'connect.too_many_redirects', 'the app redirected too many times');
+        if (hops >= maxRedirects) throw new ConnectError(502, 'connect.too_many_redirects', 'the app redirected too many times');
         let next;
         try { next = new URL(location, url); } catch { throw new ConnectError(502, 'connect.bad_redirect', 'the app redirected somewhere unreadable'); }
         // A redirect off the app's own host is refused: the credential never travels there.
@@ -118,4 +118,23 @@ async function request(def, { method = 'GET', path: requestPath, query = {}, hea
     }
 }
 
-module.exports = { request, urlFor, hostOf, checkUrl, ConnectError, MAX_BYTES, MAX_REDIRECTS, DEFAULT_TIMEOUT_MS };
+/**
+ * A WebSocket upgrade to the same guarded host (a Nostr relay, wss://): the same name, address and timeout rules,
+ * no redirect. -> the TLS socket after "101 Switching Protocols", and any bytes that came with it.
+ */
+async function upgrade(def, { path: requestPath = '/', headers = {}, timeoutMs = DEFAULT_TIMEOUT_MS, lookup, isAllowed, tls = null } = {}) {
+    const url = urlFor(def, { path: requestPath });
+    await checkUrl(url, { lookup, isAllowed });
+    const look = lookup ? createSafeLookup({ lookup, isAllowed }) : safeLookup;
+    return new Promise((resolve, reject) => {
+        const req = https.request({ hostname: url.hostname, port: url.port || 443, path: url.pathname + url.search, headers,
+            lookup: look, servername: url.hostname, ...(tls || {}) });
+        req.setTimeout(timeoutMs, () => req.destroy(new ConnectError(504, 'connect.timeout', 'the server did not answer in time')));
+        req.on('upgrade', (res, socket, head) => { req.setTimeout(0); resolve({ res, socket, head }); });
+        req.on('response', (res) => { res.resume(); reject(new ConnectError(502, 'connect.no_upgrade', `the server answered ${res.statusCode}, not a WebSocket`)); });
+        req.on('error', reject);
+        req.end();
+    });
+}
+
+module.exports = { request, upgrade, urlFor, hostOf, checkUrl, ConnectError, MAX_BYTES, MAX_REDIRECTS, DEFAULT_TIMEOUT_MS };

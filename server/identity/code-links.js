@@ -4,6 +4,9 @@
  * (server/auth/providers) need an app registered at each place; this is the second way, for places whose makers
  * document a public interface for programs. The person names their profile, gets a short code
  * ("openvibe-7Q4K-M2XR"), puts it in their bio (or on their site), presses Check, and the profile is linked.
+ * Instead of the code, a Mastodon field or the person's own site may carry a rel="me" link to their openvibe.network
+ * profile (/@name or /u/<subject id>); the code's 30-minute start still binds the check to one person and profile.
+ * Nostr: NIP-05 gives the public key, and the code is in that key's own signed profile event (server/identity/nostr.js).
  *
  *   GET    /api/v1/me/code-links                  { places, links }: the places, and the person's own links
  *   POST   /api/v1/me/code-links/:place/code      { profile } → { code, expires_at }: a fresh code (replaces the last)
@@ -22,6 +25,7 @@ const crypto = require('crypto');
 const express = require('express');
 const { createActorLimiter } = require('openvibe-sdk/limits');
 const egress = require('../connect/egress');
+const nostr = require('./nostr');
 
 const CODE_MS = 30 * 60 * 1000;
 const RECHECK_MS = 30 * 24 * 3600 * 1000;
@@ -49,6 +53,20 @@ function split(input) {
 }
 const join = (...parts) => parts.map((v) => String(v || '')).join('\n');
 
+/** The addresses of the rel="me" links in a piece of HTML (<a> and <link>), as written: at most 50. */
+function relMe(html) {
+    const out = [];
+    for (const [tag] of String(html || '').matchAll(/<(?:a|link)\b[^>]*>/gi)) {
+        const attr = (n) => { const m = tag.match(new RegExp(`\\s${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i')); return m ? (m[1] ?? m[2] ?? m[3]) : null; };
+        const rel = attr('rel'), href = attr('href');
+        if (rel && href && rel.toLowerCase().split(/\s+/).includes('me')) out.push(href.replace(/&amp;/g, '&'));
+        if (out.length >= 50) break;
+    }
+    return out;
+}
+// The relays asked for a Nostr profile when the person's nostr.json names none (NIP-05 "relays" is optional).
+const NOSTR_RELAYS = ['relay.damus.io', 'nos.lol', 'relay.primal.net'].map((host) => ({ host, path: '/' }));
+
 // Each place: only the interface its makers document for programs, read on the date beside it. `hosts`: the one
 // server (any of these spellings); `anyHost`: the person names their own server (the default if they name none).
 const PLACES = [
@@ -71,7 +89,10 @@ const PLACES = [
         // (note, fields), public unless the server chose otherwise.
         async lookup(get, p) {
             const a = await get(p.host, '/api/v1/accounts/lookup', { acct: p.name });
-            return a && { id: `${p.host}:${a.id}`, name: a.username, text: join(a.note, ...(a.fields || []).map((f) => f && f.value)) };
+            // https://docs.joinmastodon.org/user/profile/#verification (read 2027-01-01): a link in a profile
+            // field is written rel="me", so a field linking the person's openvibe.network profile also proves it.
+            const values = (a && Array.isArray(a.fields) ? a.fields : []).map((f) => f && f.value);
+            return a && { id: `${p.host}:${a.id}`, name: a.username, text: join(a.note, ...values), links: relMe(values.join('\n')) };
         } },
     { id: 'bluesky', name: 'Bluesky', mark: { brand: 'bluesky' }, hosts: ['bsky.app'], url: (p) => `https://bsky.app/profile/${p.name}`,
         name_re: /^(?:did:(?:plc|web):[a-z0-9.:_-]{1,200}|(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63})$/i,
@@ -90,13 +111,70 @@ const PLACES = [
     { id: 'website', name: 'Your own website', mark: { icon: 'globe' }, site: true, url: (p) => `https://${p.name}/`,
         // Keyoxide-style, our own convention: the code in https://<site>/.well-known/openvibe.txt; a recheck asks
         // only that the site still answers.
-        lookup: async (get, p) => { const t = await get(p.name, '/.well-known/openvibe.txt', {}, { text: true }); return t != null && { id: p.name, name: p.name, text: t }; },
+        // Or, as Keyoxide and IndieWeb do, a rel="me" link on the home page to the person's openvibe.network profile.
+        async lookup(get, p) {
+            const t = await get(p.name, '/.well-known/openvibe.txt', {}, { text: true });
+            const home = await get(p.name, '/', {}, { text: true }).catch((e) => { if (t == null) throw e; return null; });
+            return (t != null || home != null) && { id: p.name, name: p.name, text: t || '', links: relMe(home) };
+        },
         exists: async (get, p) => (await get(p.name, '/', {}, { text: true })) != null },
+    { id: 'lemmy', name: 'Lemmy', mark: { icon: 'community' }, anyHost: null, url: (p) => `https://${p.host}/u/${p.name}`,
+        // https://github.com/LemmyNet/lemmy-js-client/blob/0.19.9/src/http.ts (getPersonDetails, read 2027-01-01),
+        // the client Lemmy documents at https://join-lemmy.org/api/: GET /api/v3/user?username= → person_view.person
+        // (id, bio, deleted, banned), public. The id is the server's own, so the server is part of it.
+        async lookup(get, p) {
+            const d = await get(p.host, '/api/v3/user', { username: p.name }, { missing: [400, 404] });
+            const u = d && d.person_view && d.person_view.person;
+            return u && !u.deleted && !u.banned && u.local !== false && { id: `${p.host}:${u.id}`, name: u.name, text: join(u.bio) };
+        } },
+    { id: 'peertube', name: 'PeerTube', mark: { brand: 'peertube' }, anyHost: null, url: (p) => `https://${p.host}/a/${p.name}`,
+        // https://docs.joinpeertube.org/api-rest-reference.html#tag/Accounts/operation/getAccount (read 2027-01-01):
+        // GET /api/v1/accounts/{name} → Account (id, name, host, description), public. Only an account resident on
+        // the server asked: one it merely knows of belongs to another server.
+        async lookup(get, p) {
+            const a = await get(p.host, `/api/v1/accounts/${encodeURIComponent(p.name)}`);
+            return a && (!a.host || String(a.host).toLowerCase() === p.host) && { id: `${p.host}:${a.id}`, name: a.name, text: join(a.description) };
+        } },
+    { id: 'huggingface', name: 'Hugging Face', mark: { icon: 'ai' }, hosts: ['huggingface.co', 'hf.co'], url: (p) => `https://huggingface.co/${p.name}`,
+        // https://huggingface.co/docs/hub/api and its https://huggingface.co/.well-known/openapi.json (read
+        // 2027-01-01): GET /api/users/{username}/overview ("User overview": _id, user, details = the bio), no token.
+        async lookup(get, p) {
+            const u = await get('huggingface.co', `/api/users/${encodeURIComponent(p.name)}/overview`);
+            return u && u._id && (u.type == null || u.type === 'user') && { id: String(u._id), name: u.user, text: join(u.details) };
+        } },
+    { id: 'nostr', name: 'Nostr', mark: { icon: 'key' }, url: (p) => `https://${p.host}/.well-known/nostr.json?name=${p.name}`,
+        // https://github.com/nostr-protocol/nips/blob/master/05.md (read 2027-01-01): name@domain →
+        // https://<domain>/.well-known/nostr.json?name=<name> → names[name] = the public key (the permanent id;
+        // "clients must always follow public keys"), redirects ignored, relays[key] optional. The code is in the
+        // about (or website) of the key's own signed profile event, from those relays (server/identity/nostr.js).
+        parse(input) {
+            let s = String(input || '').trim().toLowerCase().replace(/^nostr:/, '');
+            const u = /^https:\/\/([^/]+)\/\.well-known\/nostr\.json\?name=([^&#]+)$/.exec(s);
+            if (u) s = `${u[2]}@${u[1]}`;
+            const m = /^(?:([a-z0-9._-]{1,64})@)?([^@\s/]+)$/.exec(s);
+            return m && HOST.test(m[2]) ? { host: m[2], name: m[1] || '_', key: `${m[1] || '_'}@${m[2]}` } : null;
+        },
+        display: (p) => (p.name === '_' ? p.host : `${p.name}@${p.host}`),
+        async identify(get, p) {
+            const doc = await get(p.host, '/.well-known/nostr.json', { name: p.name }, { redirects: 0 });
+            const names = doc && doc.names && typeof doc.names === 'object' ? doc.names : {};
+            const key = Object.hasOwn(names, p.name) ? String(names[p.name]) : '';
+            if (!nostr.HEX64.test(key)) return null;
+            const listed = doc.relays && typeof doc.relays === 'object' && Object.hasOwn(doc.relays, key) && Array.isArray(doc.relays[key]) ? doc.relays[key] : [];
+            return { id: key, name: p.name, relays: listed.map((r) => nostr.relayOf(r, HOST)).filter(Boolean) };
+        },
+        async lookup(get, p, relay) {
+            const found = await this.identify(get, p);
+            if (!found) return null;
+            const meta = await relay(found.relays.length ? found.relays : NOSTR_RELAYS, found.id);
+            return { id: found.id, name: p.name, text: meta ? join(meta.about, meta.website) : '' };
+        } },
 ];
 const BY_ID = new Map(PLACES.map((p) => [p.id, p]));
 
 /** The profile a person typed, for this place → { host, name, key }, or null. */
 function profileOf(place, input) {
+    if (place.parse) return place.parse(input);
     if (place.site) {
         const s = split(input), name = s && (s.host || s.name).toLowerCase();
         return name && HOST.test(name) ? { host: null, name, key: name } : null;
@@ -109,8 +187,8 @@ function profileOf(place, input) {
 }
 
 /** The guarded GET: parsed JSON (or text), null when the place says there is no such profile. */
-async function guardedGet(host, path, query = {}, { text = false, missing = [404, 410] } = {}) {
-    const res = await egress.request({ apiHost: host }, { path, query, timeoutMs: 8000, headers: { accept: text ? 'text/plain, text/html' : 'application/json', 'user-agent': UA } });
+async function guardedGet(host, path, query = {}, { text = false, missing = [404, 410], redirects } = {}) {
+    const res = await egress.request({ apiHost: host }, { path, query, timeoutMs: 8000, maxRedirects: redirects, headers: { accept: text ? 'text/plain, text/html' : 'application/json', 'user-agent': UA } });
     if (missing.includes(res.status)) return null;
     if (res.status === 401 || res.status === 403) throw new Fail(502, 'refused');
     if (res.status < 200 || res.status >= 300) throw new Fail(502, 'unreachable');
@@ -154,15 +232,33 @@ async function shown(db, userId) {
         let url;
         try { url = new URL(String(r.profile_url || '')); } catch { continue; }
         if (!p || url.protocol !== 'https:') continue;
-        // A place on many servers is named by its server (codeberg.org), Mastodon by its full handle.
+        // A place on many servers is named by its server (codeberg.org); where people write the whole handle (Mastodon,
+        // Lemmy, PeerTube), by that. Nostr's name is the whole name@domain already.
         const label = p.site || p.id === 'forgejo' ? url.hostname : p.name;
-        const handle = p.site ? '' : p.id === 'mastodon' ? `@${r.service_username}@${url.hostname}` : `@${r.service_username}`;
+        const handle = p.site ? '' : ['mastodon', 'lemmy', 'peertube'].includes(p.id) ? `@${r.service_username}@${url.hostname}`
+            : p.id === 'nostr' ? r.service_username : `@${r.service_username}`;
         out.push({ place: p.id, label, handle, url: url.href, mark: p.mark, proof: 'code' });
     }
     return out;
 }
 
-function router({ requireAuth, get = guardedGet, now = () => Date.now() } = {}) {
+/**
+ * A rel="me" address that is this person's own openvibe.network profile: /@<name> (their name now) or
+ * /u/<subject id> (which a rename does not change), https, on this site.
+ */
+async function linksToMe(db, site, userId, links) {
+    const u = await db.prepare('SELECT username, subject_id FROM users WHERE id = ?').get(userId);
+    const origin = new URL(site || 'https://openvibe.network');
+    const mine = new Set([`/@${String(u && u.username || '').toLowerCase()}`, ...(u && u.subject_id ? [`/u/${String(u.subject_id).toLowerCase()}`] : [])]);
+    return (links || []).some((href) => {
+        let url;
+        try { url = new URL(href); } catch { return false; }
+        return url.protocol === 'https:' && url.hostname === origin.hostname && !url.search
+            && mine.has(decodeURIComponent(url.pathname).replace(/\/+$/, '').toLowerCase());
+    });
+}
+
+function router({ requireAuth, get = guardedGet, relay = nostr.profileOf, now = () => Date.now() } = {}) {
     const r = express.Router();
     r.use(express.json({ limit: '4kb' }), requireAuth, (req, res, next) => {
         if (req.user.is_anon) return res.status(403).json({ error: 'Linking a profile needs a full account', reason: 'anon' });
@@ -197,11 +293,13 @@ function router({ requireAuth, get = guardedGet, now = () => Date.now() } = {}) 
         try {
             const pending = await db.prepare('SELECT profile, code_hash, expires_at FROM link_codes WHERE user_id = ? AND place = ?').get(uid, p.id);
             if (!pending || pending.profile !== pr.key || Date.parse(pending.expires_at) <= now()) throw new Fail(409, 'no_code');
-            const found = await ask(() => p.lookup(get, pr));
+            const found = await ask(() => p.lookup(get, pr, relay));
             if (!found) throw new Fail(404, 'not_found');
             const want = Buffer.from(pending.code_hash, 'hex');
             const shown = String(found.text || '').match(CODE) || [];
-            if (!shown.some((c) => crypto.timingSafeEqual(hashOf(uid, p.id, pr.key, c), want))) throw new Fail(409, 'code_missing');
+            // The code, or (Mastodon, an own website) a rel="me" link to the person's own openvibe.network profile.
+            if (!shown.some((c) => crypto.timingSafeEqual(hashOf(uid, p.id, pr.key, c), want))
+                && !(found.links && await linksToMe(db, (req.app.locals.config || {}).baseUrl, uid, found.links))) throw new Fail(409, 'code_missing');
             const other = await db.prepare('SELECT user_id FROM linked_accounts WHERE service = ? AND service_user_id = ?').get(`code:${p.id}`, found.id);
             if (other && Number(other.user_id) !== Number(uid)) throw new Fail(409, 'linked_elsewhere');
             await db.tx(async (t) => {
@@ -212,7 +310,7 @@ function router({ requireAuth, get = guardedGet, now = () => Date.now() } = {}) 
                     VALUES (?, ?, ?, ?, ?, 'code', ?, NULL, ov_now())
                     ON CONFLICT (user_id, service) DO UPDATE SET service_user_id = excluded.service_user_id, service_username = excluded.service_username,
                         profile_url = excluded.profile_url, proof = 'code', checked_at = excluded.checked_at, lapsed = NULL, linked_at = ov_now(), in_chats_at = NULL`)
-                    .run(uid, `code:${p.id}`, found.id, shownName(found, pr), p.url(pr), new Date(now()).toISOString());
+                    .run(uid, `code:${p.id}`, found.id, p.display ? p.display(pr) : shownName(found, pr), p.url(pr), new Date(now()).toISOString());
             }).catch((e) => { throw e && e.code === '23505' ? new Fail(409, 'linked_elsewhere') : e; });
             res.json({ linked: (await mine(db, uid)).find((l) => l.place === p.id) });
         } catch (e) { fail(res, e); }
@@ -227,7 +325,7 @@ function router({ requireAuth, get = guardedGet, now = () => Date.now() } = {}) 
 }
 
 /** About once a month per link: is the profile still there, under the same permanent id? A few at a time. */
-async function recheck(db, { get = guardedGet, now = Date.now(), limit = 20 } = {}) {
+async function recheck(db, { get = guardedGet, relay = nostr.profileOf, now = Date.now(), limit = 20 } = {}) {
     const due = await db.prepare(`SELECT id, service, service_user_id, profile_url FROM linked_accounts
         WHERE proof = 'code' AND (checked_at IS NULL OR checked_at < ?) ORDER BY checked_at LIMIT ?`).all(new Date(now - RECHECK_MS).toISOString(), limit);
     const out = { ok: 0, lapsed: 0, unknown: 0 };
@@ -237,7 +335,7 @@ async function recheck(db, { get = guardedGet, now = Date.now(), limit = 20 } = 
         try {
             if (!pr) lapsed = 'gone';
             else if (p.exists) lapsed = (await p.exists(get, pr)) ? null : 'gone';
-            else { const f = await p.lookup(get, pr); lapsed = !f ? 'gone' : f.id !== row.service_user_id ? 'changed' : null; }
+            else { const f = await (p.identify || p.lookup).call(p, get, pr, relay); lapsed = !f ? 'gone' : f.id !== row.service_user_id ? 'changed' : null; }
         } catch {
             // Not answering is not gone: asked again in a day.
             out.unknown++;
@@ -251,4 +349,4 @@ async function recheck(db, { get = guardedGet, now = Date.now(), limit = 20 } = 
     return out;
 }
 
-module.exports = { router, recheck, mine, shown, profileOf, newCode, guardedGet, PLACES, BY_ID, CODE_MS, RECHECK_MS };
+module.exports = { router, recheck, mine, shown, relMe, linksToMe, profileOf, newCode, guardedGet, PLACES, BY_ID, CODE_MS, RECHECK_MS };

@@ -109,7 +109,7 @@ const places = codeLinks.PLACES.map((p) => ({ id: p.id, name: p.name, host: p.an
                 assert.deepStrictEqual(got, { names: ['GitHub', 'GitLab', 'Codeberg, Forgejo or Gitea'], none: false }, `${at}: "git" finds the sign-in GitHub first`);
                 await type('ls-search', 'fedi');
                 got = await ev(`return { names: [...document.querySelectorAll('#sec-linked .signin-method')].filter((r) => r.offsetParent).map((r) => r.querySelector('.svc-name').textContent), signin: getComputedStyle(document.getElementById('ls-signin')).display };`);
-                assert.deepStrictEqual(got, { names: ['Mastodon'], signin: 'none' }, `${at}: a group with nothing left hides`);
+                assert.deepStrictEqual(got, { names: ['Mastodon', 'Lemmy', 'PeerTube'], signin: 'none' }, `${at}: a group with nothing left hides`);
                 await type('ls-search', 'myspace');
                 got = await ev(`const n = document.getElementById('ls-none'); return [!n.hidden, n.textContent];`);
                 assert.deepStrictEqual(got, [true, 'No place by that name.'], `${at}: says when nothing matches`);

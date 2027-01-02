@@ -1133,10 +1133,31 @@ let qrTransfer = null;
 let qrPollTimer = null;
 let qrTickTimer = null;
 let qrExpireTimer = null;
+// A code that ran out while nobody scanned it is replaced by itself, twice per opening (6 minutes in all), then the
+// sheet waits for New code: the server allows 10 codes an hour, and a sheet left open must not spend them all.
+const QR_AUTO_RENEWALS = 2;
+let qrRenewLeft = QR_AUTO_RENEWALS;
+let qrOn = false;
+// openvibe.my/#phone: one short link that opens the sheet. Read now, before boot.js opens the first section; a signed-out
+// visit keeps the hash through sign-in (profile.js showSignedOutHub's next) and lands back here with it.
+let qrWanted = typeof location !== 'undefined' && location.hash === '#phone';
+
+// Every way in (the front page's card, Security's card) shows only while /api/auth/me says the feature is on.
+function qrShowEntries(on) {
+    qrOn = !!on;
+    document.querySelectorAll('[data-qr-entry]').forEach((el) => { el.hidden = !qrOn; });
+}
 
 function loadQrSignin(features) {
-    const card = document.getElementById('qr-signin-card');
-    if (card) card.hidden = !(features && features.qr_signin);
+    qrShowEntries(features && features.qr_signin);
+    if (qrOn && qrWanted) { qrWanted = false; qrSigninOpen(); }
+}
+
+if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('hashchange', () => {
+        if (location.hash !== '#phone') return;
+        if (qrOn) qrSigninOpen(); else qrWanted = true;
+    });
 }
 
 function qrPost(path, body) {
@@ -1218,28 +1239,44 @@ function qrSigninOpen() {
     const dialog = document.getElementById('qr-dialog');
     if (!dialog) return;
     qrReset();
+    qrRenewLeft = QR_AUTO_RENEWALS;
+    if (!dialog.dataset.watched) {
+        dialog.dataset.watched = '1';
+        // Closed by ×, Escape or That's not me: the timers stop, and the address loses #phone so a reload does not
+        // start another code.
+        dialog.addEventListener('close', () => {
+            qrStopTimers();
+            if (location.hash === '#phone') history.replaceState(null, '', location.pathname + location.search);
+        });
+    }
     if (!dialog.open) dialog.showModal();
     const title = document.getElementById('qr-title');
     if (title) title.focus({ preventScroll: true });
     qrSigninStart();
 }
 
-function qrSigninNewCode() { qrSigninStart(); }
+function qrSigninNewCode() { qrRenewLeft = QR_AUTO_RENEWALS; qrSigninStart(); }
+
+let qrStartSeq = 0;
 
 async function qrSigninStart() {
     qrReset();
-    const timer = document.getElementById('qr-timer');
-    const started = await qrPost('/auth/qr/start', {});
+    const seq = ++qrStartSeq;
+    const started = await qrPost('/auth/qr/start', {}).catch(() => ({ ok: false, status: 0, data: {} }));
+    // A newer code was asked for, or the sheet closed, while this one was on its way: it is not drawn.
+    if (seq !== qrStartSeq || !document.getElementById('qr-dialog')?.open) return;
     if (!started.ok) {
         if (started.status === 404) { // the flag is off after all: no entry point draws a code
             qrSigninClose();
-            const card = document.getElementById('qr-signin-card');
-            if (card) card.hidden = true;
+            qrShowEntries(false);
             return;
         }
-        if (timer) timer.textContent = started.status === 429
-            ? 'Finish or cancel the code you already have first.'
-            : 'Could not make a code. Try again.';
+        // Why, on the tile, with New code under it (a code made by itself can fail too: 10 an hour).
+        qrStopped(started.status === 429
+            ? (started.data && started.data.error_description) || 'Finish or cancel the code you already have first.'
+            : 'Could not make a code. Try again.');
+        const timer = document.getElementById('qr-timer');
+        if (timer) timer.textContent = 'No code';
         return;
     }
     qrTransfer = { id: started.data.id, expiresAt: Date.parse(started.data.expires_at), device: null };
@@ -1273,6 +1310,13 @@ function qrDrain(expiresAt) {
 function qrExpire() {
     if (!qrTransfer) return;
     qrStopTimers();
+    const dialog = document.getElementById('qr-dialog');
+    const confirming = !document.getElementById('qr-confirm-view')?.hidden;
+    if (dialog && dialog.open && !confirming && !qrTransfer.device && qrRenewLeft > 0) {
+        qrRenewLeft -= 1;
+        qrSigninStart();
+        return;
+    }
     qrSetView('scan');
     const expired = document.getElementById('qr-expired');
     if (expired) { expired.hidden = false; const p = expired.querySelector('p'); if (p) p.textContent = 'This code expired'; }
