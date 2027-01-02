@@ -247,10 +247,11 @@ a.linked-item:hover{background:var(--bg-hover,var(--bg-card));transform:translat
 .theme-hero-copy p{margin-top:8px}
 .theme-current{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);min-width:220px}
 .theme-current-swatch{display:flex;gap:4px}
-.theme-current-swatch span,.theme-preview-swatch span{width:18px;height:18px;border-radius:50%;border:1px solid color-mix(in srgb, var(--text-primary, #fff) 8%, transparent);display:inline-block}
+.theme-current-swatch span{width:18px;height:18px;border-radius:50%;border:1px solid color-mix(in srgb, var(--text-primary, #fff) 8%, transparent);display:inline-block}
 .theme-current .label{font-size: 12px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.08em}
 .theme-current .name{font-size:13px;font-weight:700;margin-top:2px}
-.theme-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.theme-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:6px}
+.theme-grid>:is(.theme-empty,.loading-spinner){grid-column:1/-1}
 /* Seasonal themes (themes.js renderSeason): the season's switch above the grid. */
 .theme-season{display:flex;align-items:center;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;margin:0 0 14px;padding:14px 16px;border-radius:14px;border:1px solid color-mix(in srgb,var(--accent) 40%,var(--border));background:color-mix(in srgb,var(--accent) 9%,var(--bg-card))}
 .theme-season[hidden]{display:none}
@@ -261,21 +262,22 @@ a.linked-item:hover{background:var(--bg-hover,var(--bg-card));transform:translat
 .theme-custom-row input[type=color]{width:34px;height:34px;border:none;border-radius:8px;background:none;cursor:pointer;padding:0}
 .theme-custom-row input[type=color]::-webkit-color-swatch{border:1px solid var(--border);border-radius:6px}
 .theme-custom-row input[type=color]::-webkit-color-swatch-wrapper{padding:0}
-.theme-card{background:var(--bg-input);border:1px solid var(--border);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:12px;transition:border-color var(--ov-dur-2, .15s),transform var(--ov-dur-2, .15s),box-shadow var(--ov-dur-2, .15s)}
-.theme-card:hover{transform:translateY(-2px);border-color:var(--accent)}
-.theme-card.active{border-color:var(--accent);box-shadow:0 0 0 1px rgba(139,92,246,.25) inset}
-.theme-preview{border-radius:12px;padding:14px;background:linear-gradient(135deg,var(--theme-bg-1,#202331),var(--theme-bg-2,#181a24));border:1px solid rgba(255,255,255,.06)}
-.theme-preview-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
-.theme-preview-chip{padding:5px 9px;border-radius:999px;background:color-mix(in srgb, var(--text-primary, #fff) 8%, transparent);color:#fff;font-size: 12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em}
-.theme-preview-bars{display:grid;gap:7px}
-.theme-preview-bars span{display:block;height:8px;border-radius:999px;background:rgba(255,255,255,.16)}
-.theme-preview-bars span:first-child{width:72%}
-.theme-preview-bars span:last-child{width:46%}
-.theme-card h4{font-size:14px;font-weight:700}
-.theme-card p{font-size:12px;color:var(--text-secondary);line-height:1.55}
-.theme-card-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:auto}
-.theme-badges{display:flex;gap:6px;flex-wrap:wrap}
-.theme-badge{font-size: 12px;padding:4px 8px;border-radius:999px;background:color-mix(in srgb, var(--text-primary, #fff) 5%, transparent);color:var(--text-muted);text-transform:uppercase;letter-spacing:.08em;font-weight:700}
+.theme-kinds{display:flex;gap:6px;margin:0 0 12px}
+.theme-kinds[hidden]{display:none}
+.theme-kind{min-height:44px;padding:0 14px;border-radius:999px;border:1px solid var(--border);background:transparent;color:var(--text-secondary);font:inherit;font-size:13px;font-weight:700;cursor:pointer}
+.theme-kind small{font-weight:500;color:var(--text-muted)}
+.theme-kind[aria-pressed=true]{border-color:var(--accent);color:var(--text);background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.theme-tile{display:grid;align-content:start;gap:6px;min-width:0;padding:5px 5px 8px;border:1px solid transparent;border-radius:14px;background:transparent;color:var(--text);font:inherit;text-align:center;cursor:pointer}
+.theme-tile:hover{background:var(--bg-input)}
+.theme-tile:focus-visible,.theme-kind:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* The theme as it is: its own ground, its own ink, its own accent. */
+.theme-look{display:grid;place-content:center;gap:6px;justify-items:center;height:60px;border-radius:11px;border:1px solid color-mix(in srgb,var(--text-primary,#fff) 14%,transparent);background:linear-gradient(135deg,var(--theme-bg-1),var(--theme-bg-2));color:var(--theme-text)}
+.theme-look b{font-size:15px;line-height:1;font-weight:700}
+.theme-look i{width:30px;height:6px;border-radius:999px;background:var(--theme-accent)}
+.theme-name{font-size:12.5px;line-height:1.25;font-weight:600;overflow-wrap:anywhere}
+.theme-tile small{font-size:12px;line-height:1;color:var(--text-muted)}
+.theme-tile[aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.theme-tile[aria-pressed=true] .theme-name::before{content:"✓ ";color:var(--accent-light,var(--accent))}
 .theme-empty{padding:16px;border-radius:12px;background:var(--bg-input);border:1px dashed var(--border);text-align:center;color:var(--text-muted);font-size:13px}
 
 /* Anon info card */

@@ -85,6 +85,7 @@ function renderSeason() {
 }
 window.addEventListener('ov:season', () => renderSeason());
 
+let themeKind = '';   // which themes the list shows: 'dark', 'light' or 'all'
 function renderThemes() {
     renderSeason();
     const grid = document.getElementById('theme-grid');
@@ -93,32 +94,46 @@ function renderThemes() {
         grid.innerHTML = '<div class="theme-empty">No themes available right now.</div>';
         return;
     }
-    grid.innerHTML = availableThemes.map((theme) => {
-        const [bg1, accent, bg2] = themePreviewColors(theme);
-        const isActive = String(theme.id) === String(activeThemeId) || String(theme.slug) === String(activeThemeId);
-        return `
-            <article class="theme-card ${isActive ? 'active' : ''}">
-                <div class="theme-preview" style="--theme-bg-1:${bg1};--theme-bg-2:${bg2}">
-                    <div class="theme-preview-top">
-                        <div class="theme-preview-swatch"><span style="background:${bg1}"></span><span style="background:${accent}"></span><span style="background:${bg2}"></span></div>
-                        <span class="theme-preview-chip">${theme.mode || 'dark'}</span>
-                    </div>
-                    <div class="theme-preview-bars"><span style="background:${accent}"></span><span></span></div>
-                </div>
-                <div>
-                    <h4>${theme.name}</h4>
-                    <p>${theme.description || 'A synced network theme.'}</p>
-                </div>
-                <div class="theme-card-footer">
-                    <div class="theme-badges">
-                        ${theme.is_builtin ? '<span class="theme-badge">Built-in</span>' : '<span class="theme-badge">Community</span>'}
-                        ${(theme.tags || []).includes('seasonal') ? '<span class="theme-badge">Seasonal</span>' : ''}
-                    </div>
-                    <button class="btn ${isActive ? 'btn-outline' : 'btn-primary'}" onclick="setTheme('${theme.id}')">${isActive ? 'Active' : 'Use theme'}</button>
-                </div>
-            </article>
-        `;
-    }).join('');
+    // Small swatches to tap, three beside each other on a phone: 55 cards with a button each were 13,000 px of scrolling.
+    const isActive = (theme) => String(theme.id) === String(activeThemeId) || String(theme.slug) === String(activeThemeId);
+    const mode = (theme) => (theme.mode === 'light' ? 'light' : 'dark');
+    const mine = availableThemes.find(isActive);
+    if (!themeKind) themeKind = mine ? mode(mine) : 'dark';   // opens on the kind you wear
+    const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.themeId || document.activeElement.dataset.themeKind : '';
+    const kinds = document.getElementById('theme-kinds');
+    if (kinds) {
+        kinds.hidden = false;
+        kinds.replaceChildren(...[['dark', 'Dark'], ['light', 'Light'], ['all', 'All']].map(([id, word]) => {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'theme-kind'; b.dataset.themeKind = id;
+            b.setAttribute('aria-pressed', String(themeKind === id));
+            const n = document.createElement('small');
+            n.textContent = String(id === 'all' ? availableThemes.length : availableThemes.filter((t) => mode(t) === id).length);
+            b.append(word + ' ', n);
+            b.addEventListener('click', () => { themeKind = id; renderThemes(); });
+            return b;
+        }));
+    }
+    grid.replaceChildren(...availableThemes.filter((t) => themeKind === 'all' || mode(t) === themeKind).map((theme) => {
+        const [bg1, accent, bg2] = themePreviewColors(theme), on = isActive(theme), v = theme.variables || {};
+        const tile = document.createElement('button');
+        tile.type = 'button'; tile.className = 'theme-tile'; tile.dataset.themeId = theme.id;
+        tile.setAttribute('aria-pressed', String(on));
+        if (theme.description) tile.title = theme.description;
+        const look = document.createElement('span');
+        look.className = 'theme-look'; look.setAttribute('aria-hidden', 'true');
+        for (const [name, value] of [['--theme-bg-1', bg1], ['--theme-bg-2', bg2], ['--theme-accent', accent], ['--theme-text', v['--text-primary'] || (mode(theme) === 'light' ? '#1b1b1f' : '#f2f2f5')]]) look.style.setProperty(name, value);
+        const letters = document.createElement('b');
+        letters.textContent = 'Aa';
+        look.append(letters, document.createElement('i'));
+        const name = document.createElement('span');
+        name.className = 'theme-name'; name.textContent = theme.name;
+        tile.append(look, name);
+        if ((theme.tags || []).includes('seasonal')) { const s = document.createElement('small'); s.textContent = 'Seasonal'; tile.append(s); }
+        tile.addEventListener('click', () => setTheme(theme.id));
+        return tile;
+    }));
+    if (focused) [...document.querySelectorAll('#theme-grid .theme-tile, #theme-kinds .theme-kind')].find((b) => b.dataset.themeId === focused || b.dataset.themeKind === focused)?.focus({ preventScroll: true });
     updateThemeSummary(availableThemes.find((theme) => String(theme.id) === String(activeThemeId) || String(theme.slug) === String(activeThemeId)) || availableThemes[0]);
 }
 

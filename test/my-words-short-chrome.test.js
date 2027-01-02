@@ -126,8 +126,15 @@ assert.match(part('content'), /The hard floor on every model/, 'the hard floor t
 
                 // ── Look: the list once, when it first opens, with the account's theme marked ──
                 await go('#themes');
-                await until(`return document.querySelectorAll('#theme-grid .theme-card').length === ${THEMES.length};`, 'the list of themes');
-                assert.strictEqual(await ev(`return document.querySelector('#theme-grid .theme-card.active h4').textContent;`), mine, `${at}: the account's theme is marked`);
+                await until(`return document.querySelectorAll('#theme-grid .theme-tile').length > 0;`, 'the list of themes');
+                assert.strictEqual(await ev(`return document.querySelector('#theme-grid .theme-tile[aria-pressed=true] .theme-name').textContent;`), mine, `${at}: the account's theme is marked`);
+                // Small swatches side by side, the kind you wear first; the other kind and all of them are a tap away.
+                const list = (k) => ev(`${k ? `document.querySelector('[data-theme-kind="${k}"]').click();` : ''} const t = [...document.querySelectorAll('#theme-grid .theme-tile')].map((x) => x.getBoundingClientRect()); return { n: t.length, columns: new Set(t.map((x) => Math.round(x.left))).size, low: Math.min(...t.map((x) => x.height)), tall: document.getElementById('theme-grid').getBoundingClientRect().height, right: Math.max(...t.map((x) => x.right)) };`);
+                const worn = THEMES.find((t) => t.name === mine).mode === 'light' ? 'light' : 'dark', first = await list();
+                assert.strictEqual(first.n, THEMES.filter((t) => (t.mode === 'light' ? 'light' : 'dark') === worn).length, `${at}: opens on the ${worn} ones`);
+                assert.ok(first.columns >= 3 && first.low >= 44 && first.right <= width && first.tall < 1700, `${at}: swatches beside each other, not a card each (${JSON.stringify(first)})`);
+                assert.strictEqual((await list('all')).n, THEMES.length, `${at}: All shows every theme`);
+                assert.strictEqual(await ev(`return document.activeElement.dataset.themeKind || '';`) || 'all', 'all', `${at}: the pressed kind keeps the focus`);
                 await go('#data'); await go('#themes');
                 assert.strictEqual(asked.filter((p) => p === LIST).length, 1, `${at}: the list is read once`);
                 await shot('themes');

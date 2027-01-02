@@ -16,13 +16,13 @@ async function load(trying) {
     const painted = [];
     const props = [];
     const asked = [];
-    const el = () => ({ innerHTML: '', textContent: '', style: {}, classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, querySelectorAll: () => [], querySelector: () => null, addEventListener() {} });
+    const el = () => ({ innerHTML: '', textContent: '', dataset: {}, append() {}, replaceChildren() {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, querySelectorAll: () => [], querySelector: () => null, addEventListener() {} });
     const grid = el();
     const sandbox = {
         console: { log() {}, warn() {}, error() {} },
         document: {
             getElementById: (id) => (id === 'theme-grid' ? grid : el()),
-            querySelectorAll: () => [], querySelector: () => null,
+            querySelectorAll: () => [], querySelector: () => null, createElement: () => el(), activeElement: null,
             documentElement: { style: { setProperty: (k, v) => props.push([k, v]) } },
         },
         OpenVibeThemeLoader: {
