@@ -38,9 +38,11 @@ function hostAllowed(allow, host, port) {
     return (allow || []).some((a) => (a.host.startsWith('*.') ? h.endsWith(a.host.slice(1)) : h === a.host) && a.ports.includes(Number(port)));
 }
 async function announce(db, type, name, payload) {
-    const at = new Date().toISOString();
+    const at = new Date().toISOString(), body = { name, ...payload, at };
     await eventRelay.writerFor(db).enqueue({ event_id: ids.newId('event', Date.now()), event_type: type, version: 1, source: 'network',
-        actor: { type: 'service', id: 'network' }, timestamp: at, visibility: 'internal', subject: { type: 'route', id: name }, payload: { name, ...payload, at } });
+        actor: { type: 'service', id: 'network' }, timestamp: at, visibility: 'internal', subject: { type: 'route', id: name }, payload: body });
+    // The admin page's history (./routing-admin.js), in the same transaction: the outbox copy is sent and may be pruned.
+    await db.prepare('INSERT INTO network_route_events(route, event_type, payload, created_at) VALUES (?, ?, ?::jsonb, ?)').run(name, type, JSON.stringify(body), Date.parse(at));
 }
 const changed = (db, name, change, revision) => announce(db, 'network.route.changed', name, { change, revision });
 
@@ -74,18 +76,21 @@ async function view(db, r, now, admin = false) {
 const record = (l) => ({ ...shown(l), ...(l.node_id ? { node_id: l.node_id } : {}), ...(l.ports ? { ports: l.ports } : {}),
     caps: l.caps, drain: l.drain, enabled: l.enabled, revision: l.revision });
 
-/** The relay a node location carries through now, or null: who may use an exit is the link_egress tables' answer. */
-async function carriage(db, r, l, now) {
-    if (!l.node_id) return null;     // direct needs no credential; a hosted location without a node has nothing to carry it yet
+/** The relay a node location carries through now, or why it carries nothing: who may use an exit is the link_egress tables' answer. */
+async function carrier(db, r, l, now) {
+    if (!l.node_id) return { why: 'no_machine' };     // direct needs no credential; a hosted location without a node has nothing to carry it yet
     const n = await db.prepare(`SELECT n.status, n.owner_kind, n.project_id, d.relay_url, d.checked_at, d.routes_on, s.monthly_bytes
         FROM platform_node_principals n LEFT JOIN link_egress_devices d ON d.node_id = n.id
         LEFT JOIN link_egress_settings s ON s.owner_subject = n.owner_subject WHERE n.id = ?`).get(l.node_id);
     // A revoked node, one that changed hands (its label no longer fits), one whose owner has not switched it on or stopped it.
-    if (!n || n.status !== 'active' || LABEL_OF[n.owner_kind] !== l.label) return null;
-    if (n.owner_kind === 'user' && (n.routes_on !== true || Number(n.monthly_bytes ?? 1) === 0)) return null;
-    if (n.owner_kind === 'project' && n.project_id !== r.project) return null;
-    return n.relay_url && Number(n.checked_at) > now - ONLINE_MS ? n.relay_url : null;
+    if (!n || n.status !== 'active') return { why: 'revoked' };
+    if (LABEL_OF[n.owner_kind] !== l.label) return { why: 'changed_hands' };
+    if (n.owner_kind === 'user' && n.routes_on !== true) return { why: 'owner_off' };
+    if (n.owner_kind === 'user' && Number(n.monthly_bytes ?? 1) === 0) return { why: 'allowance_zero' };
+    if (n.owner_kind === 'project' && n.project_id !== r.project) return { why: 'other_project' };
+    return n.relay_url && Number(n.checked_at) > now - ONLINE_MS ? { relay: n.relay_url } : { why: 'offline' };
 }
+const carriage = async (db, r, l, now) => (await carrier(db, r, l, now)).relay || null;
 function order(r, pool, key, now) {
     const rot = (i) => pool.slice(i % pool.length).concat(pool.slice(0, i % pool.length));
     if (!pool.length) return pool;
@@ -264,7 +269,10 @@ function routers({ requireAuth, now = () => Date.now() }) {
     admin.get('/route-locations', wrap(async (db) => ({ locations: (await db.prepare('SELECT * FROM network_route_locations ORDER BY id').all()).map(record) })));
     admin.put('/route-locations/:id', wrap((db, req) => putLocation(db, req.params.id, req.body || {}, now())));
     admin.delete('/route-locations/:id', wrap((db, req) => deleteLocation(db, req.params.id)));
-    return { api, admin };
+    // The admin page's test and history, and a machine owner's switch (./routing-admin.js, plan routes R5).
+    const more = require('./routing-admin');
+    more.mountAdmin(admin, now);
+    return { api, admin, me: more.meRouter(requireAuth, now) };
 }
 
-module.exports = { isEnabled, routers, recheck, open, health };
+module.exports = { isEnabled, routers, recheck, open, health, internals: { fail, iso, wrap, NAME, poolOf, order, carrier, announce } };

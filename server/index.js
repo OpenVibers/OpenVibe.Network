@@ -810,6 +810,8 @@ if (require('./link/routing').isEnabled()) {
     app.use('/api/v1/routes', rateLimit({ windowMs: 60_000, max: 600 }), routeRouters.api);
     app.use(['/api/v1/admin/routes', '/api/v1/admin/route-locations'], rateLimit({ windowMs: 60_000, max: 60 }));
     app.use('/api/v1/admin', routeRouters.admin);
+    // A person's switch for their own machines (plan routes R5, server/link/routing-admin.js).
+    app.use('/api/v1/me/route-sharing', rateLimit({ windowMs: 60_000, max: 60 }), routeRouters.me);
 }
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).

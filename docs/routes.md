@@ -13,6 +13,8 @@ Off unless `NETWORK_ROUTES` is on. Off means nothing below is mounted.
 | `GET/PUT/DELETE /api/v1/admin/route-locations[/:id]` | a staff admin, signed in |
 | `GET /api/v1/routes`, `GET /api/v1/routes/:name` | `network.routes.read` |
 | `POST /api/v1/routes/:name/open`, `POST /api/v1/routes/:name/health` | `network.routes.use` |
+| `POST /api/v1/admin/routes/:name/test`, `GET /api/v1/admin/routes/:name/history` | a staff admin, signed in (the admin page) |
+| `GET /api/v1/me/route-sharing`, `PUT /api/v1/me/route-sharing/:node` | the machine's owner, signed in (My machines) |
 
 A first-party service (`svc:…`) sees OpenVibe's own routes (project `null`). A developer app sees its own project's
 routes only (the `prj_…` in its token); another project's route is 404.
@@ -27,10 +29,27 @@ routes only (the `prj_…` in its token); another project's route is 404.
 - `official_only` routes (signed-in traffic) leave through official locations and `direct` only.
 - A location's label must say whose machine it is: `official` is a platform node (or `direct`/`hosted`), `community`
   a person's node, `yours` a project's node. A person's machine carries nothing until its owner switches it on
-  (`link_egress_devices.routes_on`, off by default, nothing writes it yet), and stops when their monthly allowance is 0.
+  (`link_egress_devices.routes_on`, off by default, the switch on My machines), and stops when their monthly allowance is 0.
+  Switching it off ends every route credential through that machine.
 - A revoked node carries nothing: no credential is issued for it and an issued one is refused on recheck.
 - A caller sees a location as id, kind, label, region and state only: never its node, its address or its owner.
 - A cap is never got around by moving to another location: 429 `route.cap_reached`.
+
+## The admin page (R5)
+
+Admin → Routes ([public/js/admin/routes.js](../public/js/admin/routes.js), [server/link/routing-admin.js](../server/link/routing-admin.js))
+is listed only for a staff admin, and only where `GET /api/v1/admin/routes` answers (so never while `NETWORK_ROUTES` is
+off). Each route shows its live state, its pool in order (drag by the handle, or the arrow keys, to reorder), the pause a
+refusal set with its reason and **Resume**, **Test** and **History**; below them every location with **On** and **Drain**.
+Every change sends the revision the page read; a change someone made first is read again, never written over.
+
+- **Test** answers what a site asking now would get (a location, `direct`, wait, or no) and, for each location, why it
+  would be skipped (off, draining, resting after failures, not official, its owner has not switched it on, offline, full).
+  It only decides: nothing connects and no credential is made.
+- **History** is the route's `network.route.changed` and `network.route.refused` events, newest first, 30 at a time.
+  They are kept in `network_route_events`, written in the same transaction as the event (the outbox is only a queue).
+- **My machines** shows each of the person's Link machines the switch, in the plan's words: "Other people's OpenVibe
+  connections go out through this computer's internet, so those sites see your address."
 
 Who may use an exit stays in the `link_egress_*` tables: a route credential is a `link_egress_sessions` row
 (`route`, `route_location`, `route_host`, `route_port`), the relay comes from the node's egress heartbeat.

@@ -73,15 +73,17 @@ const SIDEWAYS = 'document.documentElement.scrollWidth > innerWidth';
         let p = await open(1280, '/admin/users');
         const desk = await p.evaluate(`(()=>{
             const nav=document.getElementById('admin-nav').getBoundingClientRect(), main=document.querySelector('.admin-main').getBoundingClientRect(), list=document.getElementById('main-tabs');
-            const tabs=[...list.querySelectorAll('.admin-tab-btn')];
+            const tabs=[...list.querySelectorAll('.admin-tab-btn:not([data-off])')], off=[...list.querySelectorAll('.admin-tab-btn[data-off]')];
             return {nav:[nav.left,nav.right,nav.width], main:main.left, heads:[...list.querySelectorAll('.admin-nav-head')].map((x)=>x.textContent),
-                grouped:tabs.every((b)=>b.parentElement.classList.contains('admin-nav-group')), tabs:tabs.length,
+                grouped:tabs.every((b)=>b.parentElement.classList.contains('admin-nav-group')), tabs:tabs.length, off:off.map((b)=>[b.textContent.trim(), b.hidden]),
                 squeezed:tabs.filter((b)=>b.getBoundingClientRect().height>60).map((b)=>b.textContent.trim()), inner:list.scrollWidth>list.clientWidth+1,
                 active:document.querySelector('#main-tabs .admin-tab-btn.active').textContent.trim(), button:getComputedStyle(document.getElementById('admin-sections-btn')).display};
         })()`);
         assert.ok(desk.nav[2] > 180 && desk.nav[2] < 300 && desk.nav[1] <= desk.main, 'the list stands on the left of the page: ' + JSON.stringify(desk));
         assert.deepStrictEqual(desk.heads, GROUPS, 'the seven groups, in order');
         assert.ok(desk.grouped && desk.tabs === 33, 'every one of the 33 tabs sits in a group');
+        // Routes (js/admin/routes.js) joins the list only where GET /api/v1/admin/routes answers with routes: not here.
+        assert.deepStrictEqual(desk.off, [['Routes', true]], 'a tab whose part is off is not listed');
         assert.deepStrictEqual(desk.squeezed, [], 'every name on one or two lines');
         assert.ok(!desk.inner && !(await p.evaluate(SIDEWAYS)), 'nothing scrolls sideways');
         assert.strictEqual(desk.active, 'Users', 'the address opened its tab');
@@ -111,7 +113,7 @@ const SIDEWAYS = 'document.documentElement.scrollWidth > innerWidth';
         await h.eventually(async () => assert.strictEqual(await p.evaluate('location.pathname'), '/admin/notifications'));
         assert.strictEqual(await p.evaluate("document.querySelector('#main-tabs .admin-tab-btn.active').textContent.trim()"), 'Notifications');
         // Every tab keeps its address.
-        const ids = await p.evaluate("[...document.querySelectorAll('#main-tabs .admin-tab-btn[onclick^=\"showTab\"]')].map((b)=>b.getAttribute('onclick').match(/showTab\\('([^']+)'/)[1])");
+        const ids = await p.evaluate("[...document.querySelectorAll('#main-tabs .admin-tab-btn:not([data-off])[onclick^=\"showTab\"]')].map((b)=>b.getAttribute('onclick').match(/showTab\\('([^']+)'/)[1])");
         assert.ok(ids.length === 31, 'the tabs of this page (Review queue and Crawlers are their own pages)');
         for (const id of ids) {
             await p.evaluate(`document.querySelector('#main-tabs .admin-tab-btn[onclick^="showTab(\\'${id}\\'"]').click()`);
