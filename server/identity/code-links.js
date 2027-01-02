@@ -118,7 +118,7 @@ const PLACES = [
             return (t != null || home != null) && { id: p.name, name: p.name, text: t || '', links: relMe(home) };
         },
         exists: async (get, p) => (await get(p.name, '/', {}, { text: true })) != null },
-    { id: 'lemmy', name: 'Lemmy', mark: { icon: 'community' }, anyHost: null, url: (p) => `https://${p.host}/u/${p.name}`,
+    { id: 'lemmy', name: 'Lemmy', mark: { icon: 'group' }, anyHost: null, url: (p) => `https://${p.host}/u/${p.name}`,
         // https://github.com/LemmyNet/lemmy-js-client/blob/0.19.9/src/http.ts (getPersonDetails, read 2027-01-01),
         // the client Lemmy documents at https://join-lemmy.org/api/: GET /api/v3/user?username= → person_view.person
         // (id, bio, deleted, banned), public. The id is the server's own, so the server is part of it.
@@ -135,7 +135,7 @@ const PLACES = [
             const a = await get(p.host, `/api/v1/accounts/${encodeURIComponent(p.name)}`);
             return a && (!a.host || String(a.host).toLowerCase() === p.host) && { id: `${p.host}:${a.id}`, name: a.name, text: join(a.description) };
         } },
-    { id: 'huggingface', name: 'Hugging Face', mark: { icon: 'ai' }, hosts: ['huggingface.co', 'hf.co'], url: (p) => `https://huggingface.co/${p.name}`,
+    { id: 'huggingface', name: 'Hugging Face', mark: { icon: 'robot' }, hosts: ['huggingface.co', 'hf.co'], url: (p) => `https://huggingface.co/${p.name}`,
         // https://huggingface.co/docs/hub/api and its https://huggingface.co/.well-known/openapi.json (read
         // 2027-01-01): GET /api/users/{username}/overview ("User overview": _id, user, details = the bio), no token.
         async lookup(get, p) {
