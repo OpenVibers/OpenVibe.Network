@@ -19,7 +19,7 @@
  * a name is only ever matched for such a link.
  *
  * network.identity.linked_person.changed { platform, account_hash } tells a caller to forget its copy. The triggers of
- * migrations/0205_linked_people.sql note the accounts that may answer differently; drain() works each answer out
+ * migrations/0207_linked_people.sql note the accounts that may answer differently; drain() works each answer out
  * again and sends the event only when it differs from the one last shown, so an account that was never shown has no
  * event either. account_hash is the hex SHA-256 of "<platform>:<the platform's id>" (a key, not a secret).
  */

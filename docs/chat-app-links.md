@@ -92,7 +92,7 @@ null. Every other case is the same `null`.
 
 `network.identity.linked_person.changed` `{ platform, account_hash }` (hex SHA-256 of `<platform>:<id>`) means "ask
 again": it comes within a few seconds of a change, and only for an account whose answer was shown before or is shown
-now (migration **0205**), so the event does not give away a link that is hidden.
+now (migration **0207**), so the event does not give away a link that is hidden.
 
 ## Configuration
 
