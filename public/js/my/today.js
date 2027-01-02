@@ -460,6 +460,11 @@ async function loadToday() {
     renderMoney(coins);
     if (typeof meFollowing === 'function') meFollowing(live);
     renderMachineSummary(machineList);
+    // The same answer gives Connections › Your machines its line (ask 152 §3), with no read of its own.
+    if (machineList && Array.isArray(machineList.machines) && typeof myRowState === 'function') {
+        const on = machineList.machines.filter((m) => m && m.online === true).length;
+        myRowState('machines', machineList.machines.length ? `${machineList.machines.length} paired, ${on} online` : 'None paired yet');
+    }
     document.getElementById('today').classList.add('td-ready');
     tdDrawn = true;
     tdQuiet();

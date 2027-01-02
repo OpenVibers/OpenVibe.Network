@@ -666,6 +666,8 @@ html[data-ov-motion=off] .me-act:hover{transform: none}
 .pp-places-row{display:flex;flex-wrap:wrap;gap:10px 18px}
 .pp-places-row .data-check{align-items:center}
 .pp-places-row .data-check input{margin-top:0}
+.data-check input[type=checkbox]:not(.ovk-switch){width:20px;height:20px;margin-top:0}   /* width:auto squeezed the shared box to an oval */
+#avatar-msg:not(:empty){margin-top:8px}
 #public-page-card > p.muted{margin-bottom:16px}
 
 /* Signed out on openvibe.my (public/js/my/profile.js showSignedOutHub): what the page is, one way in, what is inside. */
@@ -1052,3 +1054,31 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 .qr-tile { width: var(--qr-tile, 232px); height: var(--qr-tile, 232px); }
 .qr-code { width: calc(var(--qr-tile, 232px) - 40px); height: calc(var(--qr-tile, 232px) - 40px); }
 .qr-bar { width: var(--qr-tile, 232px); }
+
+/* A part's look (ask 152 §3, 2027-01-02). Sign-in and security's authenticator and passkeys are cards like the others
+   (my/mfa.js, my/passkeys.js): one plain line of what it is for, its state, labels above full-width fields. */
+.sec-what { margin: -4px 0 8px; }
+.card .sec-state { margin: 0 0 4px; color: var(--text); font-weight: 650; }
+.card .sec-state:empty { display: none; }
+.sec-form { margin-top: 8px; }
+.sec-form .form-field { margin-bottom: 12px; }
+.card .sec-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 10px 0 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.mfa-qr { display: block; width: 180px; height: 180px; margin: 8px 0; border-radius: 12px; }
+.mfa-key { overflow-wrap: anywhere; }
+#passkey-recovery pre, #mfa-settings pre { overflow-x: auto; }
+/* A phone where a phone is meant (Sign in on another device, a phone's session): the glyph set has a telephone handset
+   only, which read as "call". Drawn in the text colour at the size of the text around it. */
+.my-i-phone { position: relative; display: inline-block; box-sizing: border-box; width: .62em; height: 1em; border: .11em solid currentColor; border-radius: .17em; vertical-align: -.14em; }
+.my-i-phone::after { content: ""; position: absolute; left: 50%; bottom: .09em; width: .24em; height: .09em; margin-left: -.12em; border-radius: .05em; background: currentColor; }
+.my-out-ic .my-i-phone { width: .62em; height: 1em; }   /* the signed-out list sizes its glyphs as squares */
+.session-row .svc-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); }
+.session-row .svc-icon i[data-ov-icon] { width: 22px; height: 22px; }
+/* The buttons of one row have one height: 44 px, as the targets on a phone are (the sessions' Revoke, a row of two). */
+.settings .btn, .settings .ovk-btn, .settings label.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; box-sizing: border-box; }
+.settings .btn-row { flex-wrap: wrap; align-items: center; }
+.settings .btn i[data-ov-icon] { width: 16px; height: 16px; }
+/* A row's second line that tells the part's state now (my/frame.js myRowState). */
+.myf-row small.is-state { color: var(--text); }
+/* Email addresses: the main address first, then every address the account keeps. */
+.my-email-main { margin: 12px 0 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.allowed-note { margin: -4px 0 8px; }

@@ -51,6 +51,7 @@ function setApprovalsBadge(count, part = 'agents') {
     const n = approvalsBadgeParts.agents + approvalsBadgeParts.grants;
     const btn = [...document.querySelectorAll('.myf-row[data-part]')].find((b) => b.getAttribute('data-part') === 'approvals');
     if (!btn) return;
+    if (typeof myRowState === 'function') myRowState('approvals', n ? `${n} waiting for you` : '');
     let badge = btn.querySelector('.tab-badge');
     if (!n) badge?.remove();
     else {

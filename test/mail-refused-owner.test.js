@@ -137,11 +137,16 @@ const REFUSAL = 'Invalid `to` field. The email address needs to follow the `emai
     assert.match(box, /Mail does not arrive at this address\.<\/strong> Change it or take it out\./);
     assert.match(box, /id="mail-dead-change">Change it</);
     assert.match(box, /id="mail-dead-remove">Take it out</);
-    assert.match(my, /<label for="pf-email">Email \(optional\)<\/label>/);
+    // The main address stands once, in Account › Email addresses (ask 152 §4), with its own save.
+    const emailsPart = my.slice(my.indexOf('id="sec-emails"'), my.indexOf('id="sec-standing"'));
+    assert.match(emailsPart, /<label for="pf-email">Main address \(optional\)<\/label>/);
+    assert.ok(!my.slice(my.indexOf('id="profile-form"'), my.indexOf('</form>', my.indexOf('id="profile-form"'))).includes('pf-email'), 'not in Edit Profile too');
     const profile = read('public/js/my/profile.js');
-    assert.ok(/const typed = document\.getElementById\('pf-email'\)\.value\.trim\(\);/.test(profile)
-        && /email: typed === String\(currentUser\?\.email \|\| ''\) \? undefined : typed,/.test(profile)
+    const saveMain = profile.slice(profile.indexOf("getElementById('primary-email-form')"));
+    assert.ok(/const typed = document\.getElementById\('pf-email'\)\.value\.trim\(\);/.test(saveMain)
+        && /if \(typed === String\(currentUser\?\.email \|\| ''\)\) return;/.test(saveMain) && /email: typed \}/.test(saveMain)
         && !/pf-email'\)\.value \|\| undefined/.test(profile), 'an emptied field is sent as empty; an untouched one is not sent');
+    assert.ok(!/email:/.test(profile.slice(profile.indexOf("getElementById('profile-form').addEventListener('submit'"), profile.indexOf("getElementById('primary-email-form')"))), 'Edit Profile sends no address');
     console.log('✓ /my says it in words with both buttons, and email is optional');
     process.exit(0);
 })().catch((e) => { process.stderr.write(`${e.stack}\n`); process.exit(1); });

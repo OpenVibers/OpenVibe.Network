@@ -40,6 +40,7 @@ function updateThemeSummary(theme) {
     const swatches = document.querySelectorAll('#theme-current-swatch span');
     if (!currentName || swatches.length < 3) return;
     currentName.textContent = theme?.name || 'Vibe';
+    if (typeof myRowState === 'function' && !(typeof isAnonSession === 'function' && isAnonSession())) myRowState('themes', `Theme: ${theme?.name || 'Vibe'}`);
     themePreviewColors(theme).forEach((color, index) => {
         if (swatches[index]) swatches[index].style.background = color;
     });

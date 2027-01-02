@@ -9,7 +9,7 @@ const MY_TABS = ['home', 'profile', 'apps', 'inbox', 'connections', 'account'];
 // Old addresses that name no element of their own.
 const MY_ALIASES = { details: 'sec-profile', pair: 'sec-machines', phone: 'sec-security', settings: 'account', consent: 'consent-card', delete: 'delete-card', inventory: 'profile' };
 // What an anon cannot open: the anon part says what an account adds.
-const MY_ACCOUNT_ONLY = new Set(['inbox', 'account', 'profile:profile', 'connections:linked', 'connections:machines']);
+const MY_ACCOUNT_ONLY = new Set(['inbox', 'account', 'profile:profile', 'connections:linked', 'connections:allowed', 'connections:machines']);
 let myRouting = false, myLast = null;
 
 function myOn() { return typeof document !== 'undefined' && !!document.getElementById('my-tabs') && !document.body.classList.contains('link-hub'); }
@@ -96,6 +96,32 @@ function myShown(part) {
     myLast = location.href;
     myPaint(tab, part, true);
     return true;
+}
+
+/** A row's second line says its part's present state where the page knows it without another read (ask 152 §3:
+ *  "3 paired, 2 online", "not verified", "Off"). Nothing known (null, '') keeps the row's own plain words. */
+function myRowState(part, text) {
+    if (typeof document === 'undefined') return;
+    const small = document.querySelector(`.myf-row[data-part="${part}"] small`);
+    if (!small) return;
+    if (small.dataset.plain === undefined) small.dataset.plain = small.textContent;
+    small.textContent = text ? String(text) : small.dataset.plain;
+    small.classList.toggle('is-state', !!text);
+}
+/** The lines the account's own answer (/api/auth/me) already tells: a field it did not send says nothing. */
+function myRowStates(user) {
+    if (!user || user.is_anon) { myRowState('anon', user && user.anon_number ? `Anon #${user.anon_number}` : ''); return; }
+    const has = (k) => Object.prototype.hasOwnProperty.call(user, k) && user[k] !== undefined;
+    if (has('profile_public')) myRowState('profile', Number(user.profile_public) === 0 ? 'Hidden: only your name and picture' : `Public at @${String(user.username || '').toLowerCase()}`);
+    if (has('email')) {
+        const at = String(user.email || '');
+        const short = at.includes('@') ? `${at.slice(0, at.indexOf('@'))}@…` : at;
+        const how = user.email_bounced_at ? 'mail does not arrive' : has('email_verified') ? (Number(user.email_verified) ? 'verified' : 'not verified') : '';
+        myRowState('emails', at ? [short, how].filter(Boolean).join(' · ') : 'No address yet');
+    }
+    if (has('adult_confirmed_at')) myRowState('content', user.adult_confirmed_at ? 'On: you confirmed you are 18+' : 'Off');
+    if (has('ai_training_opt_out')) myRowState('data', Number(user.ai_training_opt_out) ? 'AI training of your posts: off' : 'AI training of your posts: on');
+    if (user.anon_number) myRowState('anon', `Anon #${user.anon_number}`);
 }
 
 /** The number on a tab: what waits in its rows (Approvals' count today). */

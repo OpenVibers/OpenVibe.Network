@@ -58,12 +58,13 @@ class Node {
     find(pred) { for (const c of this.children) { if (pred(c)) return c; const f = c.find(pred); if (f) return f; } return null; }
 }
 
-const SECURITY_PATHS = ['/api/auth/mfa', '/api/auth/passkeys', '/api/auth/sessions', '/api/auth/apps', '/api/v1/me/blocks'];
+// Sign-in and security's three cards, then the lists that are their own parts since ask 152 §4: Connections › Apps with
+// access (Signed-in apps) and Account › Blocked people. Each reads when its part opens (my/core.js MY_PART_READS).
+const SECTION_PATHS = ['/api/auth/mfa', '/api/auth/passkeys', '/api/auth/sessions'];
+const SECURITY_PATHS = [...SECTION_PATHS, '/api/auth/apps', '/api/v1/me/blocks'];
 const CARDS = ['mfa-settings', 'passkey-settings', 'sessions-list', 'apps-list', 'blocks-list'];
-// What loadUser starts beside the cards; each is held until the test lets it finish.
-const PAGE_READS = ['loadStanding', 'loadThemes', 'loadThemeSubmissions', 'loadAccounts', 'renderExport', 'renderDeletion',
-    'loadConsent', 'loadLabelPrefs', 'loadNotifPrefs', 'loadQuietHours', 'loadLinked', 'loadSignInMethods', 'loadAnonInfo',
-    'loadEmailStatus'];
+// What loadUser starts beside the cards; each is held until the test lets it finish. The rest wait for their part.
+const PAGE_READS = ['loadStanding', 'loadThemes', 'loadAccounts', 'loadTopicFollows', 'loadAnonInfo', 'loadEmailStatus'];
 
 function page({ holdMe = false, noAccountList = false, holdSecurity = false } = {}) {
     const store = noAccountList ? { ov_token: 'tok-A' } : { ov_token: 'tok-A', openvibe_active_account: '11',
@@ -73,7 +74,7 @@ function page({ holdMe = false, noAccountList = false, holdSecurity = false } = 
     for (const id of ['sec-current-pw', 'sec-new-pw', 'sec-confirm-pw', 'block-username', 'blocks-status']) els[id] = new Node('input', id);
     els['password-form'] = Object.assign(new Node('form', 'password-form'), { reset() {} });
     els['mfa-settings'].hidden = els['passkey-settings'].hidden = true;
-    const sections = ['profile', 'security', 'themes'].map((s) => (els['sec-' + s] = new Node('div', 'sec-' + s)));
+    const sections = ['profile', 'security', 'themes', 'allowed', 'blocks'].map((s) => (els['sec-' + s] = new Node('div', 'sec-' + s)));
     const requests = [];
     const timers = [];
     const pageReads = [];
@@ -123,7 +124,9 @@ function page({ holdMe = false, noAccountList = false, holdSecurity = false } = 
         line(core, /^let myPageAccount = .*$/m), line(core, /^let myPageReads = .*$/m), line(core, /^const RETRY_WAIT_MAX_MS = .*$/m),
         line(core, /^const SECURITY_READS_AT_ONCE = .*$/m),
         ...['getStoredAccounts', 'getActiveAccount', 'isAnonSession', '_getCookieToken', 'getAuthToken', 'getAnonToken',
-            'fetchWithTimeout', 'retryWaitMs', 'apiFetch', 'isRetryableLoadError', 'showLoadFailed', 'loadInTurn', 'showSection'].map((n) => fnSource(core, n)),
+            'fetchWithTimeout', 'retryWaitMs', 'apiFetch', 'isRetryableLoadError', 'showLoadFailed', 'loadInTurn', 'showSection', 'partScripts', 'partReads'].map((n) => fnSource(core, n)),
+        ...['MY_PART_SCRIPTS', 'MY_PART_READS'].map((n) => core.slice(core.indexOf(`const ${n} = {`), core.indexOf('\n};\n', core.indexOf(`const ${n} = {`)) + 4)),
+        line(core, /^const myPartScripts = .*$/m), line(core, /^const myPartRead = .*$/m),
         line(security, /^const NOTIF_SWITCHED = .*$/m), line(security, /^const SECURITY_FIRST_WAIT_MS = .*$/m),
         line(security, /^let securitySectionLoad = .*$/m),
         ...['notifAccountToken', 'loadSecuritySection', 'loadSecurityCards', 'securityReadToken', 'showSecuritySwitched', 'loadSessions', 'loadApps', 'loadBlocks',
@@ -149,19 +152,21 @@ function page({ holdMe = false, noAccountList = false, holdSecurity = false } = 
         answerOneSecurityRead: () => heldSecurity.shift()(),
         releaseMe: () => releaseMe(),
         show: (id) => vm.runInContext(`showSection(${JSON.stringify(id)})`, ctx),
+        // Sign-in and security, Apps with access and Blocked people, opened one after the other.
+        showParts: () => { for (const id of ['security', 'allowed', 'blocks']) vm.runInContext(`showSection(${JSON.stringify(id)})`, ctx); },
     };
 }
 const p_timers = (timers) => timers.splice(0).filter((t) => t.ms >= 600 && t.ms <= 1500);
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
-const once = (p, token) => {
+const once = (p, token, paths = SECURITY_PATHS) => {
     const reads = p.securityReads();
-    assert.deepStrictEqual(reads.map((r) => r.path).sort(), [...SECURITY_PATHS].sort(), 'each Security card is read once');
+    assert.deepStrictEqual(reads.map((r) => r.path).sort(), [...paths].sort(), 'each Security card is read once');
     for (const r of reads) assert.strictEqual(r.token, token, `${r.path} goes with the header's account`);
 };
-const drawn = (p) => {
+const drawn = (p, all = true) => {
     assert.strictEqual(p.els['sessions-list'].textContent, 'No active sessions.');
-    assert.strictEqual(p.els['apps-list'].textContent, 'No apps are signed in.');
-    assert.strictEqual(p.els['blocks-list'].textContent, 'You have not blocked anyone.');
+    if (all) assert.strictEqual(p.els['apps-list'].textContent, 'No apps are signed in.');
+    if (all) assert.strictEqual(p.els['blocks-list'].textContent, 'You have not blocked anyone.');
     assert.strictEqual(p.els['mfa-settings'].hidden, true, 'an authenticator that is off stays hidden');
 };
 
@@ -177,9 +182,13 @@ cases.push(['opened on Profile: no Security read until the section is shown, the
     assert.deepStrictEqual(p.securityReads(), [], 'opening the page reads no Security card');
     p.show('security');
     await flush();
+    once(p, 'tok-A', SECTION_PATHS);
+    drawn(p, false);
+    p.show('allowed'); p.show('blocks');
+    await flush();
     once(p, 'tok-A');
     drawn(p);
-    p.show('profile'); p.show('security'); p.show('security');
+    p.show('profile'); p.showParts(); p.showParts();
     await flush();
     once(p, 'tok-A');
 }]);
@@ -196,8 +205,8 @@ cases.push(['opened on Security: waits for the account, then for the page\'s fir
     assert.deepStrictEqual(p.securityReads(), [], 'the cards wait while the page\'s first reads are out');
     p.releasePageReads();
     await flush();
-    once(p, 'tok-A');
-    drawn(p);
+    once(p, 'tok-A', SECTION_PATHS);
+    drawn(p, false);
 }]);
 cases.push(['opened on Security while the page\'s first reads hang: the cards still read after the wait', async () => {
     const p = page();
@@ -210,7 +219,7 @@ cases.push(['opened on Security while the page\'s first reads hang: the cards st
     assert.ok(wait[0].ms <= 3000, 'at most 3 s');
     wait[0].fn();
     await flush();
-    once(p, 'tok-A');
+    once(p, 'tok-A', SECTION_PATHS);
 }]);
 for (const [label, to] of [['account B', { ov_token: 'tok-B', openvibe_active_account: '22' }], ['anonymous mode', { openvibe_active_account: 'anon' }]]) {
     cases.push([`another tab switched to ${label}: no card is read, each says so`, async () => {
@@ -220,7 +229,7 @@ for (const [label, to] of [['account B', { ov_token: 'tok-B', openvibe_active_ac
         p.releasePageReads();
         await flush();
         Object.assign(p.store, to);
-        p.show('security');
+        p.showParts();
         await flush();
         assert.deepStrictEqual(p.securityReads(), [], 'nothing is read for a header that is no longer the active account');
         for (const id of CARDS) {
@@ -246,9 +255,9 @@ cases.push(['showing Security reads its cards two at a time, in page order, and 
         await flush();
     }
     assert.strictEqual(most, 2, `at most two Security reads open at once (saw ${most})`);
-    assert.deepStrictEqual(p.securityReads().map((r) => r.path), SECURITY_PATHS, 'each card once, in page order');
-    once(p, 'tok-A');
-    drawn(p);
+    assert.deepStrictEqual(p.securityReads().map((r) => r.path), SECTION_PATHS, 'each card once, in page order');
+    once(p, 'tok-A', SECTION_PATHS);
+    drawn(p, false);
 }]);
 cases.push(['a renewed token of the same account still reads', async () => {
     const p = page();
@@ -257,7 +266,7 @@ cases.push(['a renewed token of the same account still reads', async () => {
     p.releasePageReads();
     await flush();
     p.store.ov_token = 'tok-A2';
-    p.show('security');
+    p.showParts();
     await flush();
     once(p, 'tok-A2');
     drawn(p);
@@ -278,7 +287,7 @@ cases.push(['Try again after another tab switched to account B: no card reads as
     p.releasePageReads();
     await flush();
     for (const path of SECURITY_PATHS) p.fail[path] = 2;   // the read and apiFetch's own retry both answer 503
-    p.show('security');
+    p.showParts();
     await flush();
     // The cards go two at a time, so the later ones start only after the first ones' retry waits: pass each in turn.
     for (let i = 0; i < SECURITY_PATHS.length; i++) { p.passRetryWaits(); await flush(); }
@@ -304,7 +313,7 @@ cases.push(['the blocks list\'s refresh after an Unblock does not read as accoun
     p.releasePageReads();
     await flush();
     p.bodies['/api/v1/me/blocks'] = { blocks: [{ subject: 'usr_01JABCDEFGHJKMNPQRSTVWXYZ0', username: 'carol', blocked_at: '2026-12-01T00:00:00Z' }] };
-    p.show('security');
+    p.show('blocks');
     await flush();
     const unblock = p.els['blocks-list'].find((n) => n.textContent === 'Unblock');
     assert.ok(unblock, 'A\'s block of carol is listed');
@@ -321,7 +330,7 @@ cases.push(['"Sign out other devices" renews this page\'s token: the list reads 
         await p.ctx.loadUser();
         p.releasePageReads();
         await flush();
-        once(p, 'tok-A');
+        once(p, 'tok-A', SECTION_PATHS);
         await p.ctx.revokeAllSessions();
         await flush();
         const again = p.securityReads().filter((r) => r.path === '/api/auth/sessions');
@@ -342,7 +351,9 @@ cases.push(['a password change renews this page\'s token: a Block right after it
         await p.ctx.loadUser();
         p.releasePageReads();
         await flush();
-        once(p, 'tok-A');
+        once(p, 'tok-A', SECTION_PATHS);
+        p.show('blocks');
+        await flush();
         await submitPassword(p);
         await flush();
         const change = p.requests.filter((r) => r.path === '/api/auth/change-password');
@@ -365,7 +376,7 @@ cases.push(['after another tab switched to account B, no action of A\'s cards re
     p.releasePageReads();
     await flush();
     p.bodies['/api/v1/me/blocks'] = { blocks: [{ subject: 'usr_01JABCDEFGHJKMNPQRSTVWXYZ0', username: 'carol', blocked_at: '2026-12-01T00:00:00Z' }] };
-    p.show('security');
+    p.showParts();
     await flush();
     const unblock = p.els['blocks-list'].find((n) => n.textContent === 'Unblock');
     assert.ok(unblock, 'A\'s block of carol is listed');

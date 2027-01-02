@@ -96,6 +96,10 @@ assert.ok(read('public', 'js', 'my', 'profile.js').includes(JSON.stringify(myLin
             ['#data', 'account', ['data']], ['#consent', 'account', ['data'], 'consent-card'], ['#content', 'account', ['content']], ['#standing', 'account', ['standing']],
             ['#emails', 'account', ['emails']], ['#account-emails-card', 'account', ['emails']], ['#delete', 'account', ['export'], 'delete-card'], ['#made-up', 'home', []],
             ['/security', 'account', ['security']],
+            // One place each (ask 152 §4): Apps with access, Blocked people, AI and What you see are parts of their own.
+            ['#allowed', 'connections', ['allowed']], ['#consent-apps', 'connections', ['allowed'], 'consent-apps'], ['#apps-list', 'connections', ['allowed']],
+            ['#blocks', 'account', ['blocks']], ['#blocks-card', 'account', ['blocks']], ['#ai', 'account', ['ai']], ['#memory-card', 'account', ['ai']],
+            ['#labels', 'account', ['labels']], ['#labels-card', 'account', ['labels']], ['#modules-card', 'account', ['export']],
         ];
         {
             const { page, ev } = await open(390, 'dark');
@@ -225,6 +229,12 @@ assert.ok(read('public', 'js', 'my', 'profile.js').includes(JSON.stringify(myLin
 
         // ── Anon: Home, Profile (look), Apps, Connections; an address to the rest opens Anon ──
         for (const width of [390, 1280]) {
+            {   // Apps with access is an account's: an anon's address to it opens Anon, and its row is not shown.
+                const { page, ev } = await open(width, 'dark', '/#allowed', true);
+                const got = await ev(`${STATE.replace(/return \{/, 'const st = {').replace(/\};$/, '};')} return { st, row: vis(document.querySelector('.myf-row[data-part="allowed"]')) };`);
+                assert.deepStrictEqual([got.st.at, got.st.parts, got.row], ['connections', ['anon'], false], `${width}: an anon's #allowed opens Anon`);
+                await page.close();
+            }
             const { page, ev } = await open(width, 'dark', '/#security', true);
             let got = await ev(`${STATE.replace(/return \{/, 'const st = {').replace(/\};$/, '};')}
                 return { st, tabs: [...document.querySelectorAll('#my-tabs [role="tab"]')].filter(vis).map((t) => t.dataset.tab), note: vis(document.querySelector('.myf-anon')) };`);
