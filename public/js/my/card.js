@@ -68,8 +68,10 @@ function meStanding(doc) {
     const level = v && (v.inForce || v.now);
     chip.hidden = !level;
     if (!level) return;
-    chip.textContent = level.name;
-    chip.setAttribute('aria-label', `Your standing: ${level.name}`);
+    // "New" alone beside a name reads as a badge for something new: that level says "New member"; the others their own word.
+    const word = level.name === 'New' ? 'New member' : level.name;
+    chip.textContent = word;
+    chip.setAttribute('aria-label', `Your standing: ${word}`);
 }
 
 /** Your items, worn ones first, then newest: [{ name, art, worn }]. */

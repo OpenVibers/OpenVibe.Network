@@ -2,7 +2,7 @@
 // openvibe.my's top card (ask 152 §1; public/js/my/card.js, the card's rules in public/css/my-frame.css). In real Chrome
 // at 390 and 1280 px, dark and light, for a person with many things and one with nothing:
 // - the picture is the bar's (OV.face: the drawing the name makes), never the letter, also when a picture breaks;
-// - name, @name, role badge, the standing chip (standing.js's answer), status;
+// - name, @name, role badge, the standing chip (standing.js's answer; the first level says "New member"), status;
 // - one line of counts as links, real numbers only (a 0 or an unknown count is left out, and so is the line);
 // - OpenCoins and Vibes as two plain numbers and one Wallet link: no last-transaction line, no Tip a creator, no greeting;
 // - up to six item tiles, worn first then newest, "+13" on the last, each opening the inventory; "Nothing yet" and
@@ -179,6 +179,10 @@ const STANDING = { level: 2, name: 'Member', factor: 2, in_force: { level: 2, na
                 m = await ev(MEASURE);
                 assert.strictEqual(m.numsText, null, `${at}: no counts line when every count is 0`);
                 assert.strictEqual(m.chip, null, `${at}: no chip when the standing is not known`);
+                // The first level's own word, "New", beside a name read as a badge for something new: it says "New member".
+                await ev(`meStanding(${JSON.stringify({ level: 1, name: 'New', factor: 1, in_force: { level: 1, name: 'New', factor: 1 }, why: [], steps: [] })});`);
+                assert.deepStrictEqual(await ev(`const c = document.getElementById('me-standing'); return [c.textContent, c.getAttribute('aria-label')];`), ['New member', 'Your standing: New member'], `${at}: "New member"`);
+                await ev(`meStanding(null);`);
                 assert.strictEqual(m.badges, null, `${at}: no badge for a plain user`);
                 assert.strictEqual(m.wearText, 'Nothing yet · See items', `${at}: one quiet line`);
                 assert.ok(m.busy === null && m.minFont >= 12 && m.scroll <= 0 && m.out.length === 0, `${at}: drawn, readable, inside`);
