@@ -52,9 +52,12 @@ function apMark(tile) {
     star.setAttribute('aria-label', `${on ? 'Take' : 'Keep'} ${name} ${on ? 'out of' : 'in'} Favourites`);
 }
 
-/** A kind (Watch & stream, Image tools …): folded, its count beside it; a search opens the ones it finds in. */
+/** A kind (Watch & stream, Image …): a tile with its first member's icon and its count; open, it shows them all. A search
+ *  opens the ones it finds in. Under the heading Tools a kind need not say "Tools" again. */
 function apGroup(kind, name, items) {
-    return apEl('details', 'ap-group', [apEl('summary', '', [apEl('b', '', [name]), apEl('small', '', [String(items.length)])]),
+    return apEl('details', 'ap-group', [apEl('summary', '', [
+        apEl('span', 'ov-icon ap-ic', [], { 'data-icon': items[0].icon, 'data-size': '26', 'data-fx': 'none', 'aria-hidden': 'true' }),
+        apEl('b', '', [kind === 'tool' ? name.replace(/ Tools(?=$| \()/, '') : name]), apEl('small', '', [String(items.length)])]),
         apEl('div', 'ap-grid', items.map((it) => apTile(kind, it)))]);
 }
 

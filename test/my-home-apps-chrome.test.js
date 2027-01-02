@@ -188,7 +188,9 @@ const groupsWithSites = FRAME.groups.filter((g) => FRAME.nav.some((s) => s.group
                 assert.deepStrictEqual(got.recent, ['Games', 'Tools', 'YAML to JSON Converter'], `${at}: Recently used, without what is in Favourites`);
                 assert.strictEqual(got.siteGroups.length, groupsWithSites, `${at}: every kind of site`);
                 assert.strictEqual(got.siteGroups.reduce((n, g) => n + g[1], 0), FRAME.nav.length, `${at}: every site, once`);
-                assert.deepStrictEqual(got.toolGroups.map((g) => g[0]), FAMILIES.map((f) => f[1]), `${at}: every kind of tool, in the catalogue's words`);
+                assert.deepStrictEqual(got.toolGroups.map((g) => g[0]), FAMILIES.map((f) => f[1].replace(/ Tools(?=$| \()/, '')), `${at}: every kind of tool, in the catalogue's words ("Tools" stands over them once)`);
+                const places = await ev(`return ['#ap-sites', '#ap-tools'].map((id) => { const g = [...document.querySelectorAll(id + ' .ap-group:not([open])')].map((x) => x.getBoundingClientRect()); return [new Set(g.map((x) => Math.round(x.left))).size, Math.min(...g.map((x) => x.height)), Math.max(...g.map((x) => x.right))]; });`);
+                for (const [columns, low, right] of places) assert.ok(columns === (width < 620 ? 2 : 4) && low >= 44 && right <= width, `${at}: the kinds stand side by side (${columns} columns, ${low} px high)`);
                 assert.strictEqual(got.toolGroups.reduce((n, g) => n + g[1], 0), TOOLS.tools.length - 1, `${at}: every tool but the unavailable one`);
                 assert.ok([...got.siteGroups, ...got.toolGroups].every((g) => !g[2]), `${at}: the kinds are folded`);
                 assert.ok(got.keys, `${at}: the agents' apps are one row`);
@@ -206,7 +208,7 @@ const groupsWithSites = FRAME.groups.filter((g) => FRAME.nav.some((s) => s.group
                 got = await ev(APPS);
                 assert.deepStrictEqual([got.fav, got.recent, got.keys], [[], [], false], `${at}: while finding, only what is found`);
                 assert.ok(got.tiles.length > 0 && got.tiles.every((n) => /qr/i.test(n) || /Barcode/.test(n)), `${at}: every tile found has qr (${got.tiles})`);
-                assert.deepStrictEqual(got.toolGroups.map((g) => [g[0], g[2]]), [['Barcode & QR Tools', true]], `${at}: the kind with a match opens, the rest step aside`);
+                assert.deepStrictEqual(got.toolGroups.map((g) => [g[0], g[2]]), [['Barcode & QR', true]], `${at}: the kind with a match opens, the rest step aside`);
                 await ev(type('video'));
                 got = await ev(APPS);
                 assert.ok(got.siteGroups.some((g) => g[2]) && got.tiles.includes('Video'), `${at}: a site is found by its name (${got.tiles})`);
