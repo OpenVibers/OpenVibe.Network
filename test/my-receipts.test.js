@@ -22,7 +22,7 @@ assert.ok(HTML.indexOf('id="receipts"') < HTML.indexOf('id="me-acts"'), 'before 
 assert.ok(HTML.indexOf('id="td-continue"') < HTML.indexOf('id="td-sites"'));
 assert.ok(HTML.indexOf('id="td-sites"') < HTML.indexOf('id="td-machines-summary"'));
 assert.ok(HTML.indexOf('id="td-machines-summary"') < HTML.indexOf('id="td-nums"'));
-assert.match(HTML, /<section class="rc" id="receipts" hidden/);
+assert.match(HTML, /<section class="rc" id="receipts" data-my-tab="home" hidden/, "hidden until it has an answer, on the Home tab");
 assert.match(HTML, /<script src="\/js\/my\/receipts\.js" defer><\/script>/, 'the card has its own script');
 assert.match(CSS, /\.rc-row \{/, 'the rows have a style');
 

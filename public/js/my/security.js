@@ -51,8 +51,8 @@ async function loadEmailStatus() {
             // An address on the Email addresses card but no main one (UI note #284): name it and point at the card.
             const a = listed[0];
             body.innerHTML = a.verified
-                ? `<p><strong>${esc(a.email)}</strong> is verified, but it is not your main address yet, so go-live emails have nowhere to go. Make it your main address under <a href="#account-emails-card" onclick="document.getElementById('account-emails-card')?.scrollIntoView({block:'start'});return false">Email addresses</a>.</p>`
-                : `<p><strong>${esc(a.email)}</strong> is on your account but not verified yet, so go-live emails can't go to it. Verify it under <a href="#account-emails-card" onclick="document.getElementById('account-emails-card')?.scrollIntoView({block:'start'});return false">Email addresses</a>: we send a link to that address.</p>`;
+                ? `<p><strong>${esc(a.email)}</strong> is verified, but it is not your main address yet, so go-live emails have nowhere to go. Make it your main address under <a href="#account-emails-card">Email addresses</a>.</p>`
+                : `<p><strong>${esc(a.email)}</strong> is on your account but not verified yet, so go-live emails can't go to it. Verify it under <a href="#account-emails-card">Email addresses</a>: we send a link to that address.</p>`;
         } else if (!st.email) {
             body.innerHTML = `<p>No email address on your account, so you can't receive go-live emails. Add one in <a href="#" onclick="showSection('profile');return false">Profile</a> — we'll send a confirmation link.</p>`;
         } else if (st.bounced) {

@@ -21,8 +21,8 @@ const bare = (c) => c && [c[0], c[1], c[2] && Object.fromEntries(Object.entries(
 const ROLES = [{ id: 'codes.worker', name: 'Codes worker', shows: 'Runs your coding jobs.' }, { id: 'desks.host', name: 'Desk host', shows: 'Hosts desks.' }, { id: 'ai.host', name: 'AI host', shows: 'Serves your own models.' }];
 const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
 
-// ── The page: a Machines section in Settings, reached at /machines too, its script loaded ──
-assert.ok(HTML.includes('id="sec-machines"') && HTML.includes("showSection('machines',this)"), 'a Machines section and tab');
+// ── The page: a Machines part under Connections, reached at /machines too, its script loaded ──
+assert.ok(/id="sec-machines" data-my-tab="connections"/.test(HTML) && HTML.includes('class="myf-row" href="#machines" data-part="machines"'), 'a Machines part and its row');
 assert.ok(HTML.indexOf('<script src="/js/my/machines.js" defer>') > 0, 'its script');
 assert.match(CORE, /'\/machines': 'machines'/, 'the /machines address opens it');
 assert.match(CORE, /hash === 'pair' \? 'machines'/, '#pair opens Machines');

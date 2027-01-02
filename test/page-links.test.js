@@ -46,12 +46,14 @@ function initLinks(html) {
     // ── The lists themselves: the home row names the site, and each row is unique. ──
     for (const [host, list, home] of [['openvibe.network', pageLinks.NETWORK, 'Network'], ['openvibe.link', pageLinks.LINK, 'Link'], ['openvibe.my', pageLinks.MY, 'My Account']]) {
         assert.strictEqual(pageLinks.forHost(host), list, `${host} has its own list`);
-        assert.ok(list.length >= 3, `${host} lists its pages`);
+        assert.ok(list.length >= (list === pageLinks.MY ? 1 : 3), `${host} lists its pages`);
         assert.strictEqual(list[0].label, home, `${host}'s home row is the site's name, never "Home"`);
         assert.strictEqual(list[0].href, '/', `${host}'s home row is its front door`);
         assert.strictEqual(new Set(list.map((l) => l.label)).size, list.length, `${host} has no repeated label`);
         assert.ok(!list.some((l) => l.label === 'Home'), `${host} never calls its own home "Home"`);
     }
+    // openvibe.my's page has its own six tabs (public/js/my/frame.js): the bar is no second set of them.
+    assert.deepStrictEqual(pageLinks.MY.map((l) => l.label), ['My Account'], 'openvibe.my names the page only');
     assert.strictEqual(pageLinks.forHost('www.openvibe.link'), pageLinks.LINK, 'www uses the same list');
     assert.strictEqual(pageLinks.forHost('openvibe.network'), pageLinks.NETWORK, 'every other host is Network\'s');
 

@@ -41,6 +41,8 @@
 })();
 </script>
 <link rel="stylesheet" href="/css/my.css">
+<!-- openvibe.my's frame: six tabs under the top card, only the open one below (public/js/my/frame.js). -->
+<link rel="stylesheet" href="/css/my-frame.css">
 <!-- The OpenVibe Kit's fold rows on "Your data choices" (L24): /shared/kit.css is the shared kit, nothing global. -->
 <link rel="stylesheet" href="/shared/kit.css">
 </head>
@@ -79,9 +81,21 @@
         </div>
     </header>
 
+    <!-- The six tabs (my/frame.js, my-frame.css): under the top card, stuck under the bar once the card scrolls away. The
+         address names the open tab (#home … #account) and part, and every old address still opens its place. -->
+    <nav class="myf-tabs" id="my-tabs" role="tablist" aria-label="Your account">
+        <a role="tab" class="myf-tab" id="my-tab-home" data-tab="home" href="#home" aria-selected="true"><i data-ov-icon="home" aria-hidden="true"></i><span>Home</span></a>
+        <a role="tab" class="myf-tab" id="my-tab-profile" data-tab="profile" href="#profile" aria-selected="false" tabindex="-1"><i data-ov-icon="user" aria-hidden="true"></i><span>Profile</span></a>
+        <a role="tab" class="myf-tab" id="my-tab-apps" data-tab="apps" href="#apps" aria-selected="false" tabindex="-1"><i data-ov-icon="grid" aria-hidden="true"></i><span>Apps</span></a>
+        <a role="tab" class="myf-tab" id="my-tab-inbox" data-tab="inbox" href="#inbox" aria-selected="false" tabindex="-1" data-my-account><i data-ov-icon="inbox" aria-hidden="true"></i><span>Inbox</span></a>
+        <a role="tab" class="myf-tab" id="my-tab-connections" data-tab="connections" href="#connections" aria-selected="false" tabindex="-1"><i data-ov-icon="link" aria-hidden="true"></i><span>Connections</span></a>
+        <a role="tab" class="myf-tab" id="my-tab-account" data-tab="account" href="#account" aria-selected="false" tabindex="-1" data-my-account><i data-ov-icon="gear" aria-hidden="true"></i><span>Account</span></a>
+    </nav>
+    <p class="myf-anon">An account adds an inbox, your sign-in and privacy settings, and a public page.</p>
+
     <!-- A dead address (the provider refused it, or it bounced): only its owner sees this, from GET /api/auth/email/status
          (my/security.js). Change it opens the Email field; Take it out empties it. -->
-    <section class="mail-dead" id="mail-dead" hidden role="alert" aria-labelledby="mail-dead-t">
+    <section class="mail-dead" id="mail-dead" data-my-tab="home" hidden role="alert" aria-labelledby="mail-dead-t">
         <p id="mail-dead-t"><strong>Mail does not arrive at this address.</strong> Change it or take it out.</p>
         <p class="mail-dead-why" id="mail-dead-why" hidden></p>
         <div class="mail-dead-do">
@@ -93,7 +107,7 @@
 
     <!-- A username Network made up at sign-in (vibe_k3x9, or one named after the provider): one line, once, until it is
          changed or pressed away, at most 30 days (GET /api/auth/username made_up; my/made-up.js). The bell's notice: #made-up. -->
-    <section class="made-up" id="made-up" hidden aria-labelledby="made-up-t">
+    <section class="made-up" id="made-up" data-my-tab="home" hidden aria-labelledby="made-up-t">
         <form id="made-up-form" novalidate>
             <label id="made-up-t" for="made-up-input">Your name here is <b id="made-up-name"></b>. Change it?</label>
             <!-- Names dealt (switch names_dealt on): the same living cards as the first sign-in, held for this account. -->
@@ -108,7 +122,7 @@
         <p class="made-up-said" id="made-up-said" role="status" aria-live="polite"></p>
     </section>
 
-    <section class="ny" id="needs-you" hidden aria-labelledby="needs-you-h">
+    <section class="ny" id="needs-you" data-my-tab="home" hidden aria-labelledby="needs-you-h">
         <div class="ny-h">
             <h2 id="needs-you-h"><span class="ny-dot" aria-hidden="true"></span>Needs you</h2>
             <span class="ny-sub" id="needs-you-sub"></span>
@@ -121,20 +135,20 @@
          fold for the rest and never a tab. my/receipts.js fills it from GET /api/v1/me/receipts; with Inbox AI off
          (or no mailbox) the one quiet line links to the switch, and no sample receipt is ever drawn. The card
          stays out until it has an answer. -->
-    <section class="rc" id="receipts" hidden aria-labelledby="receipts-h">
+    <section class="rc" id="receipts" data-my-tab="home" hidden aria-labelledby="receipts-h">
         <div class="rc-h">
             <h2 id="receipts-h"><span class="rc-ic" aria-hidden="true"><i class="fa-solid fa-file-lines"></i></span>Receipts</h2>
         </div>
         <div class="rc-body" id="receipts-body"></div>
     </section>
 
-    <nav class="me-acts" id="me-acts" aria-label="Quick actions"></nav>
+    <nav class="me-acts" id="me-acts" data-my-tab="home" aria-label="Quick actions"></nav>
 
     <!-- Agents (plan 61): the ✦ beside the bell is hidden under 640 px, so on a phone this row is the way into the
          Action Center (openvibe-shared action-center.js, opened with this page's session). my/today.js counts the lists GET
          /api/v1/me/actions returned, the same lists the Action Center draws; it shows for every signed-in person,
          even when nothing answered, so the queue is never out of reach. -->
-    <a class="me-agents" id="me-agents" href="#notifications" hidden>
+    <a class="me-agents" id="me-agents" data-my-tab="home" href="#notifications" hidden>
         <span class="me-agents-ic" aria-hidden="true"><i class="fa-solid fa-robot"></i></span>
         <span class="me-agents-t"><b>Agents</b><small id="me-agents-counts">See what your agents are doing</small></span>
         <i class="fa-solid fa-chevron-right me-agents-go" aria-hidden="true"></i>
@@ -142,107 +156,89 @@
 
     <!-- You, today (plan L43): what is happening for you now, what you were doing, your money, your sites and your
          numbers. my/today.js fills each block from its own API; a block with nothing in it stays out. -->
-    <div class="td" id="today">
-        <section class="td-sec" id="td-continue" hidden aria-labelledby="td-continue-h">
-            <div class="td-h"><h2 id="td-continue-h">Pick up where you left off</h2><a class="td-more" href="#history" onclick="showSection('history');document.getElementById('settings').scrollIntoView({behavior:'smooth'});return false">History</a></div>
+    <div class="td" id="today" data-my-tab="home apps">
+        <section class="td-sec" id="td-continue" data-my-tab="home" hidden aria-labelledby="td-continue-h">
+            <div class="td-h"><h2 id="td-continue-h">Pick up where you left off</h2><a class="td-more" href="#history">History</a></div>
             <div class="td-rail" id="td-continue-list"></div>
         </section>
         <div class="td-grid">
             <!-- Sign in on your phone (my/security.js qrSigninOpen): the same sheet as Security's, one tap from the front.
                  Before Your sites on a phone, beside it on a computer; shown only when /api/auth/me says the feature is on.
                  The words people search for (phone, TV, another device, QR, code) stand on it; /#phone opens the sheet. -->
-            <section class="td-box td-phone" id="td-phone" hidden data-qr-entry aria-labelledby="td-phone-h">
+            <section class="td-box td-phone" id="td-phone" data-my-tab="" hidden data-qr-entry aria-labelledby="td-phone-h">
                 <div class="td-phone-t">
                     <h2 id="td-phone-h">Sign in on your phone</h2>
                     <p id="td-phone-d">Show a code here and scan it with your phone, a TV or another device. No password to type.</p>
                 </div>
                 <button class="ovk-btn ovk-btn--soft td-phone-go" id="td-phone-go" type="button" aria-describedby="td-phone-d" onclick="qrSigninOpen()">Show a QR code</button>
             </section>
-            <section class="td-box" id="td-sites" hidden aria-labelledby="td-sites-h">
+            <section class="td-box" id="td-sites" data-my-tab="apps" hidden aria-labelledby="td-sites-h">
                 <div class="td-h"><h2 id="td-sites-h">Your sites</h2><a class="td-more" href="/sites">All sites</a></div>
                 <div class="td-sites" id="td-sites-grid"></div>
                 <div class="td-tries" id="td-try" hidden></div>
             </section>
-            <section class="td-box td-machines" id="td-machines-summary" hidden aria-labelledby="td-machines-h">
+            <section class="td-box td-machines" id="td-machines-summary" data-my-tab="" hidden aria-labelledby="td-machines-h">
                 <div class="td-h"><h2 id="td-machines-h">Your machines</h2><span class="td-sub" id="td-machines-count"></span></div>
                 <p id="td-machines-state">Loading your machines…</p>
                 <button class="ovk-btn ovk-btn--primary" type="button" onclick="openMachines(true)">Pair a computer</button>
             </section>
-            <section class="td-box td-nums" id="td-nums" hidden aria-labelledby="td-nums-h">
+            <section class="td-box td-nums" id="td-nums" data-my-tab="home" hidden aria-labelledby="td-nums-h">
                 <div class="td-h"><h2 id="td-nums-h">Your numbers</h2><a class="td-more" href="https://openvibe.report/you">On openvibe.report</a></div>
                 <div class="td-stats" id="td-stuff-row"></div>
             </section>
         </div>
-        <section class="td-sec" id="td-now" hidden aria-labelledby="td-now-h">
+        <section class="td-sec" id="td-now" data-my-tab="home" hidden aria-labelledby="td-now-h">
             <div class="td-h"><h2 id="td-now-h"><span class="td-pulse" aria-hidden="true"></span>Live from people you follow</h2><span class="td-sub" id="td-now-sub"></span></div>
             <div class="td-rail" id="td-live"></div>
         </section>
-        <div class="td-chips" id="td-chips" hidden></div>
+        <div class="td-chips" id="td-chips" data-my-tab="home" hidden></div>
 
-        <section class="td-sec" id="td-net" hidden aria-labelledby="td-net-h">
+        <section class="td-sec" id="td-net" data-my-tab="home" hidden aria-labelledby="td-net-h">
             <div class="td-h"><h2 id="td-net-h">On OpenVibe now</h2><a class="td-more" href="/sites">Every site</a></div>
             <div class="td-net" id="td-net-cards"></div>
         </section>
-        <div class="recent-tools" id="my-recent-tools" hidden>
+        <div class="recent-tools" id="my-recent-tools" data-my-tab="apps" hidden>
             <h3><i class="fa-solid fa-screwdriver-wrench"></i> Your tools</h3>
             <div class="recent-tools-list" id="my-recent-tools-list"></div>
             <p class="recent-tools-status" id="my-recent-tools-status" role="status"></p>
         </div>
     </div>
 
-    <details id="setup-fold" class="setup-fold" hidden><summary>Set up more (0)</summary><div class="setup-items"></div></details>
+    <details id="setup-fold" class="setup-fold" data-my-tab="home" hidden><summary>Set up more (0)</summary><div class="setup-items"></div></details>
 
-    <div class="card" id="account-emails-card">
-        <h2><span class="icon"><i class="fa-solid fa-envelope"></i></span> Email addresses</h2>
-        <p>Keep several verified addresses on your account. Only you can see this list.</p>
-        <div id="account-emails-list" aria-live="polite" role="status">Loading your email addresses…</div>
-        <form id="account-email-add" class="ovk-form my-email-add">
-            <label for="account-email-new">Add an email address</label>
-            <div class="my-email-row"><input id="account-email-new" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com" required aria-describedby="account-email-check"><button type="submit" class="ovk-btn ovk-btn--primary">Add address</button></div>
-            <p class="email-check" id="account-email-check" role="status" aria-live="polite" hidden></p>
-        </form>
-        <p id="account-emails-message" role="status" aria-live="polite"></p>
-    </div>
-    <h2 class="settings-h" id="settings">Settings</h2>
+    <h2 class="settings-h" id="settings" data-my-tab="">Settings</h2>
 
-    <!-- Settings: tabs on a phone, a sidebar beside the open section on a computer (L43, kit.sidebar's shape). -->
-    <div class="settings">
-    <div class="section-tabs">
-        <button class="active" onclick="showSection('profile',this)"><i class="fa-solid fa-user"></i> Profile</button>
-        <button onclick="showSection('themes',this)"><i class="fa-solid fa-palette"></i> Themes</button>
-        <button onclick="showSection('accounts',this)"><i class="fa-solid fa-arrows-rotate"></i> Accounts</button>
-        <button onclick="showSection('notifications',this)"><i class="fa-solid fa-bell"></i> Notifications</button>
-        <button onclick="showSection('history',this)"><i class="fa-solid fa-clock-rotate-left"></i> History</button>
-        <button onclick="showSection('data',this)"><i class="fa-solid fa-database"></i> AI &amp; Data</button>
-        <button onclick="showSection('content',this)"><i class="fa-solid fa-shield-halved"></i> Content</button>
-        <button onclick="showSection('approvals',this)"><i class="fa-solid fa-user-check"></i> Approvals</button>
-        <button onclick="showSection('apps',this)"><i class="fa-solid fa-plug"></i> Apps</button>
-        <button onclick="showSection('linked',this)"><i class="fa-solid fa-link"></i> Linked Services</button>
-        <button onclick="showSection('machines',this)"><i class="fa-solid fa-laptop"></i> Machines</button>
-        <a href="/inventory"><i class="fa-solid fa-shirt"></i> Inventory</a>
-        <button onclick="showSection('security',this)"><i class="fa-solid fa-lock"></i> Security</button>
-        <button onclick="showSection('anon',this)"><i class="fa-solid fa-user-secret"></i> Anon Info</button>
-    </div>
+    <!-- Each tab's parts (my/frame.js): a list of rows; a row opens its part beside the list on a computer, and alone
+         with a way back on a phone. -->
+    <div class="settings" data-my-tab="profile apps inbox connections account">
+    <a class="myf-back" id="my-back" href="#home"><span></span></a>
+    <nav class="myf-parts" data-my-tab="profile" aria-label="Profile">
+        <a class="myf-row" href="#details" data-part="profile" data-my-account><i data-ov-icon="user" aria-hidden="true"></i><span><b>Your details</b><small>Picture, name, bio, page</small></span></a>
+        <a class="myf-row" href="#themes" data-part="themes"><i data-ov-icon="palette" aria-hidden="true"></i><span><b>Look</b><small>Themes and your own colours</small></span></a>
+        <a class="myf-row" href="/inventory"><i data-ov-icon="shirt" aria-hidden="true"></i><span><b>Inventory</b><small>What you own and wear</small></span></a>
+    </nav>
+    <nav class="myf-parts" data-my-tab="inbox" aria-label="Inbox">
+        <a class="myf-row" href="#notifications" data-part="notifications"><i data-ov-icon="bell" aria-hidden="true"></i><span><b>Notifications</b><small>Inbox, alerts, quiet hours</small></span></a>
+        <a class="myf-row" href="#approvals" data-part="approvals"><i data-ov-icon="user-check" aria-hidden="true"></i><span><b>Approvals</b><small>What your agents ask first</small></span></a>
+        <a class="myf-row" href="#history" data-part="history"><i data-ov-icon="history" aria-hidden="true"></i><span><b>History</b><small>Where you were across OpenVibe</small></span></a>
+    </nav>
+    <nav class="myf-parts" data-my-tab="connections" aria-label="Connections">
+        <a class="myf-row" href="#linked" data-part="linked" data-my-account><i data-ov-icon="link" aria-hidden="true"></i><span><b>Linked services</b><small>Sign-ins and linked places</small></span></a>
+        <a class="myf-row" href="#accounts" data-part="accounts"><i data-ov-icon="swap" aria-hidden="true"></i><span><b>Accounts on this device</b><small>Switch, add or sign out</small></span></a>
+        <a class="myf-row" href="#machines" data-part="machines" data-my-account><i data-ov-icon="computer" aria-hidden="true"></i><span><b>Your machines</b><small>Paired computers, their jobs</small></span></a>
+        <a class="myf-row" href="#anon" data-part="anon"><i data-ov-icon="mask" aria-hidden="true"></i><span><b>Anon</b><small>Your anon number</small></span></a>
+    </nav>
+    <nav class="myf-parts" data-my-tab="account" aria-label="Account">
+        <a class="myf-row" href="#security" data-part="security"><i data-ov-icon="lock" aria-hidden="true"></i><span><b>Sign-in and security</b><small>Password, sessions, blocks</small></span></a>
+        <a class="myf-row" href="#emails" data-part="emails"><i data-ov-icon="mail" aria-hidden="true"></i><span><b>Email addresses</b><small>Where your mail goes</small></span></a>
+        <a class="myf-row" href="#data" data-part="data"><i data-ov-icon="shield" aria-hidden="true"></i><span><b>Privacy and AI</b><small>AI training, data choices, memory</small></span></a>
+        <a class="myf-row" href="#content" data-part="content"><i data-ov-icon="eye" aria-hidden="true"></i><span><b>Uncensored AI</b><small>18+ answers, your choice</small></span></a>
+        <a class="myf-row" href="#standing" data-part="standing"><i data-ov-icon="gauge" aria-hidden="true"></i><span><b>Standing and account ID</b><small>Your level, your ID</small></span></a>
+        <a class="myf-row" href="#export" data-part="export"><i data-ov-icon="download" aria-hidden="true"></i><span><b>Your data</b><small>Download or delete</small></span></a>
+    </nav>
 
     <!-- Profile Section -->
-    <div class="section active" id="sec-profile">
-        <!-- Account ID (the person's own usr_… subject id): what apps and robots ask for. Kit components only:
-             the kit's snippet (a monospace value) and the kit's copy button (data-ovk-copy, /shared/kit-web.js). -->
-        <div class="card" id="account-id-card">
-            <h3><span class="icon"><i class="fa-solid fa-id-card"></i></span> Account ID</h3>
-            <p>For apps and robots that ask for your OpenVibe account ID. It stays the same when you change your username. It is not a password.</p>
-            <div class="ovk-snip">
-                <button type="button" class="ovk-icon-btn" data-ovk-copy="#account-id-value" hidden aria-label="Copy your account ID" title="Copy your account ID"><svg class="ovk-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
-                <pre tabindex="0" id="account-id-value"><code>Loading…</code></pre>
-            </div>
-        </div>
-        <!-- Your standing (plan card 07 ID-03): the person's own level from /api/v1/me/standing, my/standing.js. -->
-        <section class="card" id="standing-card" aria-labelledby="standing-title" hidden>
-            <h3 id="standing-title"><span class="icon"><i class="fa-solid fa-signal"></i></span> Your standing</h3>
-            <p>Every OpenVibe site scales your limits by the level your session carries. It changes how much you can do, not what you may do, and only you see it here.</p>
-            <div id="standing-body" role="status"><p class="muted">Loading your standing…</p></div>
-            <p class="muted">Some limits stay the same at every level: file size, disk space, how many things run at once, and limits for apps, services and people who are not signed in. A site may also cap a limit that grows, so it can stop short of the full multiple.</p>
-        </section>
+    <div class="section active" id="sec-profile" data-my-tab="profile">
         <div class="card" id="avatar-card">
             <h3><span class="icon"><i class="fa-solid fa-user-circle"></i></span> Avatar</h3>
             <p class="muted" style="margin-top:0">One picture for every OpenVibe site. Choose a photo from your phone or computer, or paste a link to one (one of <a href="https://openvibe.community/my" target="_blank" rel="noopener">your pastes</a>, or any picture): we clean it and keep it on <b>openvibe.media</b>.</p>
@@ -370,7 +366,7 @@
     </div>
 
     <!-- Themes Section -->
-    <div class="section" id="sec-themes">
+    <div class="section" id="sec-themes" data-my-tab="profile">
         <div class="card">
             <div class="theme-hero">
                 <div class="theme-hero-copy">
@@ -427,7 +423,7 @@
     </div>
 
     <!-- Accounts Section -->
-    <div class="section" id="sec-accounts">
+    <div class="section" id="sec-accounts" data-my-tab="connections">
         <div class="card">
             <h3><span class="icon"><i class="fa-solid fa-arrows-rotate"></i></span> Your Accounts</h3>
             <p>Switch between multiple accounts, Google-style. You can have up to 5 accounts logged in at once.</p>
@@ -439,21 +435,10 @@
                 <button class="btn btn-danger" onclick="signOutAll()">Sign Out All</button>
             </div>
         </div>
-        <!-- Your data (ADR-033): a copy of everything, and deleting the account after 30 days. -->
-        <div class="card" id="export-card">
-            <h3><span class="icon"><i class="fa-solid fa-box-archive"></i></span> Download your data</h3>
-            <p>Get a copy of what OpenVibe keeps about you: your account here, and your part of Live, Chat, Community, Media and Games, as JSON files in one .zip. Each service adds its own files, so it takes up to half an hour. You can download it for 7 days, and ask for one a day.</p>
-            <div id="export-body" style="margin-top:12px"></div>
-        </div>
-        <div class="card" id="delete-card" style="margin-top:16px">
-            <h3><span class="icon"><i class="fa-solid fa-user-slash"></i></span> Delete your account</h3>
-            <p>Your account stays usable for 30 days after you ask, and you can keep it at any time before then. On the day, your account here is erased and every service erases what it keeps about you: messages, posts, follows, media and settings. Replies other people wrote under your posts stay, without your name. Payment records are kept without your name, as the law requires. After that it cannot be undone, and your username may become available after its protection ends.</p>
-            <div id="delete-body" style="margin-top:12px"></div>
-        </div>
     </div>
 
     <!-- Notifications Section -->
-    <div class="section" id="sec-notifications">
+    <div class="section" id="sec-notifications" data-my-tab="inbox">
         <div class="card" id="notif-verify-card" style="display:none">
             <h3><span class="icon"><i class="fa-solid fa-envelope"></i></span> Email alerts</h3>
             <div id="notif-verify-body" style="font-size:13px;line-height:1.5"></div>
@@ -504,7 +489,7 @@
     </div>
 
     <!-- History Section -->
-    <div class="section" id="sec-history">
+    <div class="section" id="sec-history" data-my-tab="inbox">
         <div class="card">
             <h3><span class="icon"><i class="fa-solid fa-clock-rotate-left"></i></span> History across OpenVibe</h3>
             <p style="margin-bottom:12px;color:var(--text-secondary);font-size:13px">One year of the things you visit across OpenVibe, up to 20,000 rows. Only you can see it; pause or clear it any time.</p>
@@ -533,7 +518,7 @@
     </div>
 
     <!-- AI & Data Section: the ai.preferences module and every module record kept with this account -->
-    <div class="section" id="sec-data">
+    <div class="section" id="sec-data" data-my-tab="account">
         <!-- Your data choices (L24, 2026-10-31): every purpose is off until the person turns it on. One kit fold row
              per purpose, the wording, the kinds, the 18+ confirmation inside the row, the history, and equal On/Off
              buttons. Nothing is pre-ticked; the rows are drawn from GET /api/v1/me/consent. -->
@@ -604,7 +589,7 @@
     </div>
 
     <!-- Content Section: the 18+ confirmation for uncensored AI -->
-    <div class="section" id="sec-content">
+    <div class="section" id="sec-content" data-my-tab="account">
         <div class="card">
             <h3><span class="icon"><i class="fa-solid fa-shield-halved"></i></span> Uncensored AI (18+)</h3>
             <p style="margin-bottom:12px">OpenVibe Exchange can run abliterated models that refuse less. They are for adults only. Your confirmation is kept on your account; OpenVibe AI asks for it on every uncensored request and never guesses your age.</p>
@@ -620,7 +605,7 @@
     </div>
 
     <!-- Linked Services Section -->
-    <div class="section" id="sec-approvals">
+    <div class="section" id="sec-approvals" data-my-tab="inbox">
         <div class="card">
             <h3><span class="icon"><i class="fa-solid fa-user-check"></i></span> Approvals</h3>
             <p style="margin-bottom:12px;color:var(--text-secondary);font-size:13px">Agents you run ask here before they use a sensitive permission on your behalf. Approve lets it go ahead once; Deny tells it no. A request you leave alone expires by itself.</p>
@@ -644,7 +629,7 @@
     </div>
 
     <!-- Apps Section (Compute plan E7): the apps a person's agents act in, with their own keys. -->
-    <div class="section" id="sec-apps">
+    <div class="section" id="sec-apps" data-my-tab="apps" data-my-account>
         <div class="card">
             <h3><span class="icon"><i class="fa-solid fa-plug"></i></span> Apps</h3>
             <p style="margin-bottom:12px;color:var(--text-secondary);font-size:13px">Your agents can work in your other apps with your own keys. The keys are sealed, never shown again, and every call is written down.</p>
@@ -655,7 +640,7 @@
         </div>
     </div>
 
-    <div class="section" id="sec-linked">
+    <div class="section" id="sec-linked" data-my-tab="connections">
         <div class="card">
             <!-- One search over every place below: the sign-in apps first, then the places linked by a code (my/code-links.js). -->
             <div class="ls-find"><input id="ls-search" type="search" placeholder="Find a place: GitHub, Mastodon…" aria-label="Find a place" autocomplete="off" spellcheck="false" oninput="lsFilter()"></div>
@@ -689,7 +674,7 @@
 
     <!-- Security Section -->
     <!-- Machines (plan L34): the machines you paired, their roles, pairing a new one (my/machines.js). -->
-    <div class="section" id="sec-machines">
+    <div class="section" id="sec-machines" data-my-tab="connections">
         <div class="card">
             <div class="mc-top">
                 <div>
@@ -717,7 +702,7 @@
         </div>
     </div>
 
-    <div class="section" id="sec-security">
+    <div class="section" id="sec-security" data-my-tab="account">
         <div id="mfa-settings" hidden></div>
         <div id="passkey-settings" hidden></div>
         <!-- One-time recovery codes after the first passkey (my/passkeys.js): outside the card, so refreshing it never
@@ -774,8 +759,57 @@
         </div>
     </div>
 
+    <!-- Account › Email addresses, Standing and account ID, Your data. -->
+    <div class="section" id="sec-emails" data-my-tab="account">
+        <div class="card" id="account-emails-card">
+            <h2><span class="icon"><i class="fa-solid fa-envelope"></i></span> Email addresses</h2>
+            <p>Keep several verified addresses on your account. Only you can see this list.</p>
+            <div id="account-emails-list" aria-live="polite" role="status">Loading your email addresses…</div>
+            <form id="account-email-add" class="ovk-form my-email-add">
+                <label for="account-email-new">Add an email address</label>
+                <div class="my-email-row"><input id="account-email-new" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com" required aria-describedby="account-email-check"><button type="submit" class="ovk-btn ovk-btn--primary">Add address</button></div>
+                <p class="email-check" id="account-email-check" role="status" aria-live="polite" hidden></p>
+            </form>
+            <p id="account-emails-message" role="status" aria-live="polite"></p>
+        </div>
+    </div>
+
+    <div class="section" id="sec-standing" data-my-tab="account">
+        <!-- Account ID (the person's own usr_… subject id): what apps and robots ask for. Kit components only:
+             the kit's snippet (a monospace value) and the kit's copy button (data-ovk-copy, /shared/kit-web.js). -->
+        <div class="card" id="account-id-card">
+            <h3><span class="icon"><i class="fa-solid fa-id-card"></i></span> Account ID</h3>
+            <p>For apps and robots that ask for your OpenVibe account ID. It stays the same when you change your username. It is not a password.</p>
+            <div class="ovk-snip">
+                <button type="button" class="ovk-icon-btn" data-ovk-copy="#account-id-value" hidden aria-label="Copy your account ID" title="Copy your account ID"><svg class="ovk-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
+                <pre tabindex="0" id="account-id-value"><code>Loading…</code></pre>
+            </div>
+        </div>
+        <!-- Your standing (plan card 07 ID-03): the person's own level from /api/v1/me/standing, my/standing.js. -->
+        <section class="card" id="standing-card" aria-labelledby="standing-title" hidden>
+            <h3 id="standing-title"><span class="icon"><i class="fa-solid fa-signal"></i></span> Your standing</h3>
+            <p>Every OpenVibe site scales your limits by the level your session carries. It changes how much you can do, not what you may do, and only you see it here.</p>
+            <div id="standing-body" role="status"><p class="muted">Loading your standing…</p></div>
+            <p class="muted">Some limits stay the same at every level: file size, disk space, how many things run at once, and limits for apps, services and people who are not signed in. A site may also cap a limit that grows, so it can stop short of the full multiple.</p>
+        </section>
+    </div>
+
+    <div class="section" id="sec-export" data-my-tab="account">
+        <!-- Your data (ADR-033): a copy of everything, and deleting the account after 30 days. -->
+        <div class="card" id="export-card">
+            <h3><span class="icon"><i class="fa-solid fa-box-archive"></i></span> Download your data</h3>
+            <p>Get a copy of what OpenVibe keeps about you: your account here, and your part of Live, Chat, Community, Media and Games, as JSON files in one .zip. Each service adds its own files, so it takes up to half an hour. You can download it for 7 days, and ask for one a day.</p>
+            <div id="export-body" style="margin-top:12px"></div>
+        </div>
+        <div class="card" id="delete-card" style="margin-top:16px">
+            <h3><span class="icon"><i class="fa-solid fa-user-slash"></i></span> Delete your account</h3>
+            <p>Your account stays usable for 30 days after you ask, and you can keep it at any time before then. On the day, your account here is erased and every service erases what it keeps about you: messages, posts, follows, media and settings. Replies other people wrote under your posts stay, without your name. Payment records are kept without your name, as the law requires. After that it cannot be undone, and your username may become available after its protection ends.</p>
+            <div id="delete-body" style="margin-top:12px"></div>
+        </div>
+    </div>
+
     <!-- Anon Info Section -->
-    <div class="section" id="sec-anon">
+    <div class="section" id="sec-anon" data-my-tab="connections">
         <div class="card">
             <div class="anon-card" id="anon-info">
                 <p style="color:var(--text-muted)">Anonymous user info will appear here once loaded.</p>
@@ -891,6 +925,7 @@
 
 <script src="/js/username-input.js" defer></script>
 <script src="/js/my/core.js" defer></script>
+<script src="/js/my/frame.js" defer></script>
 <script src="/js/my/tools.js" defer></script>
 <script src="/js/my/today.js" defer></script>
 <script src="/js/my/machines.js" defer></script>
