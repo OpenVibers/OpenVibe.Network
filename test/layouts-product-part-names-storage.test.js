@@ -34,8 +34,8 @@ const layout={surface:catalog.id,surface_version:1,device:'phone',name:'Example 
 (async()=>{
     try {
         await db.exec(migration('0079_ui_layouts.sql'));
-        await db.exec(migration('0205_layout_part_names.sql'));
-        await db.exec(migration('0205_layout_part_names.sql'));
+        await db.exec(migration('0206_layout_part_names.sql'));
+        await db.exec(migration('0206_layout_part_names.sql'));
         // Only the synthetic public row the ordinary metadata reader needs.
         await db.exec('CREATE TABLE users(subject_id text, deleted_at timestamptz, merged_into text, is_banned integer)');
         const user={subject_id:ids.newId('user'),display_name:'Example author'};
