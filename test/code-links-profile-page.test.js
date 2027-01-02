@@ -45,7 +45,7 @@ const codeLinks = require('../server/identity/code-links');
         return app;
     };
     const failing = new Proxy(db, { get: (t, k) => (k === 'prepare'
-        ? (sql) => { if (/proof = 'code' AND lapsed IS NULL/.test(sql)) throw new Error('connection lost'); return t.prepare(sql); }
+        ? (sql) => { if (/proof = 'code' ORDER BY service, CASE/.test(sql)) throw new Error('connection lost'); return t.prepare(sql); }
         : (typeof t[k] === 'function' ? t[k].bind(t) : t[k])) });
     const servers = [site(db), site(failing)].map((a) => http.createServer(a));
     for (const s of servers) await new Promise((r) => s.listen(0, '127.0.0.1', r));

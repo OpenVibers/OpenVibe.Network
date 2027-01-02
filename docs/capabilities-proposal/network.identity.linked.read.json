@@ -1,0 +1,21 @@
+{
+  "id": "network.identity.linked.read",
+  "version": "1.0",
+  "owner": "network",
+  "status": "active",
+  "visibility": "first-party",
+  "description": "Which OpenVibe person a linked Twitch, Kick or YouTube account is (idea 7, one person known everywhere): a first-party service posts up to 100 accounts of one platform and gets, for each, null or { subject, username, display_name, avatar_url, proof }. Only a link made by signing in there, found by the platform's own id, whose person turned Show as me in stream chats on, that the profile shows, on a public profile of an account that is not an anon, banned or deleted, ever answers; every other case is the same null. Granted by name to chat only, limited per service. network.identity.linked_person.changed { platform, account_hash } is sent only for an account whose answer was shown before or is shown now.",
+  "permissions": [
+    "identity:read"
+  ],
+  "resourceConstraints": [
+    "none"
+  ],
+  "quotaClass": "standard",
+  "events": [
+    "network.identity.linked_person.changed"
+  ],
+  "implementedBy": [
+    "POST /internal/identity/linked-people"
+  ]
+}

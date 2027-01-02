@@ -1071,6 +1071,8 @@ require('./registry/machines').resumeOwed(db);   // machine events an earlier pr
 // network.user.updated (WS-B task 2): profile, role and ban changes, recorded by triggers on users and relayed
 // through the same outbox (server/identity/profile-events.js).
 await require('./identity/profile-events').start(db);
+// network.identity.linked_person.changed: a linked account's shown answer changed (server/identity/linked-people.js).
+require('./identity/linked-people').start(db);
 require('./identity/grants-admin').start(db);
 // Pending confirmations past expires_at are recorded expired every minute (reads report them expired before that).
 require('./developer/confirmations').setNotifier(notificationService);
@@ -1772,6 +1774,7 @@ gracefulStop({
         () => libraryTags.stop(),
         () => frameService.stop(),
         () => require('./identity/profile-events').stop(),
+        () => require('./identity/linked-people').stop(),
         () => require('./identity/grants-admin').stop(),
         () => require('./developer/confirmations').stop(),
         () => (analyticsCollector ? analyticsCollector.stop() : undefined),

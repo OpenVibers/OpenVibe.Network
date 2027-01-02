@@ -75,6 +75,25 @@ Only the place's own account id is matched, never a name. A link that is off ans
 cannot tell who linked what. `GET /api/auth/connect/apps/status` carries `in_chats` (true or false) on those four
 places when they are linked.
 
+### Who a linked account is (`/internal/identity/linked-people`, `network.identity.linked.read`)
+
+The same switch also lets a service put the person's name and picture on those lines. The capability is granted to
+`svc:chat` only (`server/identity/principals.js`; manifest in `docs/capabilities-proposal/`), with a limit of 300
+calls a minute for each service.
+
+| Call | What it does |
+|---|---|
+| `POST /internal/identity/linked-people` `{ platform, accounts: [{ id?, name? }] }` | `{ people: [ null \| { subject, username, display_name, avatar_url, proof: 'account' } ] }`, one per account in the same order; `twitch`, `kick` or `youtube`; at most 100 |
+
+An account answers only if it is found by the place's own id, its switch is on, the profile shows that link, the
+profile is public and the account is not an anon, banned or deleted. A link made on an account that was later merged
+answers as the account it was merged into. A name, or a display name or picture hidden on the person's card, is
+null. Every other case is the same `null`.
+
+`network.identity.linked_person.changed` `{ platform, account_hash }` (hex SHA-256 of `<platform>:<id>`) means "ask
+again": it comes within a few seconds of a change, and only for an account whose answer was shown before or is shown
+now (migration **0207**), so the event does not give away a link that is hidden.
+
 ## Configuration
 
 - The `chat` OAuth client on Network holds `identity.subject.resolve` on `openvibe.network`

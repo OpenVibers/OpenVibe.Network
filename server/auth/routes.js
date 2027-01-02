@@ -1095,18 +1095,24 @@ router.get('/users/:id/card', async (req, res) => {
 
     const user = await db.prepare(`
         SELECT id, username, display_name, avatar_url, bio, role, profile_color,
-               name_effect, particle_effect, is_anon, anon_number, created_at, subject_id
+               name_effect, particle_effect, is_anon, anon_number, created_at, subject_id, profile_public
         FROM users WHERE ${where} AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_banned, 0) = 0
     `).get(key);
     if (!user) return res.status(404).json({ error: 'User not found' });
+    const isPublic = Number(user.profile_public) === 1;
+    delete user.profile_public;
     const userId = user.id;
 
     // Linked services, less any whose own terms keep it to the person (Strava)
-    // A profile linked by a code is a badge with its link, marked proof 'code'; one no longer there is not shown.
-    const linked = (await db.prepare('SELECT service, service_username, proof, profile_url, lapsed FROM linked_accounts WHERE user_id = ?').all(userId))
-        .filter((l) => providerPresets.shownPublicly(l.service) && !l.lapsed)
-        .map((l) => (l.proof === 'code' ? { service: l.service, service_username: l.service_username, proof: 'code', url: l.profile_url }
-            : { service: l.service, service_username: l.service_username }));
+    // A profile linked by a code is a badge with its link, marked proof 'code'; one no longer there is not shown. Those
+    // of an account merged into this one are this person's too (server/identity/code-links.js held). A private profile
+    // shows none of them, as /@name and /api/v1/people/:name/card do.
+    const linked = [
+        ...(await db.prepare("SELECT service, service_username FROM linked_accounts WHERE user_id = ? AND proof IS DISTINCT FROM 'code'").all(userId))
+            .filter((l) => providerPresets.shownPublicly(l.service)).map((l) => ({ service: l.service, service_username: l.service_username })),
+        ...(isPublic ? await require('../identity/code-links').held(db, userId) : []).filter((l) => !l.lapsed)
+            .map((l) => ({ service: l.service, service_username: l.service_username, proof: 'code', url: l.profile_url })),
+    ];
 
     // Follower count
     const followers = (await db.prepare('SELECT COUNT(*) as cnt FROM follows WHERE followed_id = ?').get(userId))?.cnt || 0;

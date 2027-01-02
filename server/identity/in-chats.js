@@ -63,4 +63,4 @@ function internalRouter() {
     return r;
 }
 
-module.exports = { PLATFORMS, MAX_IDS, isPlatform, setShown, chatters, internalRouter };
+module.exports = { PLATFORMS, MAX_IDS, ID_RE, isPlatform, setShown, chatters, internalRouter };
