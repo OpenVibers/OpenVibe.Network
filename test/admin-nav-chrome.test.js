@@ -139,7 +139,8 @@ const SIDEWAYS = 'document.documentElement.scrollWidth > innerWidth';
         assert.ok(sheet.tabs === 33 && sheet.small === 0, 'every tab a 44 px press');
         await shot(p, 'nav-390-sheet');
         await p.evaluate("document.getElementById('admin-sections-close').click()");
-        assert.ok(await p.evaluate("!document.getElementById('admin-sections').open && document.getElementById('admin-nav').parentElement.classList.contains('admin-layout')"), 'Close puts the list back');
+        // The list goes back on the dialog's close event, which the browser sends a moment after it closed.
+        await h.eventually(async () => assert.ok(await p.evaluate("!document.getElementById('admin-sections').open && document.getElementById('admin-nav').parentElement.classList.contains('admin-layout')"), 'Close puts the list back'), { timeout: 4000 });
         await key(p, '/');
         assert.ok(await p.evaluate("document.getElementById('admin-sections').open && document.activeElement.id==='admin-nav-search'"), '"/" opens the sheet at its search');
         await type(p, 'pay');
