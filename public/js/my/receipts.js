@@ -1,9 +1,9 @@
 /* ═══════════════════════════════════════════════════════════════
    OpenVibe.Network — account hub (/my): the Receipts card (plan OpenVibe_Seven_Domains_Plan R2 item 13).
-   The latest five receipt-category summaries Inbox AI keeps on openvibe.email, each a link to its thread,
-   then a counted fold for the rest (never a tab). With Inbox AI off, or no mailbox, one quiet line links to
-   the switch on openvibe.email; with it on and nothing triaged yet, a quiet "No receipts yet." No sample
-   receipt is ever drawn. Classic script, global scope: my/core.js's apiFetch and my/boot.js starts it.
+   One folded row on Home (ask 152): how many and the newest; open, the latest five receipt-category summaries Inbox
+   AI keeps on openvibe.email, each a link to its thread, then a counted fold for the rest (never a tab). With Inbox AI
+   off, or no mailbox, the row stays out; with it on and nothing triaged yet, "None yet" and a quiet "No receipts yet."
+   No sample receipt is ever drawn. Classic script, global scope: my/core.js's apiFetch and my/boot.js starts it.
    ═══════════════════════════════════════════════════════════════ */
 const RC_MAIL = 'https://openvibe.email';
 const RC_SETTING = `${RC_MAIL}/inbox#inbox-ai`;
@@ -64,8 +64,11 @@ function renderReceipts(doc) {
     const body = document.getElementById('receipts-body');
     if (!box || !body) return;
     const enabled = !!(doc && doc.enabled === true);
-    const rows = (doc && Array.isArray(doc.receipts) ? doc.receipts : []).map(rcRow).filter(Boolean);
+    const list = (doc && Array.isArray(doc.receipts) ? doc.receipts : []).filter((item) => rcRow(item));
+    const rows = list.map(rcRow);
     body.replaceChildren();
+    const line = document.getElementById('receipts-line');
+    if (line) line.textContent = list.length ? [String(list.length), rcText(list[0].merchant, 60), rcDate(list[0].received_at)].filter(Boolean).join(' · ') : 'None yet';
     // 2026-11-15 (the owner's shot of openvibe.my: a card that only said "Turn on Inbox AI" sat near the top): with
     // Inbox AI off there is nothing to show, so the card stays out; it comes when receipts can.
     if (!enabled) {

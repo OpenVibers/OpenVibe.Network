@@ -166,20 +166,6 @@ function renderConsent(info) {
 }
 let oauthConfirmInFlight = false;
 
-// Generate particles
-(function() {
-    const container = document.getElementById('particles');
-    for (let i = 0; i < 30; i++) {
-        const p = document.createElement('div');
-        p.className = 'p';
-        p.style.left = Math.random() * 100 + '%';
-        p.style.animationDuration = (8 + Math.random() * 12) + 's';
-        p.style.animationDelay = -(Math.random() * 20) + 's';
-        p.style.width = p.style.height = (1 + Math.random() * 2) + 'px';
-        container.appendChild(p);
-    }
-})();
-
 // ── Saved Accounts ──────────────────────────────────────────
 // ov_token is host-only on openvibe.network — NO Domain attribute (CONTRACTS.md).
 function clearAuthCookie() {

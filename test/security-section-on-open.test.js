@@ -63,7 +63,7 @@ const CARDS = ['mfa-settings', 'passkey-settings', 'sessions-list', 'apps-list',
 // What loadUser starts beside the cards; each is held until the test lets it finish.
 const PAGE_READS = ['loadStanding', 'loadThemes', 'loadThemeSubmissions', 'loadAccounts', 'renderExport', 'renderDeletion',
     'loadConsent', 'loadLabelPrefs', 'loadNotifPrefs', 'loadQuietHours', 'loadLinked', 'loadSignInMethods', 'loadAnonInfo',
-    'loadEmailStatus', 'loadRecentTools'];
+    'loadEmailStatus'];
 
 function page({ holdMe = false, noAccountList = false, holdSecurity = false } = {}) {
     const store = noAccountList ? { ov_token: 'tok-A' } : { ov_token: 'tok-A', openvibe_active_account: '11',

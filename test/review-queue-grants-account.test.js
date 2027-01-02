@@ -154,7 +154,7 @@ class Node {
     const card = html.slice(html.indexOf('id="app-access-card"') - 30, html.indexOf('</section>', html.indexOf('id="app-access-card"')));
     assert.ok(/<section[^>]*id="app-access-card"[^>]*hidden/.test(card), 'the card starts hidden');
     assert.ok(card.includes('href="/admin/review#rq-grants"'), 'it links to the queue\'s App access section');
-    assert.ok(html.indexOf('id="app-access-card"') > html.indexOf('id="sec-approvals"') && html.indexOf('id="app-access-card"') < html.indexOf('id="sec-apps"'), 'inside Approvals');
+    assert.ok(html.indexOf('id="app-access-card"') > html.indexOf('id="sec-approvals"') && html.indexOf('id="app-access-card"') < html.indexOf('id="sec-linked"'), 'inside Approvals');
     assert.ok(/refreshAppAccess\(\);/.test(fs.readFileSync(path.join(PUB, 'js', 'my', 'boot.js'), 'utf8')), 'read when the page opens');
 
     const ids = {};
@@ -162,7 +162,7 @@ class Node {
     ids['app-access-card'].hidden = true;
     ids['app-access-retry'].hidden = true;
     const tab = new Node('button');
-    tab.setAttribute('onclick', "showSection('approvals',this)");
+    tab.setAttribute('data-part', 'approvals');   // the Approvals row under Inbox (my/frame.js)
     let answer = null;
     let token = 'tok-ann';
     let active = '1';
@@ -266,7 +266,7 @@ class Node {
         const el = (tag) => Object.assign(new Node(tag), { hidden: true });
         const page = { 'app-access-card': el('section'), 'app-access-text': el('p'), 'app-access-retry': el('button'), 'app-access-open': el('a') };
         const tab3 = new Node('button');
-        tab3.setAttribute('onclick', "showSection('approvals',this)");
+        tab3.setAttribute('data-part', 'approvals');
         let act = null, go = null;
         const asked3 = [];
         const box = {
@@ -306,7 +306,7 @@ class Node {
         const el = (tag) => Object.assign(new Node(tag), { hidden: true });
         const page = { 'app-access-card': el('section'), 'app-access-text': el('p'), 'app-access-retry': el('button'), 'app-access-open': el('a') };
         const tab2 = new Node('button');
-        tab2.setAttribute('onclick', "showSection('approvals',this)");
+        tab2.setAttribute('data-part', 'approvals');
         let reply = null;
         const sent = [];
         const ctx = vm.createContext({

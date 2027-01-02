@@ -1,0 +1,203 @@
+/* openvibe.my's frame (public/js/my/frame.js, ask 152): the top card, six tabs under it, and only the open tab below.
+   Every block of my.html names its tab in data-my-tab; body[data-my-at] is the open one (Home until the script says).
+   openvibe.link's hub (body.link-hub) has none of this: my.css keeps it the Machines section alone. Theme tokens only. */
+.myf-tabs, .myf-anon, .myf-back { display: none; }
+body:not(.link-hub) [data-my-tab=""] { display: none !important; }
+body:not(.link-hub):not([data-my-at]) [data-my-tab]:not([data-my-tab~="home"]),
+body:not(.link-hub)[data-my-at="home"] [data-my-tab]:not([data-my-tab~="home"]),
+body:not(.link-hub)[data-my-at="profile"] [data-my-tab]:not([data-my-tab~="profile"]),
+body:not(.link-hub)[data-my-at="apps"] [data-my-tab]:not([data-my-tab~="apps"]),
+body:not(.link-hub)[data-my-at="inbox"] [data-my-tab]:not([data-my-tab~="inbox"]),
+body:not(.link-hub)[data-my-at="connections"] [data-my-tab]:not([data-my-tab~="connections"]),
+body:not(.link-hub)[data-my-at="account"] [data-my-tab]:not([data-my-tab~="account"]),
+body.my-anon:not(.link-hub) [data-my-account] { display: none !important; }
+body:not(.link-hub).my-machines-open { padding-bottom: 40px; }
+body:not(.link-hub) .me { margin-bottom: 12px; }
+
+/* The tabs: icon over word on a phone, all six in one row down to 360 px; icon beside word on a computer. */
+body:not(.link-hub) .myf-tabs { position: sticky; top: var(--ovk-top, 52px); z-index: 30; display: flex; gap: 2px; margin: 0 -20px 16px; padding: 4px 8px;
+    background: var(--bg); border-bottom: 1px solid var(--border); }
+.myf-tab { position: relative; flex: 1 1 auto; min-width: 44px; min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 3px; padding: 4px 3px; border-radius: 10px; color: var(--text-secondary); font-size: 12px; font-weight: 650; line-height: 1.1; text-decoration: none; white-space: nowrap; }
+.myf-tab i { display: block; width: 22px; height: 22px; font-size: 22px; line-height: 1; }
+.myf-tab:hover { color: var(--text); background: var(--bg-secondary); }
+.myf-tab[aria-selected="true"] { color: var(--text); background: var(--bg-card); box-shadow: inset 0 -2px 0 var(--accent); }
+.myf-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.myf-n { position: absolute; top: 2px; left: calc(50% + 6px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent-strong, var(--accent));
+    color: var(--on-accent-strong, var(--on-accent, #fff)); font-size: 12px; font-weight: 750; line-height: 18px; text-align: center; }
+body.my-anon:not(.link-hub) .myf-anon { display: block; margin: -6px 0 14px; color: var(--text-secondary); font-size: 13px; }
+@media (max-width: 600px) { body:not(.link-hub) .myf-tabs { margin: 0 -12px 12px; padding: 4px; } }
+
+/* A tab's parts: grouped rows (icon, name, one short line). */
+.myf-parts { display: grid; gap: 2px; padding: 6px; margin-bottom: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-card); }
+.myf-row { display: grid; grid-template-columns: 28px minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: auto; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px; border-radius: 10px;
+    color: var(--text); text-decoration: none; }
+.myf-row > i { display: block; width: 22px; height: 22px; font-size: 22px; justify-self: center; color: var(--accent-light, var(--accent)); }
+.myf-row b { display: block; font-size: 15px; font-weight: 700; }
+.myf-row small { display: block; overflow: hidden; color: var(--text-secondary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.myf-row:hover { background: var(--bg-secondary); }
+.myf-row.active { background: var(--bg-secondary); box-shadow: inset 3px 0 0 var(--accent); }
+.myf-row:focus-visible, .myf-back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.myf-back { align-items: center; gap: 10px; min-height: 44px; margin: 0 0 12px; color: var(--text); font-size: 18px; font-weight: 800; text-decoration: none; }
+.myf-back::before, .myf-row::after { content: ""; width: 9px; height: 9px; border: solid var(--text-secondary); border-width: 0 0 2px 2px; transform: rotate(45deg); }
+.myf-row::after { transform: rotate(-135deg); }
+
+/* A phone: the list, or one part alone with a way back. The Apps tab has no rows: its things stand in the tab. */
+@media (max-width: 899px) {
+    body:not(.link-hub):not([data-my-open]) .settings > .section { display: none !important; }
+    body:not(.link-hub)[data-my-open] .myf-parts { display: none !important; }
+    body:not(.link-hub)[data-my-open]:not([data-my-at="apps"]) .myf-back { display: flex; }
+}
+/* A computer: the list (280 px) beside the open part, the first row open when none was asked for. */
+@media (min-width: 900px) {
+    .page { max-width: 1080px; }
+    body:not(.link-hub) .myf-tabs { justify-content: flex-start; gap: 4px; padding: 6px 8px; }
+    .myf-tab { flex: 0 1 auto; flex-direction: row; gap: 8px; min-height: 44px; padding: 6px 14px; font-size: 14px; }
+    .myf-tab i { width: 18px; height: 18px; font-size: 18px; }
+    .myf-n { position: static; }
+    body:not(.link-hub):not([data-my-at="apps"]) .settings { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 24px; align-items: start; }
+    .myf-parts { grid-column: 1; grid-row: 1; margin: 0; }
+    .settings > .section { grid-column: 2; grid-row: 1; min-width: 0; }
+    .myf-row::after { display: none; }
+}
+
+/* The top card (ask 152 §1, my/card.js): one plain card, no box inside it. A phone: you and your name, one line of counts
+   and balances, your items, then status and the two buttons (about 230 px at 390). A computer: one row, you on the left,
+   counts, balances and the buttons in the middle, your items on the right (about 170 px). */
+.me { --me: var(--accent); display: grid; grid-template-columns: 56px minmax(0, 1fr); grid-template-areas: "face who" "sum sum" "wear wear" "do do";
+    align-items: center; gap: 8px 12px; margin: 4px 0 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 20px;
+    background: radial-gradient(90% 120% at 0% 0%, color-mix(in srgb, var(--me) 14%, transparent), transparent 60%), var(--bg-card); }
+.me [hidden] { display: none !important; }
+.me-face { grid-area: face; display: block; width: 56px; height: 56px; padding: 2px; border-radius: 50%; background: var(--me); }
+.me-face .avatar { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; border: 2px solid var(--bg-card); background: var(--bg-card); }
+/* Until the picture is set the face is empty, not a broken image (12-10, UI note #454); it keeps its place. */
+.me-face .avatar:not([src]) { visibility: hidden; }
+.me-face:focus-visible, .me a:focus-visible, .me-status:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.me .info { grid-area: who; min-width: 0; container-type: inline-size; }
+/* A long name shrinks to fit its line (down to 18 px) before it breaks; --me-len is its longest word (profile.js). */
+.me h1 { margin: 0; font-size: max(18px, min(22px, calc(100cqi / (var(--me-len, 9) * .58)))); line-height: 1.15; font-weight: 800; overflow-wrap: anywhere; }
+.me-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 2px; }
+.me .subtitle { font-size: 13px; color: var(--text-secondary); }
+.me .badges { display: flex; gap: 6px; }
+.me .badges:empty { display: none; }
+.me .badges .badge, .me-chip { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+.me-chip { border: 1px solid var(--border); color: var(--text-secondary); text-decoration: none; }
+.me-chip:hover { color: var(--text); border-color: var(--accent); }
+.me-sum { grid-area: sum; display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; min-width: 0; }
+.me-sum:not(:has(> :not([hidden]))) { display: none; }
+.me-do { grid-area: do; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.me-status { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px 0 10px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 650; }
+.me-status:hover { border-color: var(--accent); }
+.me-status i { width: 10px; height: 10px; border-radius: 50%; background: var(--success, #22c55e); flex: none; }
+.me-status[data-state="away"] i { background: var(--warning, #f59e0b); }
+.me-status[data-state="dnd"] i, .me-status[data-state="live"] i { background: var(--live-red, #ef4444); }
+.me-status[data-state="invisible"] i, .me-status[data-state="offline"] i { background: transparent; box-shadow: inset 0 0 0 2px var(--text-muted); }
+.me-status small { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.me-status small::before { content: "·"; margin-right: 6px; }
+.me-nums, .me-money { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin: 0; min-width: 0; font-size: 14px; }
+.me-num, .me-wallet { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; color: var(--text-secondary); text-decoration: none; }
+.me-num b { color: var(--text); font-weight: 800; font-variant-numeric: tabular-nums; }
+.me-num:hover, .me-wallet:hover { color: var(--text); text-decoration: underline; }
+.me-bal { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; }
+.me-bal b { font-weight: 800; font-variant-numeric: tabular-nums; }
+.me-bal small { font-size: 13px; color: var(--text-secondary); }
+.me-wallet { color: var(--accent-light, var(--accent)); font-weight: 650; }
+.me-wear { grid-area: wear; display: flex; gap: 6px; min-height: 44px; align-items: center; }
+.me-tile { position: relative; flex: none; display: grid; place-items: center; width: 44px; height: 44px; overflow: hidden; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--bg-secondary); color: var(--text); text-decoration: none; }
+.me-tile.is-worn { border-color: var(--accent); }
+/* The emoji stands until the picture has arrived, then the picture covers it. */
+.me-tile img { position: absolute; inset: 0; margin: auto; width: 36px; height: 36px; object-fit: contain; opacity: 0; background: var(--bg-secondary); }
+.me-tile img.is-in { opacity: 1; }
+.me-tile-e { font-size: 22px; font-weight: 800; line-height: 1; }
+.me-tile, .me-tile * { animation: none !important; transition: none !important; }
+.me-tile-more { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--bg-card) 78%, transparent); font-size: 14px; font-weight: 800; }
+.me-tile:hover { border-color: var(--accent); }
+.me-wear-none { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.me-wear-none a { color: var(--accent-light, var(--accent)); }
+.me-go { display: flex; gap: 8px; margin-left: auto; }
+.me-go .ovk-btn { min-height: 44px; padding: 0 14px; font-size: 14px; white-space: nowrap; }
+body.my-anon .me { grid-template-areas: "face who" "do do"; }
+/* A phone: the balances keep their mark; the currency's name is read out, not drawn.
+   Status, Public page and Edit profile share one row: "Change" is read out and the chip shows a small arrow instead. */
+@media (max-width: 899px) {
+    .me-bal small, .me-status small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .me-status::after { content: ""; width: 6px; height: 6px; margin: -3px 0 0 2px; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+    .me-go .ovk-btn { padding: 0 12px; }
+}
+@media (max-width: 379px) { .me-go .ovk-btn { padding: 0 10px; font-size: 13px; } .me-status { padding: 0 10px 0 9px; } }
+@media (min-width: 900px) {
+    .me { grid-template-columns: 72px minmax(0, 1fr) auto auto; grid-template-areas: "face who sum wear" "face who do wear"; gap: 6px 24px; padding: 18px 22px; }
+    .me-sum { flex-direction: column; align-items: flex-start; align-self: end; }
+    .me-do { align-self: start; }
+    .me-go { margin-left: 0; }
+    body.my-anon .me { grid-template-areas: "face who" "face do"; }
+    .me-face { width: 72px; height: 72px; }
+    .me h1 { font-size: max(18px, min(26px, calc(100cqi / (var(--me-len, 9) * .58)))); }
+    .me-wear { display: grid; grid-template-columns: repeat(3, 48px); grid-auto-rows: 48px; gap: 8px; width: 160px; min-height: 104px; align-content: center; }
+    .me-tile { width: 48px; height: 48px; }
+    .me-wear-none { grid-column: 1 / -1; }
+}
+
+/* Home (ask 152 §2): short. The receipts fold to one row; the boxes that belong to other tabs stay out. */
+body:not(.link-hub) .td-grid { display: none; }
+.rc { gap: 0; padding: 0; }
+.rc > summary { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 4px 16px; border-radius: 16px; cursor: pointer; list-style: none; }
+.rc > summary::-webkit-details-marker { display: none; }
+.rc > summary::after, .ap-group > summary::after { content: ""; flex: none; width: 8px; height: 8px; margin: -4px 2px 0 0; border: solid var(--text-secondary); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.rc[open] > summary::after, .ap-group[open] > summary::after { margin-top: 4px; transform: rotate(-135deg); }
+.rc > summary:focus-visible, .ap-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rc-h h2 { margin: 0; font-size: 15px; }
+.rc-line { margin-left: auto; min-width: 0; overflow: hidden; color: var(--text-secondary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.rc-body { padding: 0 10px 10px; }
+.td-empty { margin: 0; padding: 16px; border: 1px dashed var(--border); border-radius: 14px; color: var(--text-secondary); font-size: 14px; line-height: 1.5; }
+.td-empty a { color: var(--accent-light, var(--accent)); font-weight: 650; }
+
+/* Apps (ask 152 §2, my/apps.js): one search, Favourites, Recently used, every site and tool by kind; one tile for all. */
+.ap { display: grid; gap: 14px; min-width: 0; margin-bottom: 24px; }
+.ap [hidden] { display: none !important; }
+.ap-find { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-card); color: var(--text-secondary); }
+.ap-find:focus-within { border-color: var(--accent); }
+.ap-find i { flex: none; width: 20px; height: 20px; font-size: 20px; }
+.ap-find input { flex: 1; min-width: 0; min-height: 46px; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: 16px; }
+.ap-find #ap-q { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }   /* one field, one ground: the shared field's own fill drew a second one inside */
+.ap-state, .ap-none, .ap-said { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; color: var(--text-secondary); font-size: 14px; }
+.ap-said:empty, .ap-sec:empty { display: none; }
+.ap-state .ovk-btn { min-height: 44px; }
+.ap-sec { display: grid; gap: 8px; min-width: 0; }
+.ap h2 { margin: 4px 0 0; font-size: 15px; font-weight: 800; }
+.ap-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 6px; }
+.ap-tile { display: flex; align-items: center; min-width: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.ap-tile:hover { border-color: var(--accent); }
+.ap-go { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 56px; padding: 6px 4px 6px 10px; border-radius: 12px; color: var(--text); text-decoration: none; }
+.ap-go:focus-visible, .ap-star:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ap-ic { flex: none; display: inline-block; width: 32px; height: 32px; }
+.ap-t { display: grid; min-width: 0; }
+.ap-t b, .ap-t small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-t b { font-size: 14px; font-weight: 700; }
+.ap-t small { color: var(--text-secondary); font-size: 12px; }
+.ap-star { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-right: 4px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.ap-star i { width: 20px; height: 20px; font-size: 20px; }
+.ap-star:hover { background: var(--bg-secondary); color: var(--text); }
+.ap-star[aria-pressed="true"] { color: var(--warning, var(--accent)); }
+.ap-star[aria-pressed="true"] svg { fill: currentColor; }
+/* The kinds stand side by side as small tiles: 18 closed drawers over the whole width were a phone book. The open one takes
+   the width under its row, and the tiles after it close the gap it leaves. */
+#ap-sites, #ap-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: dense; }
+#ap-sites > h2, #ap-tools > h2, .ap-group[open] { grid-column: 1 / -1; }
+@media (min-width: 620px) { #ap-sites, #ap-tools { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 900px) { #ap-sites, #ap-tools { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.ap-group { border: 1px solid var(--border); border-radius: 14px; background: var(--bg-card); }
+.ap-group > summary { display: flex; align-items: center; gap: 10px; height: 100%; min-height: 56px; box-sizing: border-box; padding: 6px 12px; border-radius: 14px; cursor: pointer; list-style: none; }
+.ap-group > summary::-webkit-details-marker { display: none; }
+.ap-group > summary b { min-width: 0; font-size: 14px; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+.ap-group[open] > summary { height: auto; }
+.ap-group > summary .ap-ic { width: 26px; height: 26px; }
+.ap-group > summary:hover { background: var(--bg-secondary); }
+.ap-group > summary small { margin-left: auto; color: var(--text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+.ap-group > .ap-grid { padding: 0 6px 6px; }
+.ap-group .ap-tile { border-color: transparent; background: transparent; }
+.ap-group .ap-tile:hover { background: var(--bg-secondary); }
+.ap-finding #ap-fav, .ap-finding #ap-recent, .ap-finding .ap-keys { display: none !important; }
+.ap-keys { display: grid; padding: 6px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-card); }

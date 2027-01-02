@@ -14,33 +14,12 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 
 /* Animated background */
 .bg-canvas{position:fixed;inset:0;z-index:0}
-.bg-canvas .orb{
-    position:absolute;border-radius:50%;filter:blur(100px);opacity:0.15;
-    will-change:transform;   /* keeps the page from restyling for every frame while they drift (public/index.html .bg-orbs) */
-    animation:orb-drift 20s var(--ov-ease-in-out, ease-in-out) infinite alternate;
-}
-.bg-canvas .orb:nth-child(1){width:400px;height:400px;background:#8b5cf6;top:-100px;left:-100px;animation-delay:0s}
-.bg-canvas .orb:nth-child(2){width:500px;height:500px;background:#e74c3c;bottom:-150px;right:-150px;animation-delay:-5s}
-.bg-canvas .orb:nth-child(3){width:300px;height:300px;background:#9b59b6;top:40%;left:60%;animation-delay:-10s}
-.bg-canvas .orb:nth-child(4){width:250px;height:250px;background:#3498db;bottom:20%;left:10%;animation-delay:-15s}
-@keyframes orb-drift{
-    0%{transform:translate(0,0) scale(1)}25%{transform:translate(40px,-30px) scale(1.1)}
-    50%{transform:translate(-20px,50px) scale(0.95)}75%{transform:translate(30px,20px) scale(1.05)}
-    100%{transform:translate(-40px,-40px) scale(1)}
-}
-
-/* Particle field */
-.particles{position:fixed;inset:0;z-index:1;pointer-events:none;overflow:hidden}
-.particles .p{
-    position:absolute;width:2px;height:2px;background:rgba(139,92,246,0.3);border-radius:50%;
-    animation:particle-float linear infinite;
-}
-@keyframes particle-float{
-    from{transform:translateY(100vh) scale(0);opacity:0}
-    10%{opacity:1;transform:translateY(90vh) scale(1)}
-    90%{opacity:.6}
-    to{transform:translateY(-5vh) scale(0.5);opacity:0}
-}
+/* Four soft lights that stand still: gradients that fade out, not discs under a 100 px blur drifting without end (2027-01-01). */
+.bg-canvas .orb{position:absolute;opacity:.15;background:radial-gradient(closest-side,var(--l),color-mix(in srgb,var(--l) 72%,transparent) 30%,color-mix(in srgb,var(--l) 26%,transparent) 62%,transparent)}
+.bg-canvas .orb:nth-child(1){--l:#8b5cf6;width:700px;height:700px;top:-250px;left:-250px}
+.bg-canvas .orb:nth-child(2){--l:#e74c3c;width:800px;height:800px;bottom:-300px;right:-300px}
+.bg-canvas .orb:nth-child(3){--l:#9b59b6;width:600px;height:600px;top:calc(40% - 150px);left:calc(60% - 150px)}
+.bg-canvas .orb:nth-child(4){--l:#3498db;width:550px;height:550px;bottom:calc(20% - 150px);left:calc(10% - 150px)}
 
 /* Grid lines */
 .grid-overlay{
@@ -363,3 +342,30 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
     .ovnc .ovnc-say{flex:none;justify-content:center;width:44px;padding:0;gap:0;font-size:0}
     .ovnc .ovnc-say>*{font-size:18px}
 }
+
+/* Sign in with your phone (js/login-phone.js, server/auth/qr-page-signin.js): from 700 px a quiet panel beside the
+   form; below that one line under the buttons that opens the same panel under the card. The code sits on a white
+   tile in every theme (a camera needs the contrast); everything around it wears the page's own names. */
+.phone-signin{flex:none;width:220px;display:flex;flex-direction:column;align-items:center;gap:10px;padding:20px 18px;text-align:center;
+    background:var(--bg-card);border:1px solid var(--border);border-radius:20px;position:relative;z-index:10}
+.phone-signin h2{font-size:14px;font-weight:700;color:var(--text);line-height:1.35}
+.phone-signin-qr{width:176px;height:176px;border-radius:12px;background:#fff;overflow:hidden}
+.phone-signin-qr svg{display:block;width:100%;height:100%}
+.phone-signin-number{font-size:13px;color:var(--text-muted)}
+.phone-signin-number b{font-size:22px;color:var(--text);font-variant-numeric:tabular-nums;letter-spacing:.06em;margin-left:4px}
+.phone-signin-line{font-size:12px;line-height:1.5;color:var(--text-muted)}
+.phone-signin-again,.phone-signin-open{min-height:44px;padding:0 14px;border-radius:10px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.phone-signin-again{border:1px solid var(--border);background:transparent;color:var(--text)}
+.phone-signin-open{display:block;width:100%;margin-top:8px;border:0;background:transparent;color:var(--accent)}
+.phone-signin-again:focus-visible,.phone-signin-open:focus-visible{outline:2px solid var(--border-focus);outline-offset:2px}
+@media (min-width:700px){
+    .login-container:has(.phone-signin){gap:24px}
+    .login-container:has(.phone-signin) .login-card{min-width:0}
+    .phone-signin-open{display:none}
+}
+@media (max-width:699px){
+    .login-container:has(.phone-signin){flex-direction:column;gap:16px}
+    .phone-signin:not(.open){display:none}
+    .phone-signin{width:100%;max-width:420px}
+}
+.login-container:has(#panel-names.active) .phone-signin,.login-card:has(#panel-names.active) .phone-signin-open{display:none}

@@ -33,7 +33,6 @@
     <div class="orb"></div><div class="orb"></div><div class="orb"></div><div class="orb"></div>
 </div>
 <div class="grid-overlay"></div>
-<div class="particles" id="particles"></div>
 
 <div class="login-container">
     <div class="login-card">
@@ -48,7 +47,7 @@
         <section class="oauth-consent" id="oauth-consent" aria-label="What this app asks for" hidden></section>
 
         <!-- Tab bar (hidden when chooser is shown) -->
-        <noscript><p class="panel-note">Signing in and creating an account need JavaScript: turn it on for openvibe.network and reload this page. You can use almost everything on OpenVibe as a guest without signing in.</p></noscript>
+        <noscript><p class="panel-note">Signing in and creating an account need JavaScript: turn it on for openvibe.network and reload this page. You can use almost everything on OpenVibe as an anon without signing in.</p></noscript>
         <div class="tab-bar" id="auth-tabs">
             <button class="active" onclick="switchTab('login')">Sign In</button>
             <button onclick="switchTab('register')">Create Account</button>
@@ -202,8 +201,9 @@
 
         <div class="divider"><span>or</span></div>
         <button class="anon-btn" id="anon-btn" onclick="continueAnonymous()">
-            <i data-ov-icon="user" aria-hidden="true"></i> Continue as a guest
+            <i data-ov-icon="user" aria-hidden="true"></i> Continue as an anon
         </button>
+        <!--OV:PHONE-SIGNIN-LINE-->
 
         <div class="services">
             <p>One account for every OpenVibe site</p>
@@ -215,6 +215,9 @@
             </div>
         </div>
     </div>
+    <!-- Sign in with your phone (server/auth/qr-page-signin.js): server/auth/providers/page.js puts the panel here when
+         NETWORK_QR_SIGNIN_PAGE is on; js/login-phone.js makes its code once it is seen. -->
+    <!--OV:PHONE-SIGNIN-->
 </div>
 
 <div class="login-toast" id="toast"></div>

@@ -30,6 +30,29 @@
     // Move money's key for each account and project, kept until a move under it is known to be made: closing and opening
     // the dialog again, or another amount, sends the same key, so a retry after an answer that never came moves once.
     const transferKeys = new Map();
+    // The key is also kept in localStorage under the account's subject and the project, so a retry after a reload, or
+    // from a second tab, sends the same key again. Memory stays the fallback when the storage can't be read or written.
+    // A stored value Network would refuse (not 8-128 of its key letters) is never sent: a new key takes its place. An
+    // account that is no JWT subject (the token itself) is kept in memory only: no token is written anywhere new.
+    const TRANSFER_STORE = 'ov_wallet_transfer_key:';
+    const KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
+    const storable = (who) => who != null && who !== W.token();
+    const storeName = (who, projectId) => `${TRANSFER_STORE}${who}:${projectId}`;
+    function transferKey(who, projectId) {
+        const slot = `${who}\n${projectId}`;
+        let kept = null;
+        if (storable(who)) { try { kept = window.localStorage.getItem(storeName(who, projectId)); } catch { kept = null; } }
+        if (!(typeof kept === 'string' && KEY_RE.test(kept))) kept = transferKeys.get(slot) || randomKey();
+        transferKeys.set(slot, kept);
+        if (storable(who)) { try { window.localStorage.setItem(storeName(who, projectId), kept); } catch { /* memory only */ } }
+        return kept;
+    }
+    function dropTransferKey(who, projectId, key) {
+        const slot = `${who}\n${projectId}`;
+        if (transferKeys.get(slot) === key) transferKeys.delete(slot);
+        if (!storable(who)) return;
+        try { if (window.localStorage.getItem(storeName(who, projectId)) === key) window.localStorage.removeItem(storeName(who, projectId)); } catch { /* memory only */ }
+    }
 
     function randomKey() {
         try { if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID(); } catch { /* older browser */ }
@@ -325,19 +348,21 @@
         go.disabled = true;
         state.textContent = 'Moving…';
         const who = W.account();
-        const slot = `${who}\n${projectId}`;
-        if (!transferKeys.has(slot)) transferKeys.set(slot, randomKey());
-        const key = transferKeys.get(slot);
-        const made = () => { if (transferKeys.get(slot) === key) transferKeys.delete(slot); };
+        const key = transferKey(who, projectId);
+        const made = () => dropTransferKey(who, projectId, key);
         const name = () => (projects().find((p) => p.id === projectId) || {}).name || 'the project';
         try {
-            await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: key } });
+            const out = await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: key } });
+            // Billing replayed a move made earlier under this key (replay: true) and moved nothing now. The key outlives a
+            // reload and is shared with other tabs, so the person may have seen that move made and meant a new one: it is
+            // said as the earlier move, never as money moved now; the key is dropped, so the next press moves.
+            const replayed = !!(out && out.replay === true);
             made();
             $('w-transfer-dialog').close();
             const to = name();
             await load();
             // The move and its project are the account's that made it: not said on another account's page.
-            if (W.account() === who) banner(`Moved ${M.money(nano)} to ${to}.`);
+            if (W.account() === who) banner(replayed ? `Your last move to ${to} went through.` : `Moved ${M.money(nano)} to ${to}.`);
         } catch (e) {
             // A move under this key was made already (its answer was lost), so this one was not: nothing moved twice.
             if (e.status === 409 && ((e.body && e.body.code) || e.code) === 'billing.idempotency_key_reused') {

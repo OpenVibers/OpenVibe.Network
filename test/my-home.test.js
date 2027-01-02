@@ -152,7 +152,7 @@ const MY = 'openvibe.my';
         assert.ok(r.body.includes('id="needs-you-list"'), 'and has its list');
         assert.ok(r.body.indexOf('id="page-header"') < r.body.indexOf('id="needs-you"'), 'the person comes first');
         assert.ok(r.body.indexOf('id="needs-you"') < r.body.indexOf('id="me-acts"'), 'actions follow Needs you');
-        assert.ok(r.body.includes('id="page-header"') && r.body.includes('class="section-tabs"'), 'the hero and sections stay');
+        assert.ok(r.body.includes('id="page-header"') && r.body.includes('id="my-tabs"'), 'the hero and its tabs stay');
         assert.ok(r.body.includes('<link rel="canonical" href="https://openvibe.my/">'), 'the canonical is openvibe.my');
         assert.strictEqual(r.headers['cache-control'], 'no-store', 'the hub is not cached');
         // The look before first paint, as openvibe.network sends the page (12-09, UI note #437: the marker went out unfilled).

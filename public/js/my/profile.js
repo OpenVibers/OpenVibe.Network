@@ -19,13 +19,13 @@ const OV_NAV_AUTH = MY_HOST ? {
 // also renders /machines there), and Network's own pages everywhere else. Never the shared fallback: that is
 // Home, My Account, Themes on every host (the owner, 2026-11-12).
 const OV_PAGE_LINKS = MY_HOST
-    ? [{"label":"My Account","href":"/"},{"label":"Profile","href":"/profile"},{"label":"Themes","href":"/themes"},{"label":"Security","href":"/security"}]
+    ? [{"label":"My Account","href":"/"}]
     : location.hostname.replace(/^www\./, '') === 'openvibe.link'
         ? [{"label":"Link","href":"/","icon":"fa-desktop","featured":true},{"label":"Machines","href":"/machines","icon":"fa-laptop"},{"label":"Network","href":"https://openvibe.network/"},{"label":"My Account","href":"https://openvibe.my/"}]
         : [{"label":"Network","href":"/"},{"label":"Link","href":"https://openvibe.link/","icon":"fa-desktop","featured":true},{"label":"My Account","href":"https://openvibe.my/"},{"label":"Wallet","href":"/wallet"},{"label":"Themes","href":"/themes"}];
 
-// /my#delete is the return target of the re-authentication path (and a deep link): it opens the accounts
-// section and puts the cursor in the delete confirmation field. Read before core.js rewrites the hash.
+// /my#delete is the return target of the re-authentication path (and a deep link): it opens Account › Your data
+// and puts the cursor in the delete confirmation field. Read before core.js rewrites the hash.
 const OV_DELETE_DEEP_LINK = window.location.hash === '#delete';
 /** Seconds left in the 10-minute fresh sign-in window, from the token's auth_time (OIDC; readable, not secret). */
 function freshSignInLeft() {
@@ -159,7 +159,6 @@ async function loadUser() {
                 loadCodePlaces(),
                 loadAnonInfo(),
                 loadEmailStatus(),
-                loadRecentTools(),
             ]);
             // Security's cards read when that section is shown (security.js loadSecuritySection), not with all of the
             // above. Opened already (the address named it, or a tap before this account answered): start it now.
@@ -231,10 +230,6 @@ function markName(el, p) {
 }
 
 function renderHeader(user) {
-    const avatar = document.getElementById('user-avatar');
-    const fallback = avatarPlaceholder(user, 96);
-    avatar.src = avatarSrc(user, 96);
-    avatar.onerror = () => { avatar.src = fallback; };
     const nameEl = document.getElementById('user-name');
     nameEl.textContent = usernameInput.label(user);
     markName(nameEl, user);
@@ -252,7 +247,9 @@ function renderHeader(user) {
     // The hero wears your profile colour, and its actions know whether you stream (today.js may have drawn them first).
     const hero = document.getElementById('page-header');
     if (hero && /^#[0-9a-f]{6}$/i.test(String(user.profile_color || ''))) hero.style.setProperty('--me', user.profile_color);
-    if (typeof renderActions === 'function') renderActions(globalThis.__tdUnread || null);
+    if (typeof renderActions === 'function') renderActions();
+    // The picture (the bar's own), the counts, the items and Public page: my/card.js.
+    if (typeof meCard === 'function') meCard(user);
 }
 
 function renderUsernameLinks(user) {
@@ -349,7 +346,7 @@ function renderAccountId(user) {
             share.disabled = false;
         });
     }
-    const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) { prev.src = avatarSrc(currentUser, 96); prev.onerror = () => { prev.src = avatarPlaceholder(currentUser, 96); }; } };
+    const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) meFace(prev, currentUser); };
     const refreshSavedAccountPhoto = (url) => {
         try {
             const all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
