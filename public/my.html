@@ -365,7 +365,7 @@
             <div class="theme-hero">
                 <div class="theme-hero-copy">
                     <h3><span class="icon"><i class="fa-solid fa-palette"></i></span> Themes</h3>
-                    <p>Pick the look that follows you across the OpenVibe. Your theme choice syncs to compatible services and updates this account hub instantly.</p>
+                    <p>One look for every OpenVibe site. Tap one: it changes at once.</p>
                 </div>
                 <div class="theme-current" id="theme-current">
                     <div class="theme-current-swatch" id="theme-current-swatch">
@@ -378,8 +378,9 @@
                 </div>
             </div>
             <div id="theme-season" class="theme-season" hidden></div>
+            <div id="theme-kinds" class="theme-kinds" role="group" aria-label="Which themes" hidden></div>
             <div id="theme-grid" class="theme-grid">
-                <div class="theme-empty">Loading themes…</div>
+                <div class="loading-spinner"><span class="ov-mark" data-state="busy" data-size="32" aria-hidden="true"></span></div>
             </div>
         </div>
 
@@ -524,7 +525,7 @@
                 <label class="ovk-set-row ovk-set-switch">
                     <input type="checkbox" role="switch" class="ovk-switch" id="ai-training-use" disabled data-state="unknown" aria-describedby="ai-training-note ai-training-status">
                     <span class="ovk-set-text">Use my public posts for AI training
-                        <small id="ai-training-note">When this is off, your profile page asks AI crawlers not to train on it, but it can’t undo copies already made. <a href="/terms">Read the terms</a></small>
+                        <small id="ai-training-note">Off asks AI crawlers not to train on your page; it can’t undo copies already made. <a href="/terms">Read the terms</a></small>
                     </span>
                 </label>
                 <p id="ai-training-status" role="status"></p>
@@ -532,7 +533,7 @@
         </div>
         <div class="card" id="consent-card">
             <h3><span class="icon"><i class="fa-solid fa-circle-check"></i></span> Your data choices</h3>
-            <p>OpenVibe’s own AI training on your content, the open dataset, face recognition and apps that use your content are <b>off until you turn them on</b>. Each choice is yours, and you can turn it off again at any time. Nothing here is on by default. We never sell your data.</p>
+            <details class="my-why"><summary><span>Each one is <b>off until you turn it on</b>, and off again whenever you like. We never sell your data.</span><b class="my-q" aria-hidden="true">?</b></summary><p>These are OpenVibe’s own AI training on your content, the open dataset, face recognition and apps that use your content. Nothing here is on by default, and each choice is yours.</p></details>
             <div id="consent-choices"><div class="loading-spinner"><span class="ov-mark" data-state="busy" data-size="32" aria-hidden="true"></span></div></div>
             <p class="muted consent-status" id="consent-status" role="status"></p>
         </div>
@@ -542,19 +543,19 @@
     <div class="section" id="sec-ai" data-my-tab="account">
         <div class="card" id="ai-activity-card">
             <h3><span class="icon"><i class="fa-solid fa-list-check"></i></span> AI activity and lending</h3>
-            <p>Your AI work and any machine you lend are private by default. These two separate switches let OpenVibe show them on the public AI at work page; turning either on never changes your posts or chats, and turning it off removes you from public counters that need consent.</p>
+            <details class="my-why"><summary><span>Your AI work and a machine you lend stay private until you turn a switch on. Neither changes your posts or chats.</span><b class="my-q" aria-hidden="true">?</b></summary><p>Each switch lets OpenVibe show one of them on the public AI at work page: your AI work, or your machine when it runs someone else’s task. Turning one off again removes you from the public counters that need your consent.</p></details>
             <label class="data-check"><input type="checkbox" id="pref-show-ai-activity" disabled onchange="saveAiActivityPrefs(this)"> Show my AI activity on the public AI at work page</label>
             <label class="data-check"><input type="checkbox" id="pref-show-me-as-lender" disabled onchange="saveAiActivityPrefs(this)"> Show me as a lender when my machine runs someone else's AI task</label>
             <div class="btn-row"><span class="data-status" id="ai-activity-prefs-status" role="status"></span></div>
         </div>
         <div class="card">
             <h3><span class="icon"><i class="fa-solid fa-wand-magic-sparkles"></i></span> AI preferences</h3>
-            <p style="margin-bottom:12px">How OpenVibe AI writes for you when you ask it for something, such as a blog draft. Saved to your account and used on every OpenVibe site.</p>
+            <details class="my-why"><summary><span>How OpenVibe AI writes for you, on every OpenVibe site.</span><b class="my-q" aria-hidden="true">?</b></summary><p>It is used when you ask OpenVibe AI for something, such as a blog draft, and it is saved to your account.</p></details>
             <form id="ai-prefs-form" onsubmit="saveAiPrefs(event)">
                 <div class="form-field"><label for="ai-style">Style</label><select id="ai-style" name="style"><option value="">No preference</option><option value="neutral">Neutral</option><option value="casual">Casual</option><option value="formal">Formal</option></select></div>
                 <div class="form-field"><label for="ai-length">Length</label><select id="ai-length" name="length"><option value="">No preference</option><option value="short">Short</option><option value="medium">Medium</option><option value="long">Long</option></select></div>
                 <div class="form-field"><label for="ai-perspective">Perspective</label><input id="ai-perspective" name="perspective" maxlength="80" placeholder="For example: a beginner, a night-shift worker"></div>
-                <label class="data-check"><input type="checkbox" id="ai-history" name="history" checked> Keep what I ask AI. When this is off, OpenVibe AI keeps neither your request nor a reusable copy of the answer.</label>
+                <label class="data-check"><input type="checkbox" id="ai-history" name="history" checked> Keep what I ask AI. Off keeps neither your request nor a reusable copy of the answer.</label>
                 <div class="btn-row"><button class="btn btn-primary" type="submit">Save</button><span class="data-status" id="ai-prefs-status" role="status"></span></div>
             </form>
         </div>
@@ -562,7 +563,7 @@
              page that shows and manages it is openvibe.my/memory (today on openvibe.codes/memory). -->
         <div class="card" id="memory-card">
             <h3><span class="icon"><i class="fa-solid fa-brain"></i></span> Your memory</h3>
-            <p style="margin-bottom:12px">What your own assistants remember about you: your preferences, facts and standing rules. Only you and the agents you allow can read it. See it, correct it, settle notes that disagree, import from ChatGPT, Claude or Gemini, export it or delete it.</p>
+            <details class="my-why"><summary><span>What your assistants remember about you. Only you and the agents you allow can read it.</span><b class="my-q" aria-hidden="true">?</b></summary><p>Your preferences, facts and standing rules. On its page you can see it, correct it, settle notes that disagree, import from ChatGPT, Claude or Gemini, export it or delete it.</p></details>
             <div class="btn-row"><a class="btn btn-primary" href="/memory"><i class="fa-solid fa-brain"></i> Open your memory</a></div>
         </div>
     </div>
@@ -583,7 +584,7 @@
     <div class="section" id="sec-content" data-my-tab="account">
         <div class="card">
             <h3><span class="icon"><i class="fa-solid fa-shield-halved"></i></span> Uncensored AI (18+)</h3>
-            <p style="margin-bottom:12px">OpenVibe Exchange can run abliterated models that refuse less. They are for adults only. Your confirmation is kept on your account; OpenVibe AI asks for it on every uncensored request and never guesses your age.</p>
+            <details class="my-why"><summary><span>Models that refuse less, for adults only. Your confirmation stays on your account until you withdraw it.</span><b class="my-q" aria-hidden="true">?</b></summary><p>OpenVibe Exchange can run abliterated models. OpenVibe AI checks your confirmation on every uncensored request and never guesses your age.</p></details>
             <div id="adult-status" class="muted" role="status">Checking your account…</div>
             <label class="data-check" style="margin-top:12px"><input type="checkbox" id="adult-confirm-box"> <span><b>I am 18 or older.</b> I understand uncensored answers are unfiltered, that the hard floor below still applies, and that breaking it ends the account.</span></label>
             <div class="btn-row" style="margin-top:12px">
@@ -804,18 +805,18 @@
         <!-- Your data (ADR-033): a copy of everything, and deleting the account after 30 days. -->
         <div class="card" id="export-card">
             <h3><span class="icon"><i class="fa-solid fa-box-archive"></i></span> Download your data</h3>
-            <p>Get a copy of what OpenVibe keeps about you: your account here, and your part of Live, Chat, Community, Media and Games, as JSON files in one .zip. Each service adds its own files, so it takes up to half an hour. You can download it for 7 days, and ask for one a day.</p>
+            <details class="my-why"><summary><span>A .zip of what OpenVibe keeps about you. It takes up to half an hour; you can ask once a day.</span><b class="my-q" aria-hidden="true">?</b></summary><p>Your account here, and your part of Live, Chat, Community, Media and Games, as JSON files. Each service adds its own files, which is why it takes a while. You can download it for 7 days.</p></details>
             <div id="export-body" style="margin-top:12px"></div>
         </div>
         <div class="card" id="modules-card">
             <h3><span class="icon"><i class="fa-solid fa-database"></i></span> Your data on OpenVibe</h3>
-            <p style="margin-bottom:12px">Settings and summaries OpenVibe sites keep with your account: your chat settings, favourite tools, streaming and community summaries and more. The sites themselves keep the full records. You can download all of this, or delete any of it. A site that writes a summary may write it again the next time you use that site.</p>
+            <details class="my-why"><summary><span>Settings and summaries sites keep with your account. A deleted one may come back when you use that site again.</span><b class="my-q" aria-hidden="true">?</b></summary><p>Your chat settings, favourite tools, streaming and community summaries and more. The sites themselves keep the full records. You can download all of this, or delete any of it.</p></details>
             <div id="modules-list"><div class="loading-spinner"><span class="ov-mark" data-state="busy" data-size="32" aria-hidden="true"></span></div></div>
             <div class="btn-row"><button class="btn" type="button" onclick="exportModules()"><i class="fa-solid fa-download"></i> Download as JSON</button></div>
         </div>
         <div class="card" id="delete-card">
             <h3><span class="icon"><i class="fa-solid fa-user-slash"></i></span> Delete your account</h3>
-            <p>Your account stays usable for 30 days after you ask, and you can keep it at any time before then. On the day, your account here is erased and every service erases what it keeps about you: messages, posts, follows, media and settings. Replies other people wrote under your posts stay, without your name. Payment records are kept without your name, as the law requires. After that it cannot be undone, and your username may become available after its protection ends.</p>
+            <details class="my-why"><summary><span>Your account stays usable for 30 days after you ask, and you can keep it until then. After that it cannot be undone.</span><b class="my-q" aria-hidden="true">?</b></summary><p>On the day, your account here is erased and every service erases what it keeps about you: messages, posts, follows, media and settings. Replies other people wrote under your posts stay, without your name. Payment records are kept without your name, as the law requires. Your username may become available after its protection ends.</p></details>
             <div id="delete-body" style="margin-top:12px"></div>
         </div>
     </div>
