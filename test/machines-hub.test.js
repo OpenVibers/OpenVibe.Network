@@ -454,11 +454,11 @@ try {
     assert.strictEqual(bad.body.code, 'registry.unknown_role');
     assert.strictEqual(calls.length, before, 'Bot was not called');
 
-    // ── The catalogue: the four roles the products declare. ──
+    // ── The catalogue: the roles the products declare. ──
     const cat = await call('GET', '/api/v1/machines/roles', { user: ana });
     assert.strictEqual(cat.status, 200);
-    // The four roles the products declare; the order is the manifests' own, so the set is what matters.
-    assert.deepStrictEqual(cat.body.roles.map((r) => r.id).sort(), ['ai.host', 'bot.robot', 'codes.worker', 'desks.host']);
+    // The order is the manifests' own, so the set is what matters (openre.restream: a machine that sends its person's stream on, contracts 0.526).
+    assert.deepStrictEqual(cat.body.roles.map((r) => r.id).sort(), ['ai.host', 'bot.robot', 'codes.worker', 'desks.host', 'openre.restream']);
     for (const r of cat.body.roles) {
         assert.ok(r.name && r.installs && r.shows, `the role ${r.id} says what it is`);
     }
