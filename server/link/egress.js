@@ -227,7 +227,7 @@ async function ownRoute(db, owner, now) {
     return { mode: 'link', device: online.id, device_name: online.name || 'My computer', relay_url: online.relay_url, ...prefs, routes };
 }
 
-async function open(db, { session_id: session, credential, node_id: nodeId, link_id: linkId }, now = Date.now(), { bot } = {}) {
+async function open(db, { session_id: session, credential, node_id: nodeId, link_id: linkId, route }, now = Date.now(), { bot } = {}) {
     // Link's exit names itself link_id (internal/egress/client.go Open); node_id is what this side always read, so every
     // session was refused (12-13: Link 0.93.4's refusal log, "OpenVibe did not confirm the session"). Either name.
     const device = nodeId || linkId;
@@ -242,6 +242,8 @@ async function open(db, { session_id: session, credential, node_id: nodeId, link
     if (!row || row.ended || Number(row.expires_at) <= now || row.node_id !== device ||
         !crypto.timingSafeEqual(Buffer.from(row.credential_hash, 'hex'), Buffer.from(sha(credential), 'hex'))) throw fail(403, 'refused');
     const target = await node(db, device);
+    // A route credential (./routing.js, plan routes R2): its route and location decide, for its one host and port.
+    if (row.route) return require('./routing').recheck(db, row, route, now);
     // Never trust the ownership captured at registration: unpairing, transfers and opt-out take effect here.
     if (target.owner_kind !== 'user' || target.owner_subject !== row.owner_subject) {
         // Another person's machine only as an OpenVibe exit, for the desk session settled to it (never a route session).
@@ -464,4 +466,4 @@ function publicRouter() {
     return r;
 }
 
-module.exports = { cloudMachine, cloudHost, settleDesk, deskPlan, publicRouter, mount, settings, validateSettings, selectRoute, open, egressCredential, EXPLANATION, DEFAULT_BYTES };
+module.exports = { newSession, cloudMachine, cloudHost, settleDesk, deskPlan, publicRouter, mount, settings, validateSettings, selectRoute, open, egressCredential, EXPLANATION, DEFAULT_BYTES };

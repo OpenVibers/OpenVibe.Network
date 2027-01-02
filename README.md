@@ -1041,6 +1041,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `mesh_names` | The name a person proposes for one of their paired machines under a domain they proved (`<machine>.<domain>`), stored only and never published (plan 167; same switch) |
 | `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
 | `mesh_domains` | Domains a person proved with a TXT record at `_openvibe.<domain>`, for a private network on their own domain (plan 167; `NETWORK_MESH_DOMAINS`, off by default; nothing uses them yet; looked up again daily; the proof ends when the record has been gone for `NETWORK_MESH_DOMAIN_LAPSE_DAYS` days, 7 by default) |
+| `network_routes`, `network_route_locations`, `network_route_health` | Routes: where OpenVibe's outgoing connections leave from, their ordered locations and the shared breaker from health reports (plan routes R2; `NETWORK_ROUTES`, off by default; [docs/routes.md](docs/routes.md)). A route credential is a `link_egress_sessions` row with its route, location, host and port |
 | `email_failure_notices` | The UTC days a failing-mail notice went to the staff's bell, with the count of failures and addresses (no address); kept 30 days |
 
 ---

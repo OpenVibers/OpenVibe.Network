@@ -803,6 +803,14 @@ if (require('./link/mesh-domains').isEnabled()) {
     app.use('/api/v1/mesh/names', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-names').router(requireAuth,
         { bot: require('./registry/machines').createBotClient({ baseUrl: config.services.bot.internalUrl, privateKey, issuer: config.jwt.issuer }) }));
 }
+// Routes (plan routes 12-22, R2): where OpenVibe's outgoing connections leave from, one admin setting for every site
+// (server/link/routing.js). Off unless NETWORK_ROUTES is on; off means nothing is mounted.
+if (require('./link/routing').isEnabled()) {
+    const routeRouters = require('./link/routing').routers({ requireAuth });
+    app.use('/api/v1/routes', rateLimit({ windowMs: 60_000, max: 600 }), routeRouters.api);
+    app.use(['/api/v1/admin/routes', '/api/v1/admin/route-locations'], rateLimit({ windowMs: 60_000, max: 60 }));
+    app.use('/api/v1/admin', routeRouters.admin);
+}
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
 {
