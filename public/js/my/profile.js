@@ -159,7 +159,6 @@ async function loadUser() {
                 loadCodePlaces(),
                 loadAnonInfo(),
                 loadEmailStatus(),
-                loadRecentTools(),
             ]);
             // Security's cards read when that section is shown (security.js loadSecuritySection), not with all of the
             // above. Opened already (the address named it, or a tap before this account answered): start it now.
@@ -248,7 +247,7 @@ function renderHeader(user) {
     // The hero wears your profile colour, and its actions know whether you stream (today.js may have drawn them first).
     const hero = document.getElementById('page-header');
     if (hero && /^#[0-9a-f]{6}$/i.test(String(user.profile_color || ''))) hero.style.setProperty('--me', user.profile_color);
-    if (typeof renderActions === 'function') renderActions(globalThis.__tdUnread || null);
+    if (typeof renderActions === 'function') renderActions();
     // The picture (the bar's own), the counts, the items and Public page: my/card.js.
     if (typeof meCard === 'function') meCard(user);
 }

@@ -9,7 +9,7 @@ const MY_TABS = ['home', 'profile', 'apps', 'inbox', 'connections', 'account'];
 // Old addresses that name no element of their own.
 const MY_ALIASES = { details: 'sec-profile', pair: 'sec-machines', phone: 'sec-security', settings: 'account', consent: 'consent-card', delete: 'delete-card', inventory: 'profile' };
 // What an anon cannot open: the anon part says what an account adds.
-const MY_ACCOUNT_ONLY = new Set(['inbox', 'account', 'profile:profile', 'connections:linked', 'connections:machines', 'apps:apps']);
+const MY_ACCOUNT_ONLY = new Set(['inbox', 'account', 'profile:profile', 'connections:linked', 'connections:machines']);
 let myRouting = false, myLast = null;
 
 function myOn() { return typeof document !== 'undefined' && !!document.getElementById('my-tabs') && !document.body.classList.contains('link-hub'); }
@@ -65,8 +65,7 @@ function myGo(hash) {
     document.body.classList.toggle('my-anon', anon);
     if (anon && (MY_ACCOUNT_ONLY.has(r.tab) || MY_ACCOUNT_ONLY.has(`${r.tab}:${r.part}`))) r = { tab: 'connections', part: 'anon' };
     let part = r.part;
-    if (!part && r.tab === 'apps' && !anon) part = 'apps';
-    else if (!part && myWide()) {
+    if (!part && r.tab !== 'apps' && myWide()) {
         // A computer opens the tab's first row beside the list.
         const first = [...document.querySelectorAll(`.myf-parts[data-my-tab="${r.tab}"] .myf-row[data-part]`)].find((x) => !(anon && x.hasAttribute('data-my-account')));
         part = first ? first.dataset.part : '';
@@ -79,6 +78,8 @@ function myGo(hash) {
     try { if (part && typeof showSection === 'function') showSection(part); } finally { myRouting = false; }
     myPaint(r.tab, part, !!r.part || r.tab === 'apps');
     if (main) main.style.minHeight = stuck ? `${y + window.innerHeight - (main.getBoundingClientRect().top + window.scrollY)}px` : '';
+    // The Apps tab is its own list (my/apps.js): read when it first opens.
+    if (r.tab === 'apps' && typeof myApps === 'function') myApps();
     if (r.at) r.at.scrollIntoView?.({ block: 'start' });
     else if (stuck) window.scrollTo(0, y);
     return true;

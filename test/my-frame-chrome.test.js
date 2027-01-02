@@ -88,7 +88,7 @@ assert.ok(read('public', 'js', 'my', 'profile.js').includes(JSON.stringify(myLin
         // ── Old addresses open their tab and part (a phone shows the part alone) ──
         const ADDRESSES = [
             ['', 'home', []], ['#home', 'home', []], ['#profile', 'profile', []], ['#details', 'profile', ['profile']], ['#username', 'profile', ['profile'], 'username'],
-            ['#themes', 'profile', ['themes']], ['#inventory', 'profile', []], ['#apps', 'apps', ['apps']], ['#inbox', 'inbox', []],
+            ['#themes', 'profile', ['themes']], ['#inventory', 'profile', []], ['#apps', 'apps', []], ['#inbox', 'inbox', []],
             ['#notifications', 'inbox', ['notifications']], ['#prefs', 'inbox', ['notifications'], 'prefs'], ['#approvals', 'inbox', ['approvals']],
             ['#history', 'inbox', ['history']], ['#connections', 'connections', []], ['#linked', 'connections', ['linked']], ['#accounts', 'connections', ['accounts']],
             ['#machines', 'connections', ['machines']], ['#machine-abc123', 'connections', ['machines']], ['#pair', 'connections', ['machines']], ['#anon', 'connections', ['anon']],

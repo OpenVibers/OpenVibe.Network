@@ -154,7 +154,7 @@ class Node {
     const card = html.slice(html.indexOf('id="app-access-card"') - 30, html.indexOf('</section>', html.indexOf('id="app-access-card"')));
     assert.ok(/<section[^>]*id="app-access-card"[^>]*hidden/.test(card), 'the card starts hidden');
     assert.ok(card.includes('href="/admin/review#rq-grants"'), 'it links to the queue\'s App access section');
-    assert.ok(html.indexOf('id="app-access-card"') > html.indexOf('id="sec-approvals"') && html.indexOf('id="app-access-card"') < html.indexOf('id="sec-apps"'), 'inside Approvals');
+    assert.ok(html.indexOf('id="app-access-card"') > html.indexOf('id="sec-approvals"') && html.indexOf('id="app-access-card"') < html.indexOf('id="sec-linked"'), 'inside Approvals');
     assert.ok(/refreshAppAccess\(\);/.test(fs.readFileSync(path.join(PUB, 'js', 'my', 'boot.js'), 'utf8')), 'read when the page opens');
 
     const ids = {};

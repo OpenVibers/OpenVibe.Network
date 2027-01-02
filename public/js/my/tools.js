@@ -1,13 +1,13 @@
 /* ═══════════════════════════════════════════════════════════════
-   OpenVibe.Network — account hub (/my): the dashboard showcase, your tools, data and modules.
+   OpenVibe.Network — account hub (/my): your tools' favourites, data and modules.
    Split out of my.html. Classic scripts, global scope: they rely on
    my/core.js's helpers (apiFetch, getAuthToken, showSection, API) and on
    my/boot.js (loaded last), which starts the page. No ES modules.
    ═══════════════════════════════════════════════════════════════ */
-// Your tools: the tools.usage module (contracts 0.41.0, v2). OpenVibe.Tools keeps `recent`; `favorites`
-// is the person's own (starred here or in the Tools launcher). Names come from the public Tools
-// registry; a tool that is gone from it is skipped. Writes name the revision read (If-Match).
-let toolsUsage = null, toolsRegistry = null;
+// Your tools' favourites: the tools.usage module (contracts 0.41.0, v2). OpenVibe.Tools keeps `recent`; `favorites`
+// is the person's own (starred in the Apps tab, my/apps.js, or in the Tools launcher). Writes name the revision read
+// (If-Match).
+let toolsUsage = null;
 async function saveToolFavorites(next) {
     for (let attempt = 0; attempt < 2; attempt++) {
         const data = { ...(toolsUsage ? toolsUsage.data : {}), favorites: next };
@@ -20,55 +20,6 @@ async function saveToolFavorites(next) {
         }
     }
     return false;
-}
-function renderYourTools() {
-    const box = document.getElementById('my-recent-tools');
-    const list = document.getElementById('my-recent-tools-list');
-    if (!box || !list || !toolsRegistry) return;
-    const data = toolsUsage && toolsUsage.data ? toolsUsage.data : {};
-    const favorites = Array.isArray(data.favorites) ? data.favorites : [];
-    const recent = Array.isArray(data.recent) ? data.recent : [];
-    const entries = [...favorites.map(tool => ({ tool, fav: true })), ...recent.filter(e => !favorites.includes(e.tool)).map(e => ({ ...e, fav: false }))];
-    list.replaceChildren();
-    for (const e of entries) {
-        const t = toolsRegistry.get(e.tool);
-        if (!t || list.childElementCount >= 16) continue;
-        const item = document.createElement('span');
-        item.className = 'recent-tool-item';
-        const a = document.createElement('a');
-        a.className = 'recent-tool';
-        a.href = t.hosts && t.hosts[0] ? 'https://' + t.hosts[0] : 'https://openvibe.tools/tool/' + encodeURIComponent(t.id);
-        a.target = '_blank'; a.rel = 'noopener';
-        a.textContent = t.name;
-        if (e.at) a.title = 'Last used ' + new Date(e.at).toLocaleString();
-        const star = document.createElement('button');
-        star.type = 'button';
-        star.className = 'recent-tool-star';
-        star.setAttribute('aria-pressed', String(e.fav));
-        star.setAttribute('aria-label', (e.fav ? 'Remove ' : 'Add ') + t.name + (e.fav ? ' from favourites' : ' to favourites'));
-        star.innerHTML = `<i class="fa-${e.fav ? 'solid' : 'regular'} fa-star"></i>`;
-        star.addEventListener('click', async () => {
-            star.disabled = true;
-            const next = e.fav ? favorites.filter(id => id !== e.tool) : [e.tool, ...favorites].slice(0, 24);
-            const ok = await saveToolFavorites(next);
-            const status = document.getElementById('my-recent-tools-status');
-            if (status) status.textContent = ok ? '' : 'Could not save your favourites. Try again.';
-            renderYourTools();
-        });
-        item.append(a, star);
-        list.appendChild(item);
-    }
-    box.hidden = list.childElementCount === 0;
-}
-async function loadRecentTools() {
-    try {
-        toolsUsage = await apiFetch('/api/modules/tools.usage').catch(() => null);
-        const d = toolsUsage && toolsUsage.data ? toolsUsage.data : {};
-        if (!(d.recent || []).length && !(d.favorites || []).length) return;
-        const reg = await fetchWithTimeout('https://openvibe.tools/api/v1/tools', {}, 8000).then(r => (r.ok ? r.json() : { tools: [] }));
-        toolsRegistry = new Map((reg.tools || []).map(t => [t.id, t]));
-        renderYourTools();
-    } catch { /* optional */ }
 }
 
 // AI & Data: the ai.preferences user module (read by OpenVibe.AI for runs made on your behalf) and the list

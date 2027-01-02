@@ -256,7 +256,6 @@ function showSection(id, btn) {
     if (id === 'content' && typeof loadAdultSection === 'function') loadAdultSection();
     if (id === 'approvals' && typeof loadApprovals === 'function') loadApprovals();
     if (id === 'machines' && typeof loadMachines === 'function') loadMachines();
-    if (id === 'apps' && typeof loadConnectApps === 'function') loadConnectApps();
     if (id === 'security' && typeof loadSecuritySection === 'function') loadSecuritySection();
 }
 

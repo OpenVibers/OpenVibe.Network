@@ -334,7 +334,6 @@ cases.push(['point 2 (review): a #data address waits for the header, then loads 
         assert.deepStrictEqual([a.disabled, l.disabled], [true, true]);
         await loadHeader(p);
         await settle();
-        // (loadUser also starts loadRecentTools from tools.js, which reads its own list.)
         const reads = requests.filter((r) => r.path === '/api/auth/me');
         assert.deepStrictEqual(reads.map((r) => r.token), ['tok-a', 'tok-a'], 'the header\'s read, then the card\'s');
         assert.deepStrictEqual([a.checked, l.checked, a.disabled, l.disabled], [false, true, false, false], 'A\'s choices, usable');

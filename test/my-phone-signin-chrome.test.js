@@ -1,7 +1,7 @@
 'use strict';
 // Sign in on your phone from the front of openvibe.my (public/my.html #td-phone, public/js/my/security.js) in real
-// Chrome, at 390 and 1280 px, dark and light: the card stands before Your sites on a phone and beside it on a computer,
-// carries the words people search for, shows only when /api/auth/me says the feature is on, and opens the same sheet by
+// Chrome, at 390 and 1280 px, dark and light: the card (openvibe.my's tabs keep it in Account, data-my-tab="") carries the
+// words people search for, shows only when /api/auth/me says the feature is on, and opens the same sheet by
 // keyboard; openvibe.my/#phone opens the sheet by itself (and loses the hash when it closes); a code nobody scanned is
 // replaced by itself twice, then waits for New code; the code is larger on a computer. No sideways scroll, 44 px
 // targets on touch, theme colours only. Skipped (exit 0) without Chrome.
@@ -22,8 +22,8 @@ const qrScript = security.slice(security.indexOf('/* ── Sign in on another d
 (async () => {
     // ── The page itself: the card first in the grid, its words, and a signed-out visit keeps #phone through sign-in ──
     const grid = html.slice(html.indexOf('<div class="td-grid">'));
-    assert.ok(grid.indexOf('id="td-phone"') > 0 && grid.indexOf('id="td-phone"') < grid.indexOf('id="td-sites"'), 'the card comes before Your sites');
-    const card = grid.slice(grid.indexOf('id="td-phone"'), grid.indexOf('id="td-sites"'));
+    assert.ok(grid.indexOf('id="td-phone"') > 0, 'the card is in the grid');
+    const card = grid.slice(grid.indexOf('id="td-phone"'), grid.indexOf('</section>', grid.indexOf('id="td-phone"')));
     const words = card.replace(/<[^>]+>/g, ' ');
     for (const w of ['Sign in on your phone', 'phone', 'TV', 'another device', 'QR', 'code', 'No password to type']) assert.ok(words.includes(w), `the card says "${w}"`);
     assert.ok(/onclick="qrSigninOpen\(\)"/.test(card), 'the card opens the sheet itself, not Security');
@@ -62,8 +62,6 @@ const qrScript = security.slice(security.indexOf('/* ── Sign in on another d
             }
             return json(200, { state: 'waiting' });
         };
-        document.getElementById('td-sites').hidden = false;
-        document.getElementById('td-sites-grid').innerHTML = '<a class="td-site" href="/x"><span class="td-site-ic"></span><span>Live</span></a>';
         const el = document.createElement('script'); el.textContent = ${JSON.stringify(qrScript)}; document.body.append(el);
     })()`;
     try {
@@ -90,18 +88,15 @@ const qrScript = security.slice(security.indexOf('/* ── Sign in on another d
                 await ev(`loadQrSignin({ qr_signin: true });`);
                 got = await ev(`const b = (el) => { const r = el.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom), h: Math.round(r.height) }; };
                     const c = document.getElementById('td-phone'), cs = getComputedStyle(c);
-                    return { phone: b(c), sites: b(document.getElementById('td-sites')), go: b(document.getElementById('td-phone-go')), open: document.getElementById('qr-dialog').open,
+                    return { phone: b(c), go: b(document.getElementById('td-phone-go')), open: document.getElementById('qr-dialog').open,
                         security: document.getElementById('qr-signin-card').hidden, scroll: document.documentElement.scrollWidth - innerWidth,
                         colors: [cs.color, cs.backgroundColor], coarse: matchMedia('(pointer:coarse)').matches, calls: window.__calls.length };`);
                 assert.strictEqual(got.security, false, `${at}: Security's card shows too`);
                 assert.strictEqual(got.open, false, `${at}: no sheet without being asked`);
                 assert.strictEqual(got.calls, 0, `${at}: no code is made before the button`);
                 if (width === 390) {
-                    assert.ok(got.phone.b <= got.sites.t, `${at}: before Your sites on a phone ${JSON.stringify(got)}`);
                     assert.ok(got.coarse, 'touch emulated');
                     assert.ok(got.go.h >= 44, `${at}: a 44 px button (${got.go.h})`);
-                } else {
-                    assert.ok(got.phone.l >= got.sites.r && Math.abs(got.phone.t - got.sites.t) <= 1, `${at}: beside Your sites on a computer ${JSON.stringify(got)}`);
                 }
                 assert.ok(got.phone.l >= 0 && got.phone.r <= width && got.go.r <= width, `${at}: inside the screen`);
                 assert.ok(got.scroll <= 0, `${at}: no sideways scroll (${got.scroll})`);

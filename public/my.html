@@ -132,40 +132,39 @@
         <div class="ny-list" id="needs-you-list"></div>
     </section>
 
-    <!-- Receipts (plan OpenVibe_Seven_Domains_Plan R2 item 13), right under Needs you: the latest five
-         receipt-category summaries Inbox AI keeps on openvibe.email, each linking to its thread, with a counted
-         fold for the rest and never a tab. my/receipts.js fills it from GET /api/v1/me/receipts; with Inbox AI off
-         (or no mailbox) the one quiet line links to the switch, and no sample receipt is ever drawn. The card
-         stays out until it has an answer. -->
-    <section class="rc" id="receipts" data-my-tab="home" hidden aria-labelledby="receipts-h">
-        <div class="rc-h">
-            <h2 id="receipts-h"><span class="rc-ic" aria-hidden="true"><i class="fa-solid fa-file-lines"></i></span>Receipts</h2>
-        </div>
+    <!-- Receipts (plan OpenVibe_Seven_Domains_Plan R2 item 13), right under Needs you, folded to one row (ask 152): how
+         many and the newest; open, the latest five receipt-category summaries Inbox AI keeps on openvibe.email, each
+         linking to its thread, with a counted fold for the rest. my/receipts.js fills it from GET /api/v1/me/receipts;
+         with Inbox AI off (or no mailbox) it stays out, and no sample receipt is ever drawn. -->
+    <details class="rc" id="receipts" data-my-tab="home" hidden>
+        <summary class="rc-h">
+            <h2 id="receipts-h"><span class="rc-ic" aria-hidden="true"><i data-ov-icon="file" aria-hidden="true"></i></span>Receipts</h2>
+            <span class="rc-line" id="receipts-line"></span>
+        </summary>
         <div class="rc-body" id="receipts-body"></div>
-    </section>
+    </details>
 
     <nav class="me-acts" id="me-acts" data-my-tab="home" aria-label="Quick actions"></nav>
 
-    <!-- Agents (plan 61): the ✦ beside the bell is hidden under 640 px, so on a phone this row is the way into the
-         Action Center (openvibe-shared action-center.js, opened with this page's session). my/today.js counts the lists GET
-         /api/v1/me/actions returned, the same lists the Action Center draws; it shows for every signed-in person,
-         even when nothing answered, so the queue is never out of reach. -->
+    <!-- Agents (plan 61): a way into the Action Center (openvibe-shared action-center.js, opened with this page's
+         session), shown only while an agent runs, waits for you or needs a hand (ask 152). my/today.js counts the lists
+         GET /api/v1/me/actions returned, the same lists the Action Center draws. -->
     <a class="me-agents" id="me-agents" data-my-tab="home" href="#notifications" hidden>
         <span class="me-agents-ic" aria-hidden="true"><i class="fa-solid fa-robot"></i></span>
         <span class="me-agents-t"><b>Agents</b><small id="me-agents-counts">See what your agents are doing</small></span>
         <i class="fa-solid fa-chevron-right me-agents-go" aria-hidden="true"></i>
     </a>
 
-    <!-- You, today (plan L43): what is happening for you now, what you were doing, your money, your sites and your
-         numbers. my/today.js fills each block from its own API; a block with nothing in it stays out. -->
-    <div class="td" id="today" data-my-tab="home apps">
+    <!-- Home (plan L43, ask 152): what you were doing and who you follow that is live. my/today.js fills each block
+         from its own API; a block with nothing in it stays out, and with nothing at all one line says where to start. -->
+    <div class="td" id="today" data-my-tab="home">
         <section class="td-sec" id="td-continue" data-my-tab="home" hidden aria-labelledby="td-continue-h">
             <div class="td-h"><h2 id="td-continue-h">Pick up where you left off</h2><a class="td-more" href="#history">History</a></div>
             <div class="td-rail" id="td-continue-list"></div>
         </section>
         <div class="td-grid">
-            <!-- Sign in on your phone (my/security.js qrSigninOpen): the same sheet as Security's, one tap from the front.
-                 Before Your sites on a phone, beside it on a computer; shown only when /api/auth/me says the feature is on.
+            <!-- Sign in on your phone (my/security.js qrSigninOpen): the same sheet as Security's. openvibe.my's tabs keep
+                 it in Account › Sign-in and security (data-my-tab=""); shown only when /api/auth/me says the feature is on.
                  The words people search for (phone, TV, another device, QR, code) stand on it; /#phone opens the sheet. -->
             <section class="td-box td-phone" id="td-phone" data-my-tab="" hidden data-qr-entry aria-labelledby="td-phone-h">
                 <div class="td-phone-t">
@@ -174,37 +173,34 @@
                 </div>
                 <button class="ovk-btn ovk-btn--soft td-phone-go" id="td-phone-go" type="button" aria-describedby="td-phone-d" onclick="qrSigninOpen()">Show a QR code</button>
             </section>
-            <section class="td-box" id="td-sites" data-my-tab="apps" hidden aria-labelledby="td-sites-h">
-                <div class="td-h"><h2 id="td-sites-h">Your sites</h2><a class="td-more" href="/sites">All sites</a></div>
-                <div class="td-sites" id="td-sites-grid"></div>
-                <div class="td-tries" id="td-try" hidden></div>
-            </section>
             <section class="td-box td-machines" id="td-machines-summary" data-my-tab="" hidden aria-labelledby="td-machines-h">
                 <div class="td-h"><h2 id="td-machines-h">Your machines</h2><span class="td-sub" id="td-machines-count"></span></div>
                 <p id="td-machines-state">Loading your machines…</p>
                 <button class="ovk-btn ovk-btn--primary" type="button" onclick="openMachines(true)">Pair a computer</button>
-            </section>
-            <section class="td-box td-nums" id="td-nums" data-my-tab="home" hidden aria-labelledby="td-nums-h">
-                <div class="td-h"><h2 id="td-nums-h">Your numbers</h2><a class="td-more" href="https://openvibe.report/you">On openvibe.report</a></div>
-                <div class="td-stats" id="td-stuff-row"></div>
             </section>
         </div>
         <section class="td-sec" id="td-now" data-my-tab="home" hidden aria-labelledby="td-now-h">
             <div class="td-h"><h2 id="td-now-h"><span class="td-pulse" aria-hidden="true"></span>Live from people you follow</h2><span class="td-sub" id="td-now-sub"></span></div>
             <div class="td-rail" id="td-live"></div>
         </section>
-        <div class="td-chips" id="td-chips" data-my-tab="home" hidden></div>
-
-        <section class="td-sec" id="td-net" data-my-tab="home" hidden aria-labelledby="td-net-h">
-            <div class="td-h"><h2 id="td-net-h">On OpenVibe now</h2><a class="td-more" href="/sites">Every site</a></div>
-            <div class="td-net" id="td-net-cards"></div>
-        </section>
-        <div class="recent-tools" id="my-recent-tools" data-my-tab="apps" hidden>
-            <h3><i class="fa-solid fa-screwdriver-wrench"></i> Your tools</h3>
-            <div class="recent-tools-list" id="my-recent-tools-list"></div>
-            <p class="recent-tools-status" id="my-recent-tools-status" role="status"></p>
-        </div>
+        <p class="td-empty" id="td-empty" data-my-tab="home" hidden>Nothing waits for you. Find a place in <a href="#apps">Apps</a>, or <a href="https://openvibe.live/broadcast">go live</a>.</p>
     </div>
+
+    <!-- Apps (ask 152 §2, my/apps.js): the one place for every site and tool. A search that filters as you type,
+         Favourites (the star), Recently used, then every site by kind and every tool by kind, each the same tile. Read
+         when the tab first opens. -->
+    <section class="ap" id="my-apps" data-my-tab="apps" aria-label="Apps and tools">
+        <label class="ap-find"><i data-ov-icon="search" aria-hidden="true"></i><input id="ap-q" type="search" placeholder="Find a site or a tool" aria-label="Find a site or a tool" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
+        <p class="ap-state" id="ap-state" role="status" hidden></p>
+        <p class="ap-none" id="ap-none" role="status" hidden>Nothing by that name.</p>
+        <p class="ap-said" id="ap-said" role="status" aria-live="polite"></p>
+        <section class="ap-sec" id="ap-fav" hidden aria-labelledby="ap-fav-h"><h2 id="ap-fav-h">Favourites</h2><div class="ap-grid"></div></section>
+        <section class="ap-sec" id="ap-recent" hidden aria-labelledby="ap-recent-h"><h2 id="ap-recent-h">Recently used</h2><div class="ap-grid"></div></section>
+        <div class="ap-sec" id="ap-sites"></div>
+        <div class="ap-sec" id="ap-tools"></div>
+        <!-- The apps your agents act in with your own keys (Compute plan E7): their page is /apps. -->
+        <div class="ap-keys" data-my-account><a class="myf-row" href="/apps"><i data-ov-icon="plug" aria-hidden="true"></i><span><b>Apps your agents use</b><small>Your own keys, sealed; every call written down</small></span></a></div>
+    </section>
 
     <details id="setup-fold" class="setup-fold" data-my-tab="home" hidden><summary>Set up more (0)</summary><div class="setup-items"></div></details>
 
@@ -212,7 +208,7 @@
 
     <!-- Each tab's parts (my/frame.js): a list of rows; a row opens its part beside the list on a computer, and alone
          with a way back on a phone. -->
-    <div class="settings" data-my-tab="profile apps inbox connections account">
+    <div class="settings" data-my-tab="profile inbox connections account">
     <a class="myf-back" id="my-back" href="#home"><span></span></a>
     <nav class="myf-parts" data-my-tab="profile" aria-label="Profile">
         <a class="myf-row" href="#details" data-part="profile" data-my-account><i data-ov-icon="user" aria-hidden="true"></i><span><b>Your details</b><small>Picture, name, bio, page</small></span></a>
@@ -628,18 +624,6 @@
                 <button type="button" class="btn btn-outline" id="app-access-retry" hidden>Try again</button>
             </div>
         </section>
-    </div>
-
-    <!-- Apps Section (Compute plan E7): the apps a person's agents act in, with their own keys. -->
-    <div class="section" id="sec-apps" data-my-tab="apps" data-my-account>
-        <div class="card">
-            <h3><span class="icon"><i class="fa-solid fa-plug"></i></span> Apps</h3>
-            <p style="margin-bottom:12px;color:var(--text-secondary);font-size:13px">Your agents can work in your other apps with your own keys. The keys are sealed, never shown again, and every call is written down.</p>
-            <div id="connect-apps-list" aria-live="polite">
-                <!-- Populated by JS (my/apps.js) -->
-            </div>
-            <p style="margin-top:12px"><a class="btn btn-primary" href="/apps"><i class="fa-solid fa-plug" aria-hidden="true"></i> Open the Apps page</a></p>
-        </div>
     </div>
 
     <div class="section" id="sec-linked" data-my-tab="connections">
