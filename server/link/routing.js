@@ -166,8 +166,11 @@ async function recheck(db, row, asked, now) {
     const r = await db.prepare('SELECT * FROM network_routes WHERE name = ?').get(row.route);
     const l = await db.prepare('SELECT * FROM network_route_locations WHERE id = ?').get(row.route_location);
     // A Link that does not name the route does not know route scopes, so it is never handed one.
+    // The same rules as issuance: an admin who makes the route official_only, or takes the port off the location, ends
+    // what was issued before at its next open, not at its expiry.
     if (asked !== row.route || !r || !r.enabled || r.paused || !l || !l.enabled || l.drain || l.node_id !== row.node_id
-        || !r.locations.some((p) => p.id === l.id) || !hostAllowed(r.allow, row.route_host, row.route_port) || !await carriage(db, r, l, now)) {
+        || !r.locations.some((p) => p.id === l.id) || !hostAllowed(r.allow, row.route_host, row.route_port)
+        || (r.official_only && l.label !== 'official') || (l.ports && !l.ports.includes(Number(row.route_port))) || !await carriage(db, r, l, now)) {
         throw Object.assign(new Error('refused'), { status: 403, code: 'egress.refused' });
     }
     return { session_id: row.session_id, node_id: row.node_id, expires_at: Number(row.expires_at), route: r.name, allow: [{ host: row.route_host, ports: [row.route_port] }] };

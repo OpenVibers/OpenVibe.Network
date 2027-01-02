@@ -23,14 +23,13 @@ const routing = require('../server/link/routing');
         const p = await principals.createPairing(db, 'bot', { owner: { kind: 'user', subject }, ref: `dev_${ids.ulid()}` });
         return (await principals.redeem(db, { pairing: p.pairing_id, code: p.code, name: 'Home computer' })).principal.id;
     };
-    const official = await pair(bob), home = await pair(bob);
+    const official = await pair(bob), home = await pair(bob), theirs = await pair(bob);
     await db.prepare("UPDATE platform_node_principals SET owner_kind = 'platform', owner_subject = NULL, trust = 'first-party' WHERE id = ?").run(official);
-    const relay = { [official]: 'wss://ov-node-01.openvibe.link/__ov_egress', [home]: 'wss://egress--bobs.openvibe.link/__ov_egress' };
-    const beat = () => Promise.all(Object.entries(relay).map(([id, url]) => db.prepare(`INSERT INTO link_egress_devices(node_id, relay_url, checked_at) VALUES (?, ?, ?)
-        ON CONFLICT (node_id) DO UPDATE SET checked_at = EXCLUDED.checked_at`).run(id, url, Date.now())));
-    await beat();
     const projectA = `prj_${ids.ulid()}`, projectB = `prj_${ids.ulid()}`;
     for (const p of [projectA, projectB]) await db.prepare("INSERT INTO dev_projects (id, owner_subject, name, created_at, created_by) VALUES (?, ?, 'p', ?, 'test')").run(p, bob, new Date().toISOString());
+    await db.prepare("UPDATE platform_node_principals SET owner_kind = 'project', owner_subject = NULL, project_id = ? WHERE id = ?").run(projectA, theirs);
+    const relay = { [official]: 'wss://ov-node-01.openvibe.link/__ov_egress', [home]: 'wss://egress--bobs.openvibe.link/__ov_egress',
+        [theirs]: 'wss://egress--project-a.openvibe.link/__ov_egress' };
 
     const ISSUER = 'https://openvibe.network';
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
@@ -47,10 +46,14 @@ const routing = require('../server/link/routing');
     app.use('/api/v1/routes', api);
     app.use('/api/v1/admin', admin);
     app.use(egress.publicRouter());
+    // /api/v1/link/self as server/index.js mounts it, the node token's guard stood in for by the node it names.
+    const self = express.Router();
+    egress.mount({ self });
+    app.use('/api/v1/link/self', (req, res, next) => { req.principal = { sub: `link:${req.get('x-test-node')}` }; next(); }, self);
     const server = app.listen(0, '127.0.0.1'); await new Promise((r) => server.once('listening', r));
     const base = `http://127.0.0.1:${server.address().port}`;
-    const call = async (path, { method = 'GET', bearer, role, body } = {}) => {
-        const r = await fetch(base + path, { method, headers: { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...(role ? { 'x-test-role': role } : {}),
+    const call = async (path, { method = 'GET', bearer, role, node, body } = {}) => {
+        const r = await fetch(base + path, { method, headers: { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...(role ? { 'x-test-role': role } : {}), ...(node ? { 'x-test-node': node } : {}),
             ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
         const text = await r.text();
         return { status: r.status, body: /json/.test(r.headers.get('content-type') || '') ? JSON.parse(text) : null, text };
@@ -59,6 +62,17 @@ const routing = require('../server/link/routing');
     const events = async (type) => (await db.prepare('SELECT envelope FROM network_event_outbox ORDER BY id').all()).map((r) => r.envelope).filter((e) => e.event_type === type);
     const valid = (schema, v) => { const r = validate(schema, v); assert.ok(r.valid, `${schema}: ${JSON.stringify(r.errors)}`); };
     try {
+        // ── Heartbeats: every machine says it is online through the endpoint; OpenVibe's and a project's only while routes are on ──
+        const heartbeat = (id) => call('/api/v1/link/self/egress/heartbeat', { method: 'PUT', node: id, body: { relay_url: relay[id] } });
+        const beat = async () => { for (const id of Object.keys(relay)) { const h = await heartbeat(id); assert.equal(h.status, 200, h.text); } };
+        delete process.env.NETWORK_ROUTES;
+        assert.equal((await heartbeat(official)).body.code, 'egress.person_required', 'with routes off, nothing but a person\'s machine heartbeats');
+        assert.equal((await db.prepare('SELECT count(*) AS n FROM link_egress_devices WHERE node_id = ?').get(official)).n, 0);
+        process.env.NETWORK_ROUTES = 'on';
+        await beat();
+        assert.deepEqual((await heartbeat(official)).body, { routes_only: true }, 'no person\'s settings for a machine no person owns');
+        assert.equal((await heartbeat(home)).body.monthly_bytes, egress.DEFAULT_BYTES, "a person's machine still gets its owner's settings");
+
         // ── Admin: a staff admin only; labels say whose machine it is; revisions guard every change ──
         const loc = { id: 'ov-node-01', kind: 'node', node_id: official, label: 'official', region: 'eu-central', enabled: true };
         assert.equal((await call('/api/v1/admin/route-locations/ov-node-01', { method: 'PUT', role: 'user', body: loc })).status, 403, 'not an admin');
@@ -95,6 +109,11 @@ const routing = require('../server/link/routing');
         assert.equal((await call('/api/v1/routes/relay.a', { bearer: appOf(projectB) })).status, 404, "another project's route is not there");
         assert.equal((await call('/api/v1/routes/relay.example', { bearer: appOf(projectA) })).status, 404, "an app never uses OpenVibe's own route");
         assert.equal((await call('/api/v1/routes/relay.a/open', { method: 'POST', bearer: appOf(projectB), body: { host: 'relay.example', port: 443 } })).status, 404);
+        // A project's own machine carries its project's route, online through its heartbeat alone.
+        assert.equal((await asAdmin('PUT', '/route-locations/project-a', { id: 'project-a', kind: 'node', node_id: theirs, label: 'yours', region: 'eu-west', enabled: true })).status, 200);
+        assert.equal((await asAdmin('PUT', '/routes/relay.a2', { ...route, project: projectA, locations: [{ id: 'project-a' }] })).status, 200);
+        r = await call('/api/v1/routes/relay.a2/open', { method: 'POST', bearer: appOf(projectA), body: { host: 'relay.example', port: 443 } });
+        assert.deepEqual([r.body.mode, r.body.location.id, r.body.relay_url], ['location', 'project-a', relay[theirs]], r.text);
 
         // ── Open: only the listed hosts and ports; a chosen location is answered for itself only ──
         const open = (body, bearer = live) => call('/api/v1/routes/relay.example/open', { method: 'POST', bearer, body });
@@ -110,7 +129,8 @@ const routing = require('../server/link/routing');
         assert.ok(!r.text.includes(bob) && !r.text.includes(home), 'nor its owner or node');
         const bobs = r.body;
         r = await open({ host: 'chat.relay.example', port: 443 });
-        assert.equal(r.body.location.id, 'ov-node-01', 'failover: the first healthy location');
+        assert.equal(r.body.location.id, 'ov-node-01', 'failover: the first healthy location, online through its heartbeat alone');
+        assert.equal(r.body.relay_url, relay[official]);
         const first = r.body;
         assert.equal((await db.prepare('SELECT credential_hash FROM link_egress_sessions WHERE session_id = ?').get(first.session_id)).credential_hash,
             crypto.createHash('sha256').update(first.credential).digest('hex'), 'kept only as a hash');
@@ -155,12 +175,21 @@ const routing = require('../server/link/routing');
 
         // ── official_only: signed-in traffic leaves through official locations only ──
         await db.prepare("UPDATE platform_node_principals SET status = 'active', revoked_at = NULL WHERE id = ?").run(home);
-        assert.equal((await open({ host: 'relay.example', port: 443, location: 'bobs' })).body.mode, 'location');
-        await asAdmin('PUT', '/routes/relay.example', { ...route, official_only: true, expected_revision: 3 });
+        const community = await open({ host: 'relay.example', port: 443, location: 'bobs' });
+        assert.equal(community.body.mode, 'location');
+        assert.equal((await recheck(community.body)).session_id, community.body.session_id);
+        assert.equal((await asAdmin('PUT', '/routes/relay.example', { ...route, official_only: true, expected_revision: 3 })).status, 200);
         assert.equal((await open({ host: 'relay.example', port: 443, location: 'bobs' })).body.mode, 'wait');
+        await assert.rejects(recheck(community.body), { code: 'egress.refused' }, 'a community credential issued before ends at its next open, not at its expiry');
+        // A port taken off a location ends the credentials issued for it the same way.
+        const onPort = await open({ host: 'relay.example', port: 443, location: 'ov-node-01' });
+        assert.equal((await recheck(onPort.body)).session_id, onPort.body.session_id);
+        assert.equal((await asAdmin('PUT', '/route-locations/ov-node-01', { ...loc, ports: [8443], revision: 1 })).status, 200);
+        await assert.rejects(recheck(onPort.body), { code: 'egress.refused' }, 'a port the location no longer lists');
+        assert.equal((await asAdmin('PUT', '/route-locations/ov-node-01', { ...loc, revision: 2 })).status, 200);
 
         // ── openvibe-sdk/routes, the finished client, against this router ──
-        await asAdmin('PUT', '/routes/relay.example', { ...route, expected_revision: 4, caps: {} });
+        await asAdmin('PUT', '/routes/relay.example', { ...route, expected_revision: 6, caps: {} });
         await db.prepare("UPDATE link_egress_sessions SET ended = true WHERE route = 'relay.example'").run();
         await beat();
         let heard;

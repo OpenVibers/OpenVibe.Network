@@ -346,13 +346,17 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
         }));
         self.put('/egress/heartbeat', express.json({ limit: '2kb' }), wrap(async (req, res) => {
             const db = req.app.locals.db, n = await ownNode(db, req);
-            if (n.owner_kind !== 'user') throw fail(403, 'person_required');
+            // OpenVibe's own and a project's machines say they are online only to carry routes (./routing.js), so only
+            // while NETWORK_ROUTES is on; who may use them is still routing's carriage(), never this row.
+            const routesOnly = n.owner_kind !== 'user';
+            if (routesOnly && !(['platform', 'project'].includes(n.owner_kind) && require('./routing').isEnabled())) throw fail(403, 'person_required');
             const url = String(req.body?.relay_url || '');
             // A device cannot make a cloud host connect to an arbitrary URL or local address.
             if (!/^wss:\/\/[a-z0-9-]+\.openvibe\.link\/__ov_egress$/.test(url)) throw fail(422, 'invalid_relay');
             await db.prepare(`INSERT INTO link_egress_devices(node_id, relay_url, checked_at) VALUES (?, ?, ?)
                 ON CONFLICT(node_id) DO UPDATE SET relay_url = EXCLUDED.relay_url, checked_at = EXCLUDED.checked_at`).run(n.id, url, now());
-            res.json(await settings(db, n.owner_subject));
+            // A machine nobody owns as a person has no person's settings: it carries route credentials only.
+            res.json(routesOnly ? { routes_only: true } : await settings(db, n.owner_subject));
         }));
         // A cloud Node can read only the decision for a desk assigned to its own Bot machine id.
         self.get('/egress/desks/:desk', wrap(async (req, res) => {

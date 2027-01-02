@@ -33,7 +33,11 @@ routes only (the `prj_…` in its token); another project's route is 404.
 - A cap is never got around by moving to another location: 429 `route.cap_reached`.
 
 Who may use an exit stays in the `link_egress_*` tables: a route credential is a `link_egress_sessions` row
-(`route`, `route_location`, `route_host`, `route_port`), the relay comes from the node's egress heartbeat.
+(`route`, `route_location`, `route_host`, `route_port`), the relay comes from the node's egress heartbeat
+(`PUT /api/v1/link/self/egress/heartbeat`). While `NETWORK_ROUTES` is on, OpenVibe's own and a project's nodes heartbeat
+too (answered `{ "routes_only": true }`, no person's settings); with it off only a person's machine does. The recheck
+applies the same rules as issuance, `official_only` and the location's ports included, so an admin's change ends the
+credentials it no longer allows at their next open, not at their five-minute expiry.
 
 ## Grants proposed, not given
 
