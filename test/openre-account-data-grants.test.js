@@ -21,6 +21,7 @@ assert.deepStrictEqual(mine('openre'), [
     'openvibe.live live.openre.feed.write', // a new worker takes the one feed without a drop
     'openvibe.live live.openre.slot.bind', // OpenVibe Live on by default
     'openvibe.media media.object.upload [live, media-hub]', // recordings and thumbnails
+    'openvibe.media media.object.read [live]', // Always on: a chosen recording's state and signed address, Live's tenant only
     `${principals.SELF_AUDIENCE} network.account.deletion.confirm`, // it confirms what it erased
     `${principals.SELF_AUDIENCE} network.account.export.contribute`, // it pushes its export part
 ].sort(), 'client openre may do exactly this');
