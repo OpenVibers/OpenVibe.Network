@@ -11,9 +11,14 @@ const html = fs.readFileSync(path.join(pub, 'my.html'), 'utf8');
 for (const [, body] of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) assert.ok(body.length <= 5000, 'my.html keeps no inline script over 5000 characters');
 
 const files = fs.readdirSync(path.join(pub, 'js', 'my')).filter((f) => f.endsWith('.js')).sort();
-// The module map, in load order (public/js/my/…).
-const modules = ['core.js', 'tools.js', 'today.js', 'machines.js', 'spare.js', 'access.js', 'themes.js', 'export-status.js', 'profile.js', 'made-up.js', 'username.js', 'standing.js', 'emails.js', 'ai-training.js', 'consent.js', 'labels.js', 'security.js', 'code-links.js', 'topics.js', 'passkeys.js', 'mfa.js', 'approvals.js', 'apps.js', 'receipts.js', 'boot.js'];
-assert.deepStrictEqual(files, [...modules].sort(), 'each module file exists and there is no other');
+// The module map, in load order (public/js/my/…). A part's own scripts load when the part first opens (ask 152 §7,
+// core.js MY_PART_SCRIPTS): they are not in the page's tags, and every one of them is in that map.
+const modules = ['core.js', 'frame.js', 'tools.js', 'today.js', 'card.js', 'machines.js', 'spare.js', 'access.js', 'themes.js', 'export-status.js', 'profile.js', 'made-up.js', 'username.js', 'standing.js', 'consent.js', 'security.js', 'code-links.js', 'topics.js', 'approvals.js', 'apps.js', 'receipts.js', 'boot.js'];
+const withPart = ['emails.js', 'ai-training.js', 'labels.js', 'passkeys.js', 'mfa.js'];
+assert.deepStrictEqual(files, [...modules, ...withPart].sort(), 'each module file exists and there is no other');
+const coreSrc = fs.readFileSync(path.join(pub, 'js', 'my', 'core.js'), 'utf8');
+const partMap = coreSrc.slice(coreSrc.indexOf('const MY_PART_SCRIPTS = {'), coreSrc.indexOf('};', coreSrc.indexOf('const MY_PART_SCRIPTS = {')));
+for (const f of withPart) assert.ok(partMap.includes(`'/js/my/${f}'`), `${f} loads with its part`);
 const tags = [...html.matchAll(/<script\b([^>]*)\bsrc="\/js\/my\/([^"]+)"([^>]*)><\/script>/g)];
 const loaded = tags.map((m) => m[2]);
 assert.deepStrictEqual(loaded, modules, 'the loader list is the module files, in order, each once');
@@ -44,7 +49,7 @@ assert.ok(fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf
 
 // The Approvals section (T2 WS-Z2): its tab, its section and its list, and the module builds rows from DOM nodes, never
 // innerHTML (summaries, names and resources come from agents).
-assert.ok(html.includes('id="sec-approvals"') && html.includes('id="approvals-list"') && html.includes("showSection('approvals',this)"), 'the Approvals tab and section are in my.html');
+assert.ok(html.includes('id="sec-approvals"') && html.includes('id="approvals-list"') && html.includes('class="myf-row" href="#approvals" data-part="approvals"'), 'the Approvals row and section are in my.html');
 const approvals = fs.readFileSync(path.join(pub, 'js', 'my', 'approvals.js'), 'utf8');
 assert.ok(!/innerHTML|insertAdjacentHTML/.test(approvals), 'approvals.js never parses agent text as HTML');
 for (const name of ['loadApprovals', 'decideApproval', 'refreshApprovalsBadge']) assert.strictEqual(owner.get(name), 'approvals.js', `${name} lives in approvals.js`);

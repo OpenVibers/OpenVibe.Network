@@ -180,9 +180,9 @@ async function loadStanding() {
     const card = document.getElementById('standing-card');
     if (!card) return;
     if (typeof isAnonSession === 'function' && isAnonSession()) { card.hidden = true; return; }
-    try {
-        renderStanding(await apiFetch('/api/v1/me/standing'));
-    } catch {
-        renderStanding(null);
-    }
+    let doc = null;
+    try { doc = await apiFetch('/api/v1/me/standing'); } catch { /* said as not available */ }
+    renderStanding(doc);
+    // The top card's chip says the same level (my/card.js).
+    if (typeof meStanding === 'function') meStanding(doc);
 }

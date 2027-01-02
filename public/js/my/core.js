@@ -239,30 +239,92 @@ async function loadInTurn(loaders, atOnce) {
     await Promise.all(Array.from({ length: lanes }, lane));
 }
 
+// A part's own scripts and reads wait until it first opens (ask 152 §7): the first paint loads what Home and the top card
+// need, and each part asks for its own the first time it is shown. The scripts go in page order; one that does not load
+// lets the part show its own failure. A page that already has the script (a test, a later open) starts at once.
+const MY_PART_SCRIPTS = {
+    security: { has: 'loadMfaSettings', src: ['/js/passkeys.js', '/js/my/passkeys.js', '/js/my/mfa.js'] },
+    emails: { has: 'loadEmails', src: ['/js/my/emails.js'] },
+    data: { has: 'loadAiTraining', src: ['/js/my/ai-training.js'] },
+    labels: { has: 'loadLabelPrefs', src: ['/js/my/labels.js'] },
+};
+const myPartScripts = {};
+function partScripts(id) {
+    const want = MY_PART_SCRIPTS[id];
+    if (!want || typeof globalThis[want.has] === 'function') return null;
+    if (!myPartScripts[id]) {
+        myPartScripts[id] = want.src.reduce((before, src) => before.then(() => new Promise((done) => {
+            if (document.querySelector(`script[src="${src}"]`)) return done();
+            const el = document.createElement('script');
+            el.src = src; el.async = false;
+            el.onload = el.onerror = () => done();
+            document.head.appendChild(el);
+        })), Promise.resolve());
+    }
+    return myPartScripts[id];
+}
+// What a part reads, once, when it first opens: after the header's account is known (loadUser starts the open part's
+// then), so each read belongs to the account the page shows; each loader says itself when another tab switched
+// accounts. An anon page has no such account and reads none of these. (emails.js and
+// ai-training.js read as they load, and they load with their part.)
+const MY_PART_READS = {
+    profile: ['loadFeaturedChoices'],
+    themes: ['loadThemeSubmissions'],
+    notifications: ['loadNotifPrefs', 'loadQuietHours'],
+    linked: ['loadLinked', 'loadSignInMethods', 'loadCodePlaces'],
+    allowed: ['loadApps', 'loadConsentApps'],
+    data: ['loadConsent'],
+    ai: ['loadDataSection'],
+    labels: ['loadLabelPrefs'],
+    blocks: ['loadBlocks'],
+    export: ['renderExport', 'renderDeletion', 'loadModules'],
+};
+const myPartRead = new Set();
+function partReads(id) {
+    if (!MY_PART_READS[id] || myPartRead.has(id) || typeof myPageAccount === 'undefined' || !myPageAccount) return;
+    myPartRead.add(id);
+    const go = () => {
+        for (const name of MY_PART_READS[id]) {
+            if (typeof globalThis[name] === 'function') Promise.resolve().then(() => globalThis[name]()).catch((err) => console.error(err));
+        }
+    };
+    // The account can answer before the part's own script has arrived: its reads wait for it.
+    const wait = partScripts(id);
+    if (wait) wait.then(go); else go();
+}
+
 // Section switching
 function showSection(id, btn) {
     document.body.classList.toggle('my-machines-open', id === 'machines');
     document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
-    document.querySelectorAll('.section-tabs button').forEach(b => b.classList.remove('active'));
     document.getElementById('sec-' + id).classList.add('active');
-    const targetBtn = btn || [...document.querySelectorAll('.section-tabs button')].find((button) => button.getAttribute('onclick')?.includes(`'${id}'`));
-    targetBtn?.classList.add('active');
-    // A link to one machine (#machine-<id>, or -you / -others from pairing's line and OpenVibe Link) keeps its address:
-    // loadMachines reads it once the cards are drawn, so writing #machines here first would lose the card and its tab.
-    const keep = id === 'machines' && /^#machine-[A-Za-z0-9_-]{1,80}$/.test(window.location.hash || '') ? window.location.hash : `#${id}`;
-    history.replaceState(null, '', id === 'profile' ? window.location.pathname : `${window.location.pathname}${keep}`);
-    if (id === 'history' && typeof loadHistory === 'function') loadHistory();
-    if (id === 'data') loadDataSection();
-    if (id === 'content' && typeof loadAdultSection === 'function') loadAdultSection();
-    if (id === 'approvals' && typeof loadApprovals === 'function') loadApprovals();
-    if (id === 'machines' && typeof loadMachines === 'function') loadMachines();
-    if (id === 'apps' && typeof loadConnectApps === 'function') loadConnectApps();
-    if (id === 'security' && typeof loadSecuritySection === 'function') loadSecuritySection();
+    // openvibe.my's tabs (my/frame.js) open the section's tab, mark its row and keep the address; the link hub has none.
+    if (typeof myShown !== 'function' || !myShown(id)) {
+        // A link to one machine (#machine-<id>, or -you / -others from pairing's line and OpenVibe Link) keeps its address:
+        // loadMachines reads it once the cards are drawn, so writing #machines here first would lose the card and its tab.
+        const keep = id === 'machines' && /^#machine-[A-Za-z0-9_-]{1,80}$/.test(window.location.hash || '') ? window.location.hash : `#${id}`;
+        history.replaceState(null, '', id === 'profile' ? window.location.pathname : `${window.location.pathname}${keep}`);
+    }
+    const run = () => {
+        if (id === 'history' && typeof loadHistory === 'function') loadHistory();
+        if (id === 'content' && typeof loadAdultSection === 'function') loadAdultSection();
+        if (id === 'themes' && typeof loadThemeList === 'function') loadThemeList();   // the 100 themes wait for Look
+        if (id === 'approvals' && typeof loadApprovals === 'function') loadApprovals();
+        if (id === 'machines' && typeof loadMachines === 'function') loadMachines();
+        if (id === 'machines' && typeof loadSpare === 'function') loadSpare().catch(() => {});
+        if (id === 'security' && typeof loadSecuritySection === 'function') loadSecuritySection();
+        if (typeof partReads === 'function') partReads(id);
+    };
+    const wait = typeof partScripts === 'function' ? partScripts(id) : null;
+    if (wait) return wait.then(run);
+    run();
+    return Promise.resolve();
 }
 
 // A later #section (a link on this page, the menu's links) opens that section and scrolls to it.
 if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('hashchange', () => {
+        if (typeof myOn === 'function' && myOn()) return;   // the tabs route every address (my/frame.js)
         const id = window.location.hash.replace(/^#/, '');
         if (id === 'username' && !isAnonSession()) {
             showSection('profile');
@@ -281,7 +343,9 @@ function openInitialSection() {
     const hash = window.location.hash.replace(/^#/, '');
     const routeSection = pathSection || (hash === 'delete' ? 'accounts' : hash === 'pair' ? 'machines' : hash === 'username' ? 'profile' : hash) || 'profile';
     if (window.location.pathname === '/verify-email') setTimeout(handleVerifyEmailToken, 50);
-    if (isAnonSession() && ['notifications','linked','security','data','content','approvals','machines','apps'].includes(routeSection)) {
+    // openvibe.my's tabs open what the address names, old addresses included (a hash first, then /themes, /security …).
+    const framed = typeof myGo === 'function' && myGo(window.location.hash || (pathSection ? `#${pathSection}` : ''));
+    if (!framed && isAnonSession() && ['notifications','linked','security','data','content','approvals','machines','apps'].includes(routeSection)) {
         return showSection('anon');
     }
     // Pairing intent: openvibe.link/machines#pair (and /pair, which lands on ?pair=1 so the intent survives
@@ -290,10 +354,12 @@ function openInitialSection() {
     let pairWanted = hash === 'pair';
     try { pairWanted = pairWanted || new URLSearchParams(window.location.search).get('pair') === '1'; } catch { /* keep the hash answer */ }
     if (pairWanted && !isAnonSession() && document.getElementById('sec-machines')) {
-        showSection('machines');
+        if (!framed) showSection('machines');
+        else if (hash !== 'pair') { history.replaceState(null, '', `${window.location.pathname}#machines`); myGo('#machines'); }   // ?pair=1
         if (typeof mcPair === 'function') mcPair();
         return;
     }
+    if (framed) return;
     if (document.getElementById('sec-' + routeSection)) {
         showSection(routeSection);
         // On openvibe.network the section sits below the account home, so the page scrolls to it; openvibe.link's hub
@@ -329,16 +395,8 @@ function applyAnonModeUI(user) {
     const saveButton = document.querySelector('#profile-form .btn-primary');
     if (saveButton) saveButton.hidden = true;
 
-    const notifTab = [...document.querySelectorAll('.section-tabs button')].find((button) => button.getAttribute('onclick')?.includes("'notifications'"));
-    const linkedTab = [...document.querySelectorAll('.section-tabs button')].find((button) => button.getAttribute('onclick')?.includes("'linked'"));
-    const securityTab = [...document.querySelectorAll('.section-tabs button')].find((button) => button.getAttribute('onclick')?.includes("'security'"));
-    const approvalsTab = [...document.querySelectorAll('.section-tabs button')].find((button) => button.getAttribute('onclick')?.includes("'approvals'"));
-    [notifTab, linkedTab, securityTab, approvalsTab].forEach((button) => {
-        if (!button) return;
-        button.style.opacity = '.45';
-        button.title = 'Unavailable in anonymous mode';
-    });
-
+    // The tabs and rows an anon cannot open are left out (my-frame.css, body.my-anon); an address to one opens Anon.
+    document.body.classList.add('my-anon');
     setSectionDisabled('notifications', 'Notification inbox, email preferences, and alert delivery are only available for full accounts.');
     setSectionDisabled('linked', 'Linked services are only available once you sign in with a full OpenVibe account.');
     setSectionDisabled('security', 'Anonymous identities do not have passwords or device sessions to manage.');

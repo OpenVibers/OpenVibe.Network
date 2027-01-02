@@ -53,6 +53,9 @@ module.exports = {
     // scan on the target and a two-digit match. Off unless NETWORK_QR_SIGNIN is explicitly on; off means the routes and /q are not mounted.
     qrSignin: {
         enabled: /^(1|true|on|yes)$/i.test(String(process.env.NETWORK_QR_SIGNIN || '')),
+        // Sign in with your phone (owner, 2027-01-01; server/auth/qr-page-signin.js): the other direction, the sign-in
+        // page shows the code. Off unless NETWORK_QR_SIGNIN_PAGE is on as well.
+        page: /^(1|true|on|yes)$/i.test(String(process.env.NETWORK_QR_SIGNIN_PAGE || '')),
     },
 
     // AI activity rollups (plan-ai-activity-1217; server/ai-activity-rollups.js, server/ai-activity-consumer.js): the

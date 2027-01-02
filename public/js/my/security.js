@@ -14,7 +14,7 @@ function paintDeadAddress(st) {
     if (why) { why.textContent = st && st.bounce_reason ? `What the mail service said: ${st.bounce_reason}` : ''; why.hidden = !why.textContent; }
 }
 function changeDeadAddress() {
-    showSection('profile');
+    showSection('emails');   // the main address's one place (Account › Email addresses)
     const field = document.getElementById('pf-email');
     if (field) { field.scrollIntoView({ block: 'center' }); field.focus(); field.select(); }
 }
@@ -28,10 +28,10 @@ async function removeDeadAddress(btn) {
         const field = document.getElementById('pf-email');
         if (field) field.value = '';
         document.getElementById('mail-dead').hidden = true;
-        toast('The address is out of your account. You can add one any time in Profile.', 'success');
+        toast('The address is out of your account. You can add one any time in Account, Email addresses.', 'success');
         loadEmailStatus();
     } catch (e) {
-        if (e.code === 'auth.sign_in_again' && window.OpenVibeReauth) return window.OpenVibeReauth.go('/my#profile');
+        if (e.code === 'auth.sign_in_again' && window.OpenVibeReauth) return window.OpenVibeReauth.go('/my#emails');
         if (said) said.textContent = e.message || 'That did not work. Try again.';
     } finally { btn.disabled = false; }
 }
@@ -51,10 +51,10 @@ async function loadEmailStatus() {
             // An address on the Email addresses card but no main one (UI note #284): name it and point at the card.
             const a = listed[0];
             body.innerHTML = a.verified
-                ? `<p><strong>${esc(a.email)}</strong> is verified, but it is not your main address yet, so go-live emails have nowhere to go. Make it your main address under <a href="#account-emails-card" onclick="document.getElementById('account-emails-card')?.scrollIntoView({block:'start'});return false">Email addresses</a>.</p>`
-                : `<p><strong>${esc(a.email)}</strong> is on your account but not verified yet, so go-live emails can't go to it. Verify it under <a href="#account-emails-card" onclick="document.getElementById('account-emails-card')?.scrollIntoView({block:'start'});return false">Email addresses</a>: we send a link to that address.</p>`;
+                ? `<p><strong>${esc(a.email)}</strong> is verified, but it is not your main address yet, so go-live emails have nowhere to go. Make it your main address under <a href="#account-emails-card">Email addresses</a>.</p>`
+                : `<p><strong>${esc(a.email)}</strong> is on your account but not verified yet, so go-live emails can't go to it. Verify it under <a href="#account-emails-card">Email addresses</a>: we send a link to that address.</p>`;
         } else if (!st.email) {
-            body.innerHTML = `<p>No email address on your account, so you can't receive go-live emails. Add one in <a href="#" onclick="showSection('profile');return false">Profile</a> — we'll send a confirmation link.</p>`;
+            body.innerHTML = `<p>No email address on your account, so you can't receive go-live emails. Add one under <a href="#emails">Email addresses</a>: we'll send a confirmation link.</p>`;
         } else if (st.bounced) {
             body.innerHTML = `<p><span style="color:var(--danger-text, var(--danger,#ef4444))"><i class="fa-solid fa-triangle-exclamation"></i> Mail does not arrive at <strong>${esc(st.email)}</strong>.</span> No email is sent there. Change it or take it out in <a href="#" onclick="changeDeadAddress();return false">Profile</a>.</p>`;
         } else if (st.verified) {
@@ -793,6 +793,9 @@ function loadSecuritySection() {
     // open then). A page of a full account whose tab went anonymous since is a switch, said below.
     if (securitySectionLoad || typeof myPageAccount === 'undefined' || !myPageAccount) return securitySectionLoad;
     securitySectionLoad = (async () => {
+        // The authenticator's and the passkeys' scripts load with the part (my/core.js MY_PART_SCRIPTS).
+        const scripts = typeof partScripts === 'function' ? partScripts('security') : null;
+        if (scripts) await scripts;
         if (myPageReads) await Promise.race([myPageReads, new Promise((r) => setTimeout(r, SECURITY_FIRST_WAIT_MS))]);
         await loadSecurityCards();
     })();
@@ -804,7 +807,9 @@ function loadSecuritySection() {
 // this first read, a card's Try again and the refresh after a Revoke, Block or Unblock all read as the header's account
 // or not at all. The same account with a renewed token is still the same account.
 function loadSecurityCards() {
-    return loadInTurn([loadMfaSettings, loadPasskeySettings, loadSessions, loadApps, loadBlocks], SECURITY_READS_AT_ONCE);
+    // Signed-in apps and Blocked people are their own parts now (Connections › Apps with access, Account › Blocked
+    // people: my/core.js MY_PART_READS), read when they open.
+    return loadInTurn([loadMfaSettings, loadPasskeySettings, loadSessions], SECURITY_READS_AT_ONCE);
 }
 // The token a Security card reads with: the header's account's (notifAccountToken), taken as the read leaves. Another
 // tab switched to B (or to anonymous mode): null, and the card says so and offers Reload instead of drawing B's
@@ -853,14 +858,22 @@ async function loadSessions() {
         // and this page allows inline script, so "<img onerror=…>" as a device name ran here, beside the sign-in token.
         for (const s of data.sessions) {
             const row = document.createElement('div'); row.className = 'linked-item session-row';
+            // A phone where the session says so (its name or User-Agent, as qrSetDevice reads it), else a computer: never
+            // the telephone handset for every row. The smartphone is my.css's .my-i-phone (the glyph set has none yet).
             const icon = document.createElement('span'); icon.className = 'svc-icon';
-            const i = document.createElement('i'); i.className = 'fa-solid fa-mobile-screen'; icon.appendChild(i);
+            const said = String(s.device_name || '');
+            const phone = /iPhone|iPod|Android|Mobile|Phone/i.test(said) && !/iPad|Tablet/i.test(said);
+            const i = document.createElement('i'); i.setAttribute('aria-hidden', 'true');
+            if (phone) i.className = 'my-i-phone'; else i.setAttribute('data-ov-icon', 'computer');
+            icon.appendChild(i);
             const main = document.createElement('div');
             const name = document.createElement('div'); name.className = 'svc-name'; name.textContent = s.device_name || 'Unknown Device';
             const meta = document.createElement('div'); meta.className = 'svc-user';
-            meta.textContent = `IP: ${s.ip || '?'} · Last used: ${new Date(s.last_used).toLocaleDateString()}`;
+            // Only what is known: no "IP: ?" for a session that kept none.
+            const used = s.last_used ? new Date(s.last_used) : null;
+            meta.textContent = [s.ip ? `IP: ${s.ip}` : '', used && !isNaN(used) ? `Last used: ${used.toLocaleDateString()}` : ''].filter(Boolean).join(' · ');
             main.append(name, meta);
-            const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-danger';
+            const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-outline';
             btn.textContent = 'Revoke'; btn.setAttribute('aria-label', 'Revoke ' + (s.device_name || 'Unknown Device'));
             btn.addEventListener('click', () => revokeSession(s.id, btn));
             row.append(icon, main, btn);
@@ -879,6 +892,8 @@ async function loadBlocks() {
     try {
         const data = await apiFetch('/api/v1/me/blocks', { token });
         box.replaceChildren();
+        const blocked = (data.blocks || []).length;
+        if (typeof myRowState === 'function') myRowState('blocks', blocked ? `${blocked} blocked` : 'Nobody blocked');
         if (!(data.blocks || []).length) {
             const p = document.createElement('p'); p.style.cssText = 'color:var(--text-muted);font-size:13px'; p.textContent = 'You have not blocked anyone.';
             box.appendChild(p); return;
@@ -1133,10 +1148,31 @@ let qrTransfer = null;
 let qrPollTimer = null;
 let qrTickTimer = null;
 let qrExpireTimer = null;
+// A code that ran out while nobody scanned it is replaced by itself, twice per opening (6 minutes in all), then the
+// sheet waits for New code: the server allows 10 codes an hour, and a sheet left open must not spend them all.
+const QR_AUTO_RENEWALS = 2;
+let qrRenewLeft = QR_AUTO_RENEWALS;
+let qrOn = false;
+// openvibe.my/#phone: one short link that opens the sheet. Read now, before boot.js opens the first section; a signed-out
+// visit keeps the hash through sign-in (profile.js showSignedOutHub's next) and lands back here with it.
+let qrWanted = typeof location !== 'undefined' && location.hash === '#phone';
+
+// Every way in (the front page's card, Security's card) shows only while /api/auth/me says the feature is on.
+function qrShowEntries(on) {
+    qrOn = !!on;
+    document.querySelectorAll('[data-qr-entry]').forEach((el) => { el.hidden = !qrOn; });
+}
 
 function loadQrSignin(features) {
-    const card = document.getElementById('qr-signin-card');
-    if (card) card.hidden = !(features && features.qr_signin);
+    qrShowEntries(features && features.qr_signin);
+    if (qrOn && qrWanted) { qrWanted = false; qrSigninOpen(); }
+}
+
+if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('hashchange', () => {
+        if (location.hash !== '#phone') return;
+        if (qrOn) qrSigninOpen(); else qrWanted = true;
+    });
 }
 
 function qrPost(path, body) {
@@ -1218,28 +1254,44 @@ function qrSigninOpen() {
     const dialog = document.getElementById('qr-dialog');
     if (!dialog) return;
     qrReset();
+    qrRenewLeft = QR_AUTO_RENEWALS;
+    if (!dialog.dataset.watched) {
+        dialog.dataset.watched = '1';
+        // Closed by ×, Escape or That's not me: the timers stop, and the address loses #phone so a reload does not
+        // start another code.
+        dialog.addEventListener('close', () => {
+            qrStopTimers();
+            if (location.hash === '#phone') history.replaceState(null, '', location.pathname + location.search);
+        });
+    }
     if (!dialog.open) dialog.showModal();
     const title = document.getElementById('qr-title');
     if (title) title.focus({ preventScroll: true });
     qrSigninStart();
 }
 
-function qrSigninNewCode() { qrSigninStart(); }
+function qrSigninNewCode() { qrRenewLeft = QR_AUTO_RENEWALS; qrSigninStart(); }
+
+let qrStartSeq = 0;
 
 async function qrSigninStart() {
     qrReset();
-    const timer = document.getElementById('qr-timer');
-    const started = await qrPost('/auth/qr/start', {});
+    const seq = ++qrStartSeq;
+    const started = await qrPost('/auth/qr/start', {}).catch(() => ({ ok: false, status: 0, data: {} }));
+    // A newer code was asked for, or the sheet closed, while this one was on its way: it is not drawn.
+    if (seq !== qrStartSeq || !document.getElementById('qr-dialog')?.open) return;
     if (!started.ok) {
         if (started.status === 404) { // the flag is off after all: no entry point draws a code
             qrSigninClose();
-            const card = document.getElementById('qr-signin-card');
-            if (card) card.hidden = true;
+            qrShowEntries(false);
             return;
         }
-        if (timer) timer.textContent = started.status === 429
-            ? 'Finish or cancel the code you already have first.'
-            : 'Could not make a code. Try again.';
+        // Why, on the tile, with New code under it (a code made by itself can fail too: 10 an hour).
+        qrStopped(started.status === 429
+            ? (started.data && started.data.error_description) || 'Finish or cancel the code you already have first.'
+            : 'Could not make a code. Try again.');
+        const timer = document.getElementById('qr-timer');
+        if (timer) timer.textContent = 'No code';
         return;
     }
     qrTransfer = { id: started.data.id, expiresAt: Date.parse(started.data.expires_at), device: null };
@@ -1273,6 +1325,13 @@ function qrDrain(expiresAt) {
 function qrExpire() {
     if (!qrTransfer) return;
     qrStopTimers();
+    const dialog = document.getElementById('qr-dialog');
+    const confirming = !document.getElementById('qr-confirm-view')?.hidden;
+    if (dialog && dialog.open && !confirming && !qrTransfer.device && qrRenewLeft > 0) {
+        qrRenewLeft -= 1;
+        qrSigninStart();
+        return;
+    }
     qrSetView('scan');
     const expired = document.getElementById('qr-expired');
     if (expired) { expired.hidden = false; const p = expired.querySelector('p'); if (p) p.textContent = 'This code expired'; }

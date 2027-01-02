@@ -1,10 +1,10 @@
 'use strict';
-// The account home, "You, today" (plan L43; the owner, 10-31: "I hate this dashboard… redo the whole thing"). my/today.js
-// runs here on a tiny DOM with sample answers from each API:
-// - Now: the people you follow who are live, a notifications chip, Go live only for a streamer;
-// - Continue: the newest history, one card per address, https only;
-// - Your sites: ranked by your own use (pins, history counts, recents), Network itself left out, two to try that you
-//   have not used; Your money from /api/coins; your numbers;
+// The account home (plan L43; ask 152, 2027-01-01: "a short Home"). my/today.js runs here on a tiny DOM with sample
+// answers from each API:
+// - Live from people you follow, https only; the four actions (Go live, Messages, Ask Actor, Your files);
+// - Continue: the newest history, one card per address, https only; your money from /api/coins in the top card;
+// - Agents only while one runs, waits or needs a hand; with nothing at all, one kind line;
+// - gone with their reads: On OpenVibe now, Your sites and Try next (they are the Apps tab), Your numbers, the chip;
 // - an empty block stays out, and no API answer breaks the page.
 // It also checks the page: no Quick Access grid, no email beside your name, Settings below.
 //   node test/my-today.test.js
@@ -59,13 +59,14 @@ const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
 assert.ok(!/Quick Access|showcase-grid|quick-access/.test(HTML), 'the Quick Access grid is gone');
 assert.ok(!/buildDashboardShowcase/.test(TOOLS + BOOT), 'and its builder');
 assert.match(HTML, /id="today"/);
-assert.ok(HTML.indexOf('id="today"') < HTML.indexOf('id="settings"') && HTML.indexOf('id="settings"') < HTML.indexOf('class="section-tabs"'), 'You, today first, then Settings');
+assert.ok(HTML.indexOf('id="my-tabs"') < HTML.indexOf('id="today"') && HTML.indexOf('id="today"') < HTML.indexOf('<div class="settings"'), 'the tabs, then You, today (Home), then the other tabs\' parts');
 assert.ok(!/user\.email \? ' · '/.test(PROFILE), 'the email is not beside your name (this page may be on a stream)');
 assert.match(BOOT, /loadToday\(\)/, 'boot starts it');
 assert.match(HTML, /id="coins"/, 'the navbar\'s OpenCoins chip (/my#coins) lands on Your money');
 const CSS = fs.readFileSync(path.join(__dirname, '..', 'public/css/my.css'), 'utf8');
-assert.ok(HTML.indexOf('<div class="settings">') < HTML.indexOf('class="section-tabs"') && HTML.indexOf('class="section-tabs"') < HTML.indexOf('id="sec-anon"'), 'the settings are one block: the tabs, then every section');
-assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;grid-template-columns:208px minmax\(0,1fr\)/, 'on a computer the tabs are a sidebar beside the open section (L43)');
+assert.ok(HTML.indexOf('<div class="settings"') < HTML.indexOf('class="myf-parts"') && HTML.indexOf('class="myf-parts"') < HTML.indexOf('id="sec-anon"'), 'the parts are one block: the rows, then every part');
+const FRAME_CSS = fs.readFileSync(path.join(__dirname, '..', 'public/css/my-frame.css'), 'utf8');
+assert.match(FRAME_CSS, /@media \(min-width: 900px\) \{[\s\S]*\.settings \{ display: grid; grid-template-columns: 280px minmax\(0, 1fr\)/, 'on a computer the rows stand beside the open part');
 
 (async () => {
     // ── Everything at once ──
@@ -74,111 +75,27 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     p.sandbox.renderNow({ live: [
         { username: 'goosely', name: 'Goosely', title: 'Geese at dawn', viewers: 9, thumbnail: 'https://openvibe.live/t/g.jpg', url: 'https://openvibe.live/@goosely' },
         { username: 'maticus', name: 'Maticus', title: 'LOOI', viewers: 0, thumbnail: 'javascript:alert(1)', url: 'https://openvibe.live/@maticus' },
-    ], following: 14, anyone_live: 5 }, { count: 3 });
+    ], following: 14, anyone_live: 5 });
     assert.strictEqual(p.ids['td-now'].hidden, false);
     assert.deepStrictEqual(links(p.ids['td-live']), ['https://openvibe.live/@goosely', 'https://openvibe.live/@maticus']);
     assert.strictEqual(p.ids['td-live'].all((c) => c.tagName === 'IMG').length, 1, 'only an https thumbnail is shown');
     assert.strictEqual(p.ids['td-now-sub'].textContent, '2 of the 14 you follow');
-    const chips = p.ids['td-chips'];
-    assert.ok(!/live on OpenVibe now/.test(chips.textContent), 'not "who else is live" while people you follow are');
+    assert.ok(!/td-chips|live on OpenVibe now/.test(HTML + SRC), 'no "n live on OpenVibe now" chip (ask 152)');
 
-    // The hero's actions (11-07): one tap to what you do most; Go live for a streamer, the count on Notifications.
-    p.sandbox.renderActions({ count: 3 });
+    // Home's four actions (ask 152): one row, the rest is in the bar and the tabs.
+    p.sandbox.renderActions();
     const acts = p.ids['me-acts'];
-    assert.deepStrictEqual(acts.children.map((a) => a.children[1].textContent.replace(/\u00AD/g, '')), ['Go live', 'Messages', 'Ask Actor', 'Your files', 'Codes', 'Wallet', 'Notifications', 'Settings']);
-    assert.deepStrictEqual(links(acts).slice(0, 5), ['https://openvibe.live/broadcast', 'https://openvibe.chat/messages', 'https://openvibe.chat/vibe', 'https://openvibe.download/files', 'https://openvibe.codes/'], 'every action is a real link first');
-    assert.match(acts.textContent.replace(/\u00AD/g, ''), /Notifications3/, 'the unread count on Notifications');
+    assert.deepStrictEqual(acts.children.map((a) => a.children[1].textContent), ['Go live', 'Messages', 'Ask Actor', 'Your files']);
+    assert.deepStrictEqual(links(acts), ['https://openvibe.live/broadcast', 'https://openvibe.chat/messages', 'https://openvibe.chat/vibe', 'https://openvibe.download/files'], 'every action is a real link first');
     p.sandbox.currentUser = { role: 'user' };
-    p.sandbox.renderActions({ count: 0 });
-    assert.strictEqual(acts.children[0].children[1].textContent, 'Watch live', 'a viewer watches');
-    assert.ok(!/Notifications\d/.test(acts.textContent), 'no zero count');
-    p.sandbox.currentUser = { role: 'streamer' };
+    p.sandbox.renderActions();
+    assert.strictEqual(acts.children[0].children[1].textContent, 'Go live', 'anyone may go live from the browser');
 
-    // On OpenVibe now: the sites' own cards, https entries and pictures only, an empty card left out.
-    p.sandbox.renderNet({ cards: [
-        { id: 'trending', site: 'media-hub', title: 'Trending', items: [
-            { title: 'A walk', url: 'https://openvibe.video/v/1', meta: '9 views this week', image: { src: 'https://openvibe.media/t/1.jpg?w=640', w: 640, h: 360 } },
-            { title: 'No picture', url: 'https://openvibe.video/v/2', image: { src: 'javascript:alert(1)' } },
-            { title: 'Bad', url: 'javascript:alert(1)', image: { src: 'https://openvibe.media/t/3.jpg' } },
-        ], more: { label: 'Watch more', url: 'https://openvibe.video/' } },
-        { id: 'empty', site: 'games', title: 'Nothing', items: [] },
-    ] });
-    assert.strictEqual(p.ids['td-net'].hidden, false);
-    assert.deepStrictEqual(links(p.ids['td-net-cards']), ['https://openvibe.video/', 'https://openvibe.video/v/1', 'https://openvibe.video/v/2']);
-    assert.match(p.ids['td-net-cards'].textContent, /TrendingVideo/);
-    const thumbs = p.ids['td-net-cards'].all((c) => c.tagName === 'IMG');
-    assert.strictEqual(thumbs.length, 1, 'only an https picture is drawn');
-    assert.deepStrictEqual(
-        ['src', 'alt', 'width', 'height', 'loading', 'decoding'].map((k) => thumbs[0].getAttribute(k)),
-        ['https://openvibe.media/t/1.jpg?w=640', '', '64', '36', 'lazy', 'async'],
-        'a 64x36 lazy thumbnail with empty alt');
-    assert.strictEqual(p.ids['td-net-cards'].all((c) => c.tagName === 'OL')[0].children[0].children[0].children.map((c) => c.className).join(','), 'td-net-i,td-net-thumb,td-net-t', 'number, picture, then the title');
-    p.sandbox.renderNet({ cards: [
-        { id: 'forum', site: 'community', title: 'New in the forum', items: [{ title: 'Old thread', url: 'https://openvibe.community/t/1', meta: '18d ago' }] },
-        { id: 'video', site: 'media-hub', title: 'Trending · Video', items: [{ title: 'Fresh clip', url: 'https://openvibe.video/v/1', meta: '1d ago · 12 views' }] },
-        { id: 'live', site: 'live', title: 'Live now', items: [{ title: 'On air', url: 'https://openvibe.live/@a', meta: '1 viewers' }] },
-    ] });
-    const ordered = p.ids['td-net-cards'].children;
-    assert.deepStrictEqual(ordered.map((c) => c.attrs['data-site']), ['live', 'media-hub', 'community'], 'live leads, then fresh video, then stale forum');
-    assert.match(ordered[1].textContent, /1\s*d ago/, 'a row states its age');
-    assert.match(ordered[2].textContent, /quiet for 18 days/, 'stale cards say why they are quiet, in the head');
-    assert.strictEqual(ordered[2].all((c) => c.className === 'td-net-quiet').length, 1, 'muted, beside the site');
-    assert.strictEqual(ordered[2].all((c) => c.tagName === 'LI').length, 1, 'stale card keeps its newest row');
-    // The owner's complaint (11-10): the forum was 18 days old and sat on top of newer, watched things. The order is
-    // earned: live first, views/replies/viewers count twice a card's freshness, and a stale card is last whatever it has.
-    const production = { cards: [
-        { id: 'hot-threads', site: 'community', title: 'New in the forum', items: [{ title: 'Old thread', url: 'https://openvibe.community/t/1', meta: 'OpenVibe · 18d ago' }] },
-        { id: 'trending', site: 'media-hub', title: 'Trending', items: [
-            { title: 'A walk', url: 'https://openvibe.video/v/1', meta: '45 views this week' },
-            { title: 'A walk', url: 'https://openvibe.video/v/2', meta: '43 views this week' },
-        ] },
-        { id: 'briefs', site: 'news', title: 'Latest AI briefs', items: [{ title: 'Today in briefs', url: 'https://openvibe.news/s/1', meta: 'AI brief · 4 reports · 1h ago' }] },
-        { id: 'new-worlds', site: 'games', title: 'New worlds', items: [{ title: 'The Workshop', url: 'https://openvibe.games/worlds/w1', meta: 'by goosely · 2d ago' }] },
-        { id: 'wiki', site: 'wiki', title: 'New on the wiki', items: [{ title: 'OpenVibe.Bot', url: 'https://openvibe.wiki/p/1', meta: 'OpenVibe · 1d ago' }] },
-        { id: 'today', site: 'today', title: 'Tomorrow', items: [{ title: 'Canterbury Anniversary Day', url: 'https://openvibe.today/e/1', meta: 'Fri 13 Nov · Holiday' }] },
-        { id: 'live', site: 'live', title: 'Live now', items: [{ title: 'Maticus', url: 'https://openvibe.live/@maticus', meta: '2 watching' }] },
-    ] };
-    const earned = p.sandbox.tdNowCards(production);
-    assert.deepStrictEqual(earned.map((c) => c.site), ['live', 'media-hub', 'news', 'wiki', 'games', 'today', 'community'], 'live, then watched and new; the 18-day forum is last');
-    assert.strictEqual(earned.find((c) => c.site === 'media-hub').ranked, true, 'a views-only card is a ranking');
-    assert.strictEqual(earned.find((c) => c.site === 'community').stale, true, '18 days is quiet');
-    assert.strictEqual(earned.find((c) => c.site === 'today').stale, false, 'a dated schedule is not stale');
-    p.sandbox.renderNet(production);
-    const top = p.ids['td-net-cards'].children;
-    assert.deepStrictEqual(top.map((c) => c.attrs['data-site']), ['live', 'media-hub', 'news'], 'the page shows the three best-earned cards');
-    assert.match(top[0].textContent, /Live now · 2 watching/, 'a live row says it is live now');
-    assert.match(top[1].textContent, /most watched this week/, 'a ranking says its window');
-    assert.match(top[2].textContent, /1 h ago/, 'a dated row says when');
-    // A source that can give its own time does: worlds carry "by X · 2d ago"; Today's rows carry their own day.
-    p.sandbox.renderNet({ cards: [{ id: 'new-worlds', site: 'games', title: 'New worlds', items: [{ title: 'The Workshop', url: 'https://openvibe.games/worlds/w1', meta: 'by goosely · 2d ago' }] }] });
-    assert.match(p.ids['td-net-cards'].textContent, /by goosely · 2 d ago/, 'a world says when it was published');
-    p.sandbox.renderNet({ cards: [{ id: 'today', site: 'today', title: 'Tomorrow', items: [{ title: 'Canterbury Anniversary Day', url: 'https://openvibe.today/e/1', meta: 'Fri 13 Nov · Holiday' }] }] });
-    assert.match(p.ids['td-net-cards'].textContent, /Fri 13 Nov · Holiday/, 'an event says its own day');
-    assert.match(p.ids['td-net-cards'].textContent, /soonest first/, 'and the card says what its order means');
-    assert.doesNotMatch(p.ids['td-net-cards'].textContent, /most watched/, 'a schedule is not called a ranking');
-    // Even many replies do not lift a card whose newest row is older than seven days above a fresh one.
-    p.sandbox.renderNet({ cards: [
-        { id: 'hot', site: 'community', title: 'New in the forum', items: [{ title: 'Old', url: 'https://openvibe.community/t/1', meta: '500 replies · 9d ago' }] },
-        { id: 'fresh', site: 'news', title: 'Latest', items: [{ title: 'New', url: 'https://openvibe.news/s/1', meta: '1h ago' }] },
-    ] });
-    assert.deepStrictEqual(p.ids['td-net-cards'].children.map((c) => c.attrs['data-site']), ['news', 'community'], 'fresh first, stale last');
-
-    p.sandbox.renderNet({ cards: [{ id: 'streams', site: 'live', title: 'Most watched', items: [
-        { title: 'Same stream', url: 'https://openvibe.live/@a', meta: '1d ago' },
-        { title: 'Same stream', url: 'https://openvibe.live/@a', meta: '2d ago' },
-    ] }] });
-    assert.match(p.ids['td-net-cards'].textContent, /2 streams this week/, 'same title and person fold into one row');
-    // A ranked card (no ages): each copy of a stream has its own address and still folds; the window is said once, in the head.
-    p.sandbox.renderNet({ cards: [{ id: 'trend', site: 'media-hub', title: 'Trending', window: 'most watched this week', items: [
-        { title: "iZoR_One's Stream", url: 'https://openvibe.video/v/1' }, { title: "iZoR_One's Stream", url: 'https://openvibe.video/v/2' },
-        { title: 'LOTFX Live Trading', url: 'https://openvibe.video/v/3' }, { title: "iZoR_One's Stream", url: 'https://openvibe.video/v/4' },
-    ] }] });
-    const trend = p.ids['td-net-cards'].children[0];
-    assert.strictEqual(trend.all((c) => c.tagName === 'LI').length, 2, 'four rows of two things: two rows');
-    assert.strictEqual((trend.textContent.match(/most watched this week/g) || []).length, 1, 'the window once, in the head');
-    assert.match(trend.textContent, /3 streams this week/, 'the folded row says how many');
-    p.sandbox.renderNet(null);
-    assert.strictEqual(p.ids['td-net'].hidden, true, 'no cards: the block stays out');
+    // Gone from Home with their loaders and reads (ask 152): On OpenVibe now, Your sites and Try next, Your numbers.
+    for (const gone of ['td-net', 'td-nums', 'td-sites', 'td-try', 'my-recent-tools']) assert.ok(!HTML.includes(`id="${gone}"`), `no #${gone}`);
+    for (const fn of ['renderNet', 'tdNowCards', 'renderSites', 'renderStuff', 'TD_TRY']) assert.ok(!SRC.includes(fn), `no ${fn}`);
+    for (const read of ['/api/frame', '/api/v1/me/try-next', '/api/themes/me/sites', '/api/v1/me/nodes', '/api/notifications/unread-count']) assert.ok(!SRC.includes(read), `Home does not read ${read}`);
+    assert.ok(!/loadRecentTools|renderYourTools/.test(TOOLS + PROFILE), 'nor Your tools (Apps has them)');
 
     p.sandbox.renderContinue({ items: [
         { title: 'Geese at dawn', url: 'https://openvibe.live/@goosely', service: 'live', service_label: 'Live', updated_at: ago(5) },
@@ -190,32 +107,13 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     assert.match(p.ids['td-continue-list'].textContent, /Live · 5 min ago/);
     assert.match(p.ids['td-continue-list'].textContent, /2 h ago/);
 
-    p.sandbox.renderSites(
-        { services: [{ service: 'network', count: 99 }, { service: 'live', count: 40 }, { service: 'tools', count: 12 }, { service: 'nope', count: 9 }] },
-        { pinned: ['design'], recent: ['games', 'live'] });
-    assert.deepStrictEqual(links(p.ids['td-sites-grid']), ['https://openvibe.design', 'https://openvibe.live', 'https://openvibe.tools', 'https://openvibe.games'], 'pins first, then your own use; Network and unknown sites left out');
-    const tries = links(p.ids['td-try']);
-    assert.strictEqual(tries.length, 2, 'two to try');
-    assert.ok(!tries.some((u) => /live|tools|games|design/.test(u)), 'none you already use');
-    assert.strictEqual(p.ids['td-sites-h'].textContent, 'Your sites');
-
-    p.sandbox.renderMoney({ balance: 1240, vibes: 30 }, { transactions: [{ delta: 20, reason: 'quest:go-live', reason_text: 'for the quest Go live',
-        reason_subject: { name: 'Go live', url: 'https://openvibe.quest/quests/go-live' }, created_at: ago(90) }] });
+    p.sandbox.renderMoney({ balance: 1240, vibes: 30 });
     assert.deepStrictEqual([p.ids.coins.hidden, p.ids['td-coins'].textContent, p.ids['td-vibes'].textContent, p.ids['td-vibes-row'].hidden], [false, (1240).toLocaleString(), '30', false]);
-    assert.match(p.ids['td-money-last'].textContent, /^\+20 for the quest Go live · 1 h ago$/);
-    assert.strictEqual(p.ids['td-money-last'].all((c) => c.tagName === 'A')[0].href, 'https://openvibe.quest/quests/go-live', 'the reason links to the quest');
     // UI note #502 (12-11): at par (vibes_scale 2) 400 hundredths are 4.00 Vibes, as the bar shows them, never "400".
-    p.sandbox.renderMoney({ balance: 1240, vibes: 400, vibes_scale: 2 }, { transactions: [] });
+    p.sandbox.renderMoney({ balance: 1240, vibes: 400, vibes_scale: 2 });
     assert.strictEqual(p.ids['td-vibes'].textContent, (4).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-    p.sandbox.renderMoney({ balance: 1240 }, { transactions: [{ delta: 5, reason: 'nobody:declared-this', reason_site: 'OpenVibe.Fun', created_at: ago(90) }] });
-    assert.match(p.ids['td-money-last'].textContent, /^\+5 for something on OpenVibe.Fun · 1 h ago$/);
-    assert.doesNotMatch(p.ids['td-money-last'].textContent, /nobody|declared-this/);
-
-    p.sandbox.renderStuff({ following: 14 }, { total: 230 }, { nodes: [{ id: 1 }, { id: 2, revoked_at: 'x' }] });
-    assert.match(p.ids['td-stuff-row'].textContent, /14following/);
-    assert.match(p.ids['td-stuff-row'].textContent, /1machines/, 'revoked machines do not count');
-    p.ids['td-stuff-row'].children.find((c) => /history/.test(c.textContent)).click();
-    assert.deepStrictEqual(p.shown, ['history'], 'your history opens below');
+    // The top card (ask 152 §1): two plain numbers and Wallet, no last-transaction sentence and no Tip a creator.
+    assert.ok(!/td-money-last|me-tip|Tip a creator/.test(HTML), 'no last change and no Tip a creator in the card');
 
     p.sandbox.renderMachineSummary({ machines: [{ name: 'Studio PC', online: true }, { name: 'Laptop', online: false }, { id: 'revoked', revoked_at: 'x', online: true }] });
     assert.strictEqual(p.ids['td-machines-count'].textContent, '2 paired');
@@ -342,7 +240,7 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     // ── Agents (plan 61): the phone's way into the Action Center, counted from the lists it opens ──
     p = page();
     assert.ok(HTML.indexOf('id="me-acts"') < HTML.indexOf('id="me-agents"') && HTML.indexOf('id="me-agents"') < HTML.indexOf('id="today"'), 'Agents sits under the quick actions');
-    assert.match(HTML, /<a class="me-agents" id="me-agents" href="#notifications" hidden>/, 'hidden until today.js has drawn it, a real link first');
+    assert.match(HTML, /<a class="me-agents" id="me-agents" data-my-tab="home" href="#notifications" hidden>/, 'hidden until today.js has drawn it, a real link first');
     assert.match(CSS, /\.me-agents \{[^}]*min-height: 56px/, 'a tap target taller than 44 px');
     assert.doesNotMatch(CSS, /@media[^{]*\{[^}]*\.me-agents\b[^}]*display: none/, 'no screen size hides it');
     assert.match(CSS, /\.link-hub :is\([^)]*#me-agents/, 'the Machines hub alone leaves it out');
@@ -395,6 +293,11 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     }
     p.sandbox.renderAgents({ buckets: { running: [], waiting: [], scheduled: [], done: [], failed: [] } });
     assert.strictEqual(p.ids['me-agents-counts'].textContent, 'Nothing running or waiting');
+    assert.strictEqual(agents.hidden, true, 'ask 152: nothing runs or waits, so no Agents row');
+    p.sandbox.renderAgents({ buckets: { running: [], waiting: [], scheduled: [task('s1')], done: [task('d1')], failed: [] } });
+    assert.strictEqual(agents.hidden, true, 'only done or scheduled work: still no row');
+    p.sandbox.renderAgents({ buckets: { running: [], waiting: [], scheduled: [], done: [], failed: [task('f1')] } });
+    assert.strictEqual(agents.hidden, false, 'a task that needs a hand shows it');
     // An answer without the lists is not "nothing": apiFetch hands back {} for a 200 that was not JSON (a proxy's page).
     p.sandbox.renderAgents({});
     assert.strictEqual(p.ids['me-agents-counts'].textContent, 'See what your agents are doing', 'no lists: never "nothing running"');
@@ -409,7 +312,7 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     assert.strictEqual(p.ids['me-agents-counts'].textContent, '1 waiting for you', 'a partial answer still counts what came');
     agents.hidden = true;
     p.sandbox.renderAgents(null);
-    assert.deepStrictEqual([agents.hidden, p.ids['me-agents-counts'].textContent], [false, 'See what your agents are doing'], 'no answer: still shown, still opens');
+    assert.deepStrictEqual([agents.hidden, p.ids['me-agents-counts'].textContent], [true, 'See what your agents are doing'], 'no answer: no row (the ✦ beside the bell opens the queue)');
     // Approving in Needs you takes the item out of the Agents count as well.
     p.sandbox.apiFetch = () => Promise.resolve({ item: {} });
     p.sandbox.toast = () => {};
@@ -425,29 +328,31 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     await p.sandbox.loadToday();
     assert.deepStrictEqual([p.ids['me-agents'].hidden, p.ids['me-agents-counts'].textContent], [false, '2 running1 waiting for you3 done today1 needs a hand']);
 
-    // ── Nothing to show: each block stays out; a new account gets "Start here" ──
+    // ── Nothing to show: each block stays out, and one kind line says where to start ──
     p = page();
-    p.sandbox.renderNow({ live: [], following: 0, anyone_live: 4 }, { count: 0 });
-    assert.strictEqual(p.ids['td-now'].hidden, true, 'nobody you follow is live: no Live now row');
-    assert.match(p.ids['td-chips'].textContent, /4 live on OpenVibe now/, 'but who else is, in one chip');
-    assert.ok(!/Go live|notification/.test(p.ids['td-chips'].textContent), 'the chips only say who else is live');
+    p.sandbox.renderNow({ live: [], following: 0, anyone_live: 4 });
+    assert.strictEqual(p.ids['td-now'].hidden, true, 'nobody you follow is live: no Live row, and no chip about anyone else');
     p.sandbox.renderContinue(null);
     assert.strictEqual(p.ids['td-continue'].hidden, true);
-    p.sandbox.renderSites(null, null);
-    assert.deepStrictEqual([p.ids['td-sites'].hidden, p.ids['td-sites-h'].textContent, links(p.ids['td-try']).length], [false, 'Start here', 2]);
     p.sandbox.renderMoney(null, null);
     assert.strictEqual(p.ids.coins.hidden, true, 'no coins answer: no money block');
-    p.sandbox.renderStuff(null, null, null);
-    assert.strictEqual(p.ids['td-stuff-row'].children.length, 0);
-    assert.strictEqual(p.ids['td-nums'].hidden, true, 'nothing to count: Your numbers stays out');
+    for (const id of ['needs-you', 'me-agents']) p.ids[id].hidden = true;
+    p.ids['td-empty'].hidden = true;
+    p.sandbox.apiFetch = (url) => Promise.resolve(url === '/api/v1/me/actions' ? { buckets: { running: [], waiting: [], scheduled: [], done: [], failed: [] } } : url === '/api/history?limit=30' ? { items: [] } : {});
+    await p.sandbox.loadToday();
+    assert.strictEqual(p.ids['td-empty'].hidden, false, 'with nothing at all, the kind line');
+    assert.match(HTML, /id="td-empty" data-my-tab="home" hidden>Nothing waits for you\. Find a place in <a href="#apps">Apps<\/a>, or <a href="https:\/\/openvibe\.live\/broadcast">go live<\/a>\./);
+    p.sandbox.renderAgents({ buckets: { running: [task('r1')], waiting: [], scheduled: [], done: [], failed: [] } });
+    assert.strictEqual(p.ids['td-empty'].hidden, true, 'an agent at work: the line steps aside');
 
     // ── Every API down: the page still draws ──
     p = page();
     p.sandbox.apiFetch = () => Promise.reject(Object.assign(new Error('down'), { status: 503 }));
     await p.sandbox.loadToday();
     assert.ok(/td-ready/.test(p.ids.today.className), 'drawn');
-    assert.ok(p.ids['td-greeting'] === undefined && /Good|Up late/.test(p.ids['user-greeting'].textContent), 'with a greeting');
-    assert.strictEqual(p.ids['me-agents'].hidden, false, 'and the Agents row, so the queue is still one tap away');
+    assert.ok(!/user-greeting|Good afternoon/.test(HTML + SRC), 'no greeting above your name (ask 152)');
+    assert.ok(!/coins\/me\/history/.test(SRC), 'and no read for the last change it showed');
+    assert.strictEqual(p.ids['me-agents'].hidden, true, 'and no Agents row without an answer');
 
-    console.log('my today: live follows, continue, your sites by your own use, money and numbers; empty blocks stay out; APIs down still draws');
+    console.log('my today: live follows, four actions, continue, money; agents only at work; the removed blocks and their reads gone; empty blocks stay out; APIs down still draws');
 })().catch((e) => { console.error(e); process.exit(1); });

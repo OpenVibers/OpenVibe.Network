@@ -43,17 +43,22 @@ function approvalsHost(agent) {
     return typeof h === 'string' ? h : String(h.id || h.type || '');
 }
 
-// The tab's number is the agents' requests plus, for a project's owner or admin, the app access requests waiting.
+// The row's number (and the Inbox tab's, my/frame.js) is the agents' requests plus, for a project's owner or admin, the
+// app access requests waiting.
 const approvalsBadgeParts = { agents: 0, grants: 0 };
 function setApprovalsBadge(count, part = 'agents') {
     approvalsBadgeParts[part] = Math.max(0, Number(count) || 0);
     const n = approvalsBadgeParts.agents + approvalsBadgeParts.grants;
-    const btn = [...document.querySelectorAll('.section-tabs button')].find((b) => b.getAttribute('onclick')?.includes("'approvals'"));
+    const btn = [...document.querySelectorAll('.myf-row[data-part]')].find((b) => b.getAttribute('data-part') === 'approvals');
     if (!btn) return;
+    if (typeof myRowState === 'function') myRowState('approvals', n ? `${n} waiting for you` : '');
     let badge = btn.querySelector('.tab-badge');
-    if (!n) { badge?.remove(); return; }
-    if (!badge) { badge = approvalsEl('span', { class: 'tab-badge', 'aria-label': 'waiting for you' }); btn.append(' ', badge); }
-    badge.textContent = String(n);
+    if (!n) badge?.remove();
+    else {
+        if (!badge) { badge = approvalsEl('span', { class: 'tab-badge', 'aria-label': 'waiting for you' }); btn.append(badge); }
+        badge.textContent = String(n);
+    }
+    if (typeof myBadges === 'function') myBadges();
 }
 
 function renderApprovals(error) {

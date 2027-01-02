@@ -251,7 +251,7 @@ const SHEET = `JSON.stringify((() => {
                     assert.strictEqual(await p.evaluate(`document.getElementById('w-vibes-buy').disabled`), false, 'the retry is offered');
                     buyMode = 'ok';
                     await p.evaluate(`document.getElementById('w-vibes-buy').click()`);
-                    await h.eventually(async () => assert.match(await p.evaluate(`document.getElementById('w-vibes-state').textContent`), /added to your wallet/));
+                    await h.eventually(async () => assert.match(await p.evaluate(`document.getElementById('w-vibes-state').textContent`), /last purchase went through/));
                     assert.ok(keys.length >= 2 && new Set(keys).size === 1, `the retry carries the lost purchase's key: ${JSON.stringify(keys)}`);
                     const retried = keys[0];
                     await fill();

@@ -31,43 +31,8 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 .badge-streamer{background:rgba(155,89,182,0.15);color:#9b59b6}
 .badge-user{background:rgba(52,152,219,0.15);color:#3498db}
 
-/* Section tabs */
-.section-tabs{display:flex;gap:4px;margin-bottom:24px;background:var(--bg-secondary);border-radius:10px;padding:4px;overflow-x:auto}
-.section-tabs :is(button,a){
-    text-decoration:none;flex-shrink:0;padding:8px 16px;border:none;border-radius:8px;font-size:12px;font-weight:600;
-    background:transparent;color:var(--text-muted);cursor:pointer;transition:all var(--ov-dur-2, .15s);white-space:nowrap;
-}
-.section-tabs button.active{background:var(--bg-card);color:var(--accent-light)}
-.section-tabs :is(button,a):hover:not(.active){color:var(--text)}
-/* Under a computer's width every section stays in view: the tabs wrap onto rows, never a sideways strip that hides
-   Security and Linked services past the edge (12-09, UI note #283; the rule: phone tabs, never cut). */
-@media (max-width:999px){
-    .section-tabs{flex-wrap:wrap;overflow:visible}
-    .section-tabs :is(button,a){display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:8px 12px;font-size:13px}
-}
-/* A phone: the sections as a grid of tiles, three across, the icon over the name (12-12, Codex's phone walk, UI note
-   577: fourteen 12 px text buttons over five ragged rows read as scattered links). The menu's page tiles have the shape. */
-@media (max-width:640px){
-    .section-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px}
-    .section-tabs :is(button,a){
-        flex-direction:column;justify-content:center;gap:4px;min-width:0;min-height:52px;padding:6px 4px;
-        font-size:12.5px;line-height:1.2;text-align:center;white-space:normal;overflow-wrap:anywhere
-    }
-    .section-tabs :is(button,a) i{font-size:17px;opacity:.9}
-    .section-tabs button.active{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}
-}
-/* On a computer the tabs stand as a sidebar beside the open section (L43): every setting in view, the page shorter. */
-@media (min-width:1000px){
-    .page{max-width:1080px}
-    .settings{display:grid;grid-template-columns:208px minmax(0,1fr);gap:28px;align-items:start}
-    .settings .section-tabs{position:sticky;top:76px;flex-direction:column;gap:2px;margin:0;padding:6px;overflow:visible}
-    .settings .section-tabs :is(button,a){display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;font-size:13.5px;text-align:left}
-    .settings .section-tabs :is(button,a) i{width:16px;text-align:center;opacity:.85}
-    .settings .section-tabs button.active{box-shadow:inset 3px 0 0 var(--accent)}
-}
-
-/* Approvals (my/approvals.js): one row per waiting request, and the count on its tab */
-.section-tabs .tab-badge{display:inline-block;min-width:18px;padding:0 6px;border-radius:9px;background:var(--accent-strong, var(--accent, #3472d8));color:var(--on-accent-strong, var(--on-accent, #fff));font-size: 12px;line-height:18px;text-align:center}
+/* Approvals (my/approvals.js): one row per waiting request, and the count on its row (my-frame.css puts it on Inbox too) */
+.myf-row .tab-badge{display:inline-block;min-width:18px;padding:0 6px;border-radius:9px;background:var(--accent-strong, var(--accent, #3472d8));color:var(--on-accent-strong, var(--on-accent, #fff));font-size: 12px;line-height:18px;text-align:center}
 .approval{border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:10px;background:var(--bg-secondary)}
 .approval-summary{font-weight:600;color:var(--text);margin-bottom:6px;overflow-wrap:anywhere}
 .approval-meta{font-size:12px;color:var(--text-secondary);margin-bottom:10px;overflow-wrap:anywhere}
@@ -282,10 +247,11 @@ a.linked-item:hover{background:var(--bg-hover,var(--bg-card));transform:translat
 .theme-hero-copy p{margin-top:8px}
 .theme-current{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);min-width:220px}
 .theme-current-swatch{display:flex;gap:4px}
-.theme-current-swatch span,.theme-preview-swatch span{width:18px;height:18px;border-radius:50%;border:1px solid color-mix(in srgb, var(--text-primary, #fff) 8%, transparent);display:inline-block}
+.theme-current-swatch span{width:18px;height:18px;border-radius:50%;border:1px solid color-mix(in srgb, var(--text-primary, #fff) 8%, transparent);display:inline-block}
 .theme-current .label{font-size: 12px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.08em}
 .theme-current .name{font-size:13px;font-weight:700;margin-top:2px}
-.theme-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.theme-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:6px}
+.theme-grid>:is(.theme-empty,.loading-spinner){grid-column:1/-1}
 /* Seasonal themes (themes.js renderSeason): the season's switch above the grid. */
 .theme-season{display:flex;align-items:center;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;margin:0 0 14px;padding:14px 16px;border-radius:14px;border:1px solid color-mix(in srgb,var(--accent) 40%,var(--border));background:color-mix(in srgb,var(--accent) 9%,var(--bg-card))}
 .theme-season[hidden]{display:none}
@@ -296,21 +262,22 @@ a.linked-item:hover{background:var(--bg-hover,var(--bg-card));transform:translat
 .theme-custom-row input[type=color]{width:34px;height:34px;border:none;border-radius:8px;background:none;cursor:pointer;padding:0}
 .theme-custom-row input[type=color]::-webkit-color-swatch{border:1px solid var(--border);border-radius:6px}
 .theme-custom-row input[type=color]::-webkit-color-swatch-wrapper{padding:0}
-.theme-card{background:var(--bg-input);border:1px solid var(--border);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:12px;transition:border-color var(--ov-dur-2, .15s),transform var(--ov-dur-2, .15s),box-shadow var(--ov-dur-2, .15s)}
-.theme-card:hover{transform:translateY(-2px);border-color:var(--accent)}
-.theme-card.active{border-color:var(--accent);box-shadow:0 0 0 1px rgba(139,92,246,.25) inset}
-.theme-preview{border-radius:12px;padding:14px;background:linear-gradient(135deg,var(--theme-bg-1,#202331),var(--theme-bg-2,#181a24));border:1px solid rgba(255,255,255,.06)}
-.theme-preview-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
-.theme-preview-chip{padding:5px 9px;border-radius:999px;background:color-mix(in srgb, var(--text-primary, #fff) 8%, transparent);color:#fff;font-size: 12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em}
-.theme-preview-bars{display:grid;gap:7px}
-.theme-preview-bars span{display:block;height:8px;border-radius:999px;background:rgba(255,255,255,.16)}
-.theme-preview-bars span:first-child{width:72%}
-.theme-preview-bars span:last-child{width:46%}
-.theme-card h4{font-size:14px;font-weight:700}
-.theme-card p{font-size:12px;color:var(--text-secondary);line-height:1.55}
-.theme-card-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:auto}
-.theme-badges{display:flex;gap:6px;flex-wrap:wrap}
-.theme-badge{font-size: 12px;padding:4px 8px;border-radius:999px;background:color-mix(in srgb, var(--text-primary, #fff) 5%, transparent);color:var(--text-muted);text-transform:uppercase;letter-spacing:.08em;font-weight:700}
+.theme-kinds{display:flex;gap:6px;margin:0 0 12px}
+.theme-kinds[hidden]{display:none}
+.theme-kind{min-height:44px;padding:0 14px;border-radius:999px;border:1px solid var(--border);background:transparent;color:var(--text-secondary);font:inherit;font-size:13px;font-weight:700;cursor:pointer}
+.theme-kind small{font-weight:500;color:var(--text-muted)}
+.theme-kind[aria-pressed=true]{border-color:var(--accent);color:var(--text);background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.theme-tile{display:grid;align-content:start;gap:6px;min-width:0;padding:5px 5px 8px;border:1px solid transparent;border-radius:14px;background:transparent;color:var(--text);font:inherit;text-align:center;cursor:pointer}
+.theme-tile:hover{background:var(--bg-input)}
+.theme-tile:focus-visible,.theme-kind:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* The theme as it is: its own ground, its own ink, its own accent. */
+.theme-look{display:grid;place-content:center;gap:6px;justify-items:center;height:60px;border-radius:11px;border:1px solid color-mix(in srgb,var(--text-primary,#fff) 14%,transparent);background:linear-gradient(135deg,var(--theme-bg-1),var(--theme-bg-2));color:var(--theme-text)}
+.theme-look b{font-size:15px;line-height:1;font-weight:700}
+.theme-look i{width:30px;height:6px;border-radius:999px;background:var(--theme-accent)}
+.theme-name{font-size:12.5px;line-height:1.25;font-weight:600;overflow-wrap:anywhere}
+.theme-tile small{font-size:12px;line-height:1;color:var(--text-muted)}
+.theme-tile[aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.theme-tile[aria-pressed=true] .theme-name::before{content:"✓ ";color:var(--accent-light,var(--accent))}
 .theme-empty{padding:16px;border-radius:12px;background:var(--bg-input);border:1px dashed var(--border);text-align:center;color:var(--text-muted);font-size:13px}
 
 /* Anon info card */
@@ -345,8 +312,6 @@ a.linked-item:hover{background:var(--bg-hover,var(--bg-card));transform:translat
 
 /* You, today (plan L43, 2026-10-31): the account home. What is live for you, what you were doing, your sites, your
    money and your numbers, then Settings. Rails scroll sideways on a phone (never hidden content), two columns from 760 px. */
-.page-header .info .greeting { font-size: 13px; font-weight: 600; color: var(--text-muted); margin-bottom: 2px; }
-.page-header .info .greeting:empty { display: none; }
 .page-header .info .badges:empty { display: none; }
 .td-settings-btn { flex: none; align-self: center; text-decoration: none; }
 
@@ -406,8 +371,8 @@ p.rc-quiet { margin: 0; color: var(--text-muted); }
 .td-sub { font-size: 12.5px; color: var(--text-muted); }
 .td-more { font-size: 13px; font-weight: 650; color: var(--accent-light); text-decoration: none; white-space: nowrap; }
 .td-more:hover { text-decoration: underline; }
-.td-pulse { width: 9px; height: 9px; border-radius: 50%; background: var(--live-red); box-shadow: 0 0 0 0 color-mix(in srgb, var(--live-red) 60%, transparent); animation: tdPulse 2s var(--ov-ease-out, ease-out) infinite; }
-@keyframes tdPulse { to { box-shadow: 0 0 0 8px transparent; } }
+/* A still dot: nothing on this page moves for ever (ask 152 §5). */
+.td-pulse { width: 9px; height: 9px; border-radius: 50%; background: var(--live-red); }
 .td-rail { display: grid; grid-auto-flow: column; gap: 12px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: thin; padding: 2px 2px 8px; margin: 0 -2px; }
 .td-rail > * { scroll-snap-align: start; }
 #td-live { grid-auto-columns: minmax(220px, 260px); }
@@ -421,31 +386,14 @@ p.rc-quiet { margin: 0; color: var(--text-muted); }
 .td-live-name { font-size: 14px; font-weight: 750; margin-top: 4px; }
 .td-live-title, .td-cont-t { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .td-live-title { font-size: 12.5px; color: var(--text-secondary); line-height: 1.35; }
-.td-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.td-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font: inherit; font-size: 13px; font-weight: 650; text-decoration: none; cursor: pointer; }
-.td-chip:hover, .td-chip:focus-visible { border-color: var(--accent); }
-.td-chip-hot { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 12%, var(--bg-card)); }
 .td-card, .td-box { border-radius: 14px; background: var(--bg-card); border: 1px solid var(--border); }
 .td-cont { display: grid; grid-template-rows: auto 1fr auto; gap: 8px; padding: 12px; min-height: 124px; color: var(--text); text-decoration: none; min-width: 0; }
-.td-cont:hover, .td-site:hover, .td-try:hover { border-color: var(--accent); }
+.td-cont:hover { border-color: var(--accent); }
 .td-cont-ic, .td-site-ic { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent-light); font-size: 14px; flex: none; }
 .td-cont-t { font-size: 13.5px; font-weight: 650; line-height: 1.35; }
 .td-cont-m { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .td-grid { display: grid; align-items: start; gap: 16px; }
 .td-box { display: grid; align-content: start; gap: 12px; padding: 16px; min-width: 0; }
-.td-sites { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.td-site { display: grid; justify-items: center; gap: 6px; padding: 10px 4px; border-radius: 12px; border: 1px solid transparent; color: var(--text); text-decoration: none; font-size: 12px; font-weight: 650; min-width: 0; }
-.td-site span:last-child { max-width: 100%; overflow-wrap: anywhere; text-align: center; line-height: 1.25; }
-.td-site .td-site-ic { width: 40px; height: 40px; border-radius: 12px; font-size: 16px; }
-.td-tries { display: grid; gap: 8px; }
-.td-tries::before { content: "Try next"; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); }
-.td-try { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 14px 8px 8px; border-radius: 12px; border: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 4%, transparent); color: var(--text); text-decoration: none; }
-/* Try next (Opus, 2026-11-11): a row you can tell is a door, the chevron at its end. */
-.td-try::after { content: ""; flex: none; width: 7px; height: 7px; margin-left: auto; border-top: 2px solid var(--text-muted); border-right: 2px solid var(--text-muted); transform: rotate(45deg); }
-.td-try:hover::after { border-color: var(--accent); }
-.td-try-t { display: grid; gap: 1px; min-width: 0; flex: 1; }
-.td-try-t b { font-size: 13.5px; }
-.td-try-t small { font-size: 12px; color: var(--text-muted); }
 .td-bal { display: flex; align-items: baseline; gap: 8px; }
 .td-bal b { font-size: 1.6rem; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .td-bal span:last-child { font-size: 13px; color: var(--text-secondary); font-weight: 600; }
@@ -453,33 +401,14 @@ p.rc-quiet { margin: 0; color: var(--text-muted); }
 .td-coin-v { background: radial-gradient(circle at 35% 35%, #bbf7d0, #22c55e 60%, #15803d); }
 .td-money-acts { display: flex; flex-wrap: wrap; gap: 8px; }
 .td-stuff { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding-top: 14px; border-top: 1px solid var(--border); }
-.td-stats { display: flex; flex-wrap: wrap; gap: 8px 22px; }
-.td-stats:empty { display: none; }
-.td-stat { display: inline-flex; align-items: baseline; gap: 6px; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13px; cursor: default; }
-button.td-stat { cursor: pointer; }
-button.td-stat:hover span { color: var(--accent-light); }
-.td-stat b { font-size: 1.05rem; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
-.td .recent-tools { margin-top: 0; }
 .settings-h { font-size: 1.05rem; font-weight: 800; margin: 0 0 12px; scroll-margin-top: 72px; }
 @media (min-width: 760px) {
     .td-grid { grid-template-columns: 1.25fr 1fr; }
 }
 @media (max-width: 600px) {
-    .td-sites { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .td-settings-btn { padding: 8px 10px; font-size: 0; gap: 0; }
     .td-settings-btn i { font-size: 16px; }
 }
-.recent-tools { margin-top: 14px; }
-.recent-tools h3 { font-size: 12px; font-weight: 700; color: var(--text-secondary); margin: 0 0 8px; display: flex; gap: 6px; align-items: center; }
-.recent-tools-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.recent-tool { padding: 6px 10px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); color: var(--text-secondary); font-size: 12px; font-weight: 600; text-decoration: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recent-tool:hover { border-color: var(--accent); color: var(--accent-light); }
-.recent-tools-status { margin: 6px 0 0; font-size: 12px; color: var(--text-secondary); }
-.recent-tools-status:empty { display: none; }
-.recent-tool-item { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; }
-.recent-tool-star { border: 0; background: none; color: var(--text-secondary); cursor: pointer; padding: 6px; font-size: 12px; border-radius: 999px; }
-.recent-tool-star[aria-pressed="true"] { color: var(--accent-light); }
-.recent-tool-star:hover, .recent-tool-star:focus-visible { color: var(--accent-light); }
 
 /* Machines (plan L34, my/machines.js): pair one, then each machine with its state, what it runs and its roles. */
 .mc-specs{grid-column:1/-1;margin:2px 0 0;font-size:.82rem;color:var(--text-muted);overflow-wrap:anywhere}
@@ -705,44 +634,8 @@ button.td-stat:hover span { color: var(--accent-light); }
     .qr-dialog { border-radius: 16px; }
 }
 
-/* ── You (11-07; the owner: "front-face the best stuff we have to offer … awesome design, desktop and mobile"). The hero
-   wears your profile colour (--me, set by today.js from your profile): your picture in a ring of it, your balances on
-   frosted glass, and seven one-tap actions. Then On OpenVibe now: what the sites themselves put forward. ── */
-.me { --me: var(--accent); position: relative; isolation: isolate; overflow: hidden; display: grid; gap: 22px; margin: 4px 0 30px; padding: 28px;
-  border-radius: 28px; border: 1px solid color-mix(in srgb, var(--me) 34%, var(--border));
-  background:
-    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--me) 30%, transparent) 0%, transparent 55%),
-    radial-gradient(90% 120% at 100% 100%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 60%),
-    var(--bg-card); }
-.me::after { content: ""; position: absolute; z-index: -1; right: -120px; top: -160px; width: 420px; height: 420px; border-radius: 50%; pointer-events: none;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--me) 38%, transparent), transparent); opacity: .7; }
-.me [hidden] { display: none !important; }
-.me-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px 28px; }
-.me-who { display: flex; align-items: center; gap: 20px; min-width: 0; flex: 1 1 320px; }
-.me-face { flex: none; padding: 4px; border-radius: 50%; background: conic-gradient(from 210deg, var(--me), color-mix(in srgb, var(--me) 30%, var(--accent)), var(--me)); box-shadow: 0 10px 30px color-mix(in srgb, var(--me) 35%, transparent); }
-.me-face .avatar { display: block; width: 96px; height: 96px; border-radius: 50%; object-fit: cover; border: 4px solid var(--bg-card); background: var(--bg-card); }
-/* Until profile.js sets its source the face is empty, not a broken image (12-10, UI note #454: src="" read as
-   "1 image did not load" while the page was still loading). It keeps its place, so nothing moves when it arrives. */
-.me-face .avatar:not([src]) { visibility: hidden; }
-.me .info { min-width: 0; flex: 1 1 auto; container-type: inline-size; }
-.me .greeting { font-size: 13px; font-weight: 700; letter-spacing: .04em; color: color-mix(in srgb, var(--me) 55%, var(--text-secondary)); margin-bottom: 2px; }
-.me .greeting:empty, .me .badges:empty { display: none; }
-/* A long name shrinks to fit its line (down to 20 px) before it breaks mid-word; --me-len is its longest word (profile.js). */
-.me h1 { margin: 0; font-size: max(20px, min(clamp(28px, 4.2vw, 42px), calc(100cqi / (var(--me-len, 9) * .58)))); line-height: 1.08; font-weight: 850; letter-spacing: -.025em; overflow-wrap: anywhere; }
-.me .subtitle { margin-top: 4px; font-size: 14px; color: var(--text-secondary); }
-.me .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.me-money { display: grid; gap: 8px; padding: 14px 18px; border-radius: 20px; min-width: 250px; flex: 0 1 auto;
-  background: color-mix(in srgb, var(--bg-primary, #0b0f1a) 42%, transparent); border: 1px solid color-mix(in srgb, var(--text-primary, #fff) 10%, transparent);
-  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
-.me-bals { display: grid; gap: 6px; color: var(--text); text-decoration: none; }
-.me-bal { display: flex; align-items: baseline; gap: 8px; }
-.me-bal b { font-size: 26px; font-weight: 850; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.me-bal small { font-size: 13px; font-weight: 650; color: var(--text-secondary); }
-.me-bals:hover b { color: var(--accent-light); }
-.me-last { margin: 0; font-size: 12.5px; color: var(--text-muted); }
-.me-tip { justify-self: start; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; color: var(--accent-light); text-decoration: none; }
-.me-tip:hover { text-decoration: underline; }
-.me-acts { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; }
+/* ── The top card's look is in my-frame.css (ask 152 §1); the actions under it follow here. ── */
+.me-acts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .me-acts:empty { display: none; }
 .me-act { --a: var(--accent); position: relative; display: grid; justify-items: center; gap: 8px; padding: 14px 6px 12px; border-radius: 18px; min-width: 0;
   background: color-mix(in srgb, var(--bg-primary, #0b0f1a) 38%, transparent); border: 1px solid color-mix(in srgb, var(--text-primary, #fff) 8%, transparent);
@@ -754,49 +647,10 @@ button.td-stat:hover span { color: var(--accent-light); }
 .me-act-t { max-width: 100%; font-size: 13px; font-weight: 700; letter-spacing: -.01em; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .me-act-n { position: absolute; top: 8px; right: calc(50% - 34px); min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--live-red, #ef4444); color: #fff; font-size: 12px; font-weight: 800; text-align: center; box-shadow: 0 0 0 3px var(--bg-card); }
 .me-act[data-tone="live"] { --a: #ef4444; } .me-act[data-tone="chat"] { --a: #22c55e; } .me-act[data-tone="vibe"] { --a: #a855f7; }
-.me-act[data-tone="files"] { --a: #3b82f6; } .me-act[data-tone="codes"] { --a: #f59e0b; } .me-act[data-tone="bell"] { --a: #06b6d4; }
-.me-act[data-tone="gear"] { --a: #94a3b8; } .me-act[data-tone="wallet"] { --a: #eab308; }
-.me .badges .badge { font-size: 12px; padding: 3px 10px; border-radius: 999px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
-.td-net { align-items: start; }
+.me-act[data-tone="files"] { --a: #3b82f6; }
 
-.td-net { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
-.td-net-card { gap: 6px; padding: 14px 14px 10px; }
-.td-net-h { display: flex; align-items: center; gap: 10px; padding-bottom: 6px; }
-.td-net-ht { display: grid; flex: 1; min-width: 0; }
-.td-net-ht b { font-size: 15px; font-weight: 800; }
-.td-net-ht small { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
-/* A quiet site says so as a small muted chip, not in italics (Opus, 2026-11-11). */
-.td-net-quiet { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; padding: 0 8px; vertical-align: 1px; border-radius: 999px; font-style: normal; font-size: 12px; color: var(--text-muted); background: color-mix(in srgb, var(--text-primary, #fff) 6%, transparent); }
-.td-net-quiet::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .6; }
-.td-net-card[data-site="media-hub"] .td-site-ic { color: #f472b6; background: color-mix(in srgb, #ec4899 16%, transparent); }
-.td-net-card[data-site="games"] .td-site-ic { color: #4ade80; background: color-mix(in srgb, #22c55e 16%, transparent); }
-.td-net-card[data-site="live"] .td-site-ic { color: #f87171; background: color-mix(in srgb, #ef4444 16%, transparent); }
-.td-net-list { list-style: none; margin: 0; padding: 0; display: grid; }
-.td-net-row { display: flex; align-items: center; gap: 12px; padding: 9px 6px; border-radius: 10px; color: var(--text); text-decoration: none; }
-.td-net-row:hover { background: color-mix(in srgb, var(--text-primary, #fff) 6%, transparent); }
-.td-net-list li + li .td-net-row { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); border-radius: 0; }
-.td-net-list li + li .td-net-row:hover { border-radius: 10px; }
-.td-net-i { flex: none; width: 22px; font-size: 15px; font-weight: 850; color: var(--text-muted); text-align: center; font-variant-numeric: tabular-nums; }
-.td-net-thumb { flex: none; width: 64px; height: 36px; border-radius: 8px; object-fit: cover; background: color-mix(in srgb, var(--text-primary, #fff) 6%, transparent); }
-.td-net-list li:first-child .td-net-i { color: var(--accent-light); }
-.td-net-t { display: grid; min-width: 0; }
-/* Titles take two lines before they are cut (rule names-are-never-cut). */
-.td-net-t b { font-size: 14px; font-weight: 650; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.td-net-t small { font-size: 12px; color: var(--text-muted); }
-.td-nums .td-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }
-.td-nums .td-stat { display: grid; justify-items: start; gap: 2px; padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--text-primary, #fff) 4%, transparent); text-align: left; }
-.td-nums .td-stat b { font-size: 1.5rem; }
 @media (min-width: 760px) { .td-grid { grid-template-columns: 1.4fr 1fr; } }
-@media (max-width: 860px) { .me-acts { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 600px) {
-  .me { padding: 20px 16px 16px; border-radius: 24px; gap: 18px; margin-bottom: 22px; }
-  .me-who { gap: 14px; flex-basis: 100%; }
-  .me-face .avatar { width: 72px; height: 72px; border-width: 3px; }
-  .me-money { flex: 1 1 100%; min-width: 0; grid-template-columns: 1fr auto; align-items: center; padding: 12px 14px; }
-  .me-bals { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-column: 1 / -1; }
-  .me-bal { flex-wrap: wrap; gap: 0 6px; }
-  .me-bal b { font-size: 21px; }
-  .me-bal small { flex-basis: 100%; margin-left: 22px; }
   .me-acts { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
   .me-act { padding: 12px 0 10px; border-radius: 16px; }
   .me-act-ic { width: 40px; height: 40px; font-size: 16px; }
@@ -807,17 +661,6 @@ button.td-stat:hover span { color: var(--accent-light); }
 }
 html[data-ov-motion=off] .me-act:hover{transform: none}
 
-/* Your status beside your name: the same dot as the bar's, one tap to change it. */
-.me-status { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; margin-top: 10px; padding: 0 12px 0 10px; border-radius: 999px; cursor: pointer;
-  border: 1px solid color-mix(in srgb, var(--text-primary, #fff) 12%, transparent); background: color-mix(in srgb, var(--bg-primary, #0b0f1a) 40%, transparent);
-  color: var(--text); font: inherit; font-size: 13px; font-weight: 650; }
-.me-status:hover { border-color: color-mix(in srgb, var(--me) 55%, transparent); }
-.me-status i { width: 10px; height: 10px; border-radius: 50%; background: #22c55e; flex: none; }
-.me-status[data-state="away"] i { background: #f59e0b; }
-.me-status[data-state="dnd"] i, .me-status[data-state="live"] i { background: #ef4444; }
-.me-status[data-state="invisible"] i, .me-status[data-state="offline"] i { background: transparent; box-shadow: inset 0 0 0 2px #94a3b8; }
-.me-status small { font-size: 12px; font-weight: 600; color: var(--text-muted); }
-.me-status small::before { content: "·"; margin-right: 6px; }
 
 /* Your public page: its places to show, as a group of checkboxes under a field name like the others. */
 .pp-places{border:0;padding:0;margin:0 0 14px;min-width:0}
@@ -825,6 +668,8 @@ html[data-ov-motion=off] .me-act:hover{transform: none}
 .pp-places-row{display:flex;flex-wrap:wrap;gap:10px 18px}
 .pp-places-row .data-check{align-items:center}
 .pp-places-row .data-check input{margin-top:0}
+.data-check input[type=checkbox]:not(.ovk-switch){width:20px;height:20px;margin-top:0}   /* width:auto squeezed the shared box to an oval */
+#avatar-msg:not(:empty){margin-top:8px}
 #public-page-card > p.muted{margin-bottom:16px}
 
 /* Signed out on openvibe.my (public/js/my/profile.js showSignedOutHub): what the page is, one way in, what is inside. */
@@ -933,7 +778,7 @@ body.my-machines-open { padding-bottom: max(112px, calc(100vh - 90px)); }
 /* openvibe.link/machines: server/link/routes.js serves this page with body.link-hub, and it is the Machines hub alone.
    The account home, the email card and the settings tabs stay on openvibe.network/my; nothing scrolls, and the
    section's heading is the page's h1. An anonymous session still sees its own notice in place of the machines. */
-.link-hub :is(#page-header, #needs-you, #receipts, #me-acts, #me-agents, #today, #setup-fold, #account-emails-card, #settings, .section-tabs) { display: none !important; }
+.link-hub :is(#page-header, #needs-you, #receipts, #me-acts, #me-agents, #today, #setup-fold, #account-emails-card, #settings, .myf-tabs, .myf-anon, .myf-parts, .myf-back) { display: none !important; }
 .link-hub .settings { display: block; }
 .link-hub .settings > .section:not(#sec-machines, #sec-anon.active) { display: none; }
 .link-hub #sec-machines { display: block; }
@@ -1193,3 +1038,62 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 /* "I'm ShimmeryMushroom" on one line here too, until name-cards.css says so itself (login.css has the same, and why). */
 .made-up .ovnc .ovnc-go{min-width:0;padding-inline:14px;white-space:nowrap;overflow-wrap:normal}
 @container (max-width:719.98px){.made-up .ovnc .ovnc-say{flex:none;justify-content:center;width:44px;padding:0;gap:0;font-size:0}.made-up .ovnc .ovnc-say>*{font-size:18px}}
+
+/* Sign in on your phone (my.html #td-phone): one quiet line and one button, first in the grid on a phone. On a computer
+   it stands beside Your sites (the grid's other boxes keep the full width); alone when Your sites is not drawn. */
+.td-phone { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
+.td-phone-t { flex: 1 1 240px; min-width: 0; }
+.td-phone h2 { margin: 0; font-size: 1.05rem; font-weight: 800; letter-spacing: -.01em; }
+.td-phone p { margin: 4px 0 0; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
+.td-phone-go { flex: none; min-height: 44px; }
+@media (min-width: 760px) {
+    .td-grid:has(> .td-phone:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); }
+    .td-grid:has(> .td-phone:not([hidden])) > .td-box { grid-column: 1 / -1; }
+    /* The code larger where there is room: the camera finds it from further away. */
+    .qr-dialog { --qr-tile: 280px; }
+    .qr-grid { grid-template-columns: minmax(0, 320px) minmax(0, 1fr); }
+}
+.qr-tile { width: var(--qr-tile, 232px); height: var(--qr-tile, 232px); }
+.qr-code { width: calc(var(--qr-tile, 232px) - 40px); height: calc(var(--qr-tile, 232px) - 40px); }
+.qr-bar { width: var(--qr-tile, 232px); }
+
+/* A part's look (ask 152 §3, 2027-01-02). Sign-in and security's authenticator and passkeys are cards like the others
+   (my/mfa.js, my/passkeys.js): one plain line of what it is for, its state, labels above full-width fields. */
+.sec-what { margin: -4px 0 8px; }
+.card .sec-state { margin: 0 0 4px; color: var(--text); font-weight: 650; }
+.card .sec-state:empty { display: none; }
+.sec-form { margin-top: 8px; }
+.sec-form .form-field { margin-bottom: 12px; }
+.card .sec-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 10px 0 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.mfa-qr { display: block; width: 180px; height: 180px; margin: 8px 0; border-radius: 12px; }
+.mfa-key { overflow-wrap: anywhere; }
+#passkey-recovery pre, #mfa-settings pre { overflow-x: auto; }
+/* A phone where a phone is meant (Sign in on another device, a phone's session): the glyph set has a telephone handset
+   only, which read as "call". Drawn in the text colour at the size of the text around it. */
+.my-i-phone { position: relative; display: inline-block; box-sizing: border-box; width: .62em; height: 1em; border: .11em solid currentColor; border-radius: .17em; vertical-align: -.14em; }
+.my-i-phone::after { content: ""; position: absolute; left: 50%; bottom: .09em; width: .24em; height: .09em; margin-left: -.12em; border-radius: .05em; background: currentColor; }
+.my-out-ic .my-i-phone { width: .62em; height: 1em; }   /* the signed-out list sizes its glyphs as squares */
+.session-row .svc-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); }
+.session-row .svc-icon i[data-ov-icon] { width: 22px; height: 22px; }
+/* The buttons of one row have one height: 44 px, as the targets on a phone are (the sessions' Revoke, a row of two). */
+.settings .btn, .settings .ovk-btn, .settings label.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; box-sizing: border-box; }
+/* …and a hidden one stays hidden (Withdraw my confirmation, the username's Try again and Sign in again showed always). */
+.settings .btn[hidden], .settings .ovk-btn[hidden] { display: none; }
+.settings .btn-row { flex-wrap: wrap; align-items: center; }
+.settings .btn i[data-ov-icon] { width: 16px; height: 16px; }
+/* A row's second line that tells the part's state now (my/frame.js myRowState). */
+.myf-row small.is-state { color: var(--text); }
+/* Email addresses: the main address first, then every address the account keeps. */
+.my-email-main { margin: 12px 0 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.allowed-note { margin: -4px 0 8px; }
+/* One line, the rest behind a "?" (ask 152 §3): Privacy, AI, Uncensored AI and Your data. The line is the summary, so
+   the whole line opens it (44 px on touch); what explains waits inside. Works without a script. */
+.my-why { margin: 0 0 12px; }
+.my-why > summary { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; list-style: none; font-size: 13px; line-height: 1.6; color: var(--text-secondary); border-radius: 8px; }
+.my-why > summary::-webkit-details-marker { display: none; }
+.my-why > summary > span { flex: 1; min-width: 0; }
+.my-why > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.my-q { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 1px solid var(--border); border-radius: 50%; font-size: 12px; font-weight: 700; color: var(--text-secondary); }
+.my-why > summary:hover .my-q, .my-why[open] .my-q { border-color: var(--accent); color: var(--accent); }
+.card .my-why > p { margin: 6px 30px 0 0; }
+@media (pointer: coarse) { .my-why > summary { min-height: 44px; align-items: center; } }

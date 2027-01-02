@@ -545,6 +545,9 @@ const qrSignin = require('./auth/qr-signin').createQrSignin({
     db, config, privateKey, signToken: authRoutes.signToken, requireAuth, notifications: notificationService,
 });
 app.locals.qrSignin = qrSignin;
+const qrPageSignin = require('./auth/qr-page-signin').createQrPageSignin({
+    db, config, privateKey, signToken: authRoutes.signToken, requireAuth, notifications: notificationService,
+});
 // The moderation audit log for staff (staff.moderation.logs): server/admin/moderation-audit.js.
 app.use('/api/v1/staff/moderation-audit', requireAuth, moderationAudit.router());
 // The OpenVibe exit's abuse log, for staff who handle abuse only (server/link/exit.js staffRouter).
@@ -1003,6 +1006,8 @@ app.get('/api/v1/viewer', rateLimit({ windowMs: 60_000, max: 240 }), authRoutes.
 // per-address limit is the auth limiter's shape (30 failures / 15 min); successful polls do not spend it.
 if (qrSignin.enabled) {
     app.use('/auth/qr/', rateLimit({ windowMs: 15 * 60_000, max: 30, skipSuccessfulRequests: true }));
+    // The sign-in page's code (server/auth/qr-page-signin.js), its own switch on top of this one.
+    if (qrPageSignin.enabled) app.use('/auth/qr/page', qrPageSignin.router);
     app.use('/auth/qr', qrSignin.router);
     app.get(['/q', '/q/'], qrSignin.page);
 }
@@ -1574,7 +1579,7 @@ app.get(['/login', '/forgot-password', '/reset-password'], async (req, res, next
         // Only the sign-in view carries the buttons: /forgot-password and /reset-password are the same file, and a
         // reset page that says "sign in with Google" would be a trap.
         const providersPage = require('./auth/providers/page');
-        const { html } = await providersPage.signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: req.path === '/login', path: req.path, returnTo: req.path === '/login' ? providersPage.loginReturnTarget(req.originalUrl) : '', url: req.originalUrl });
+        const { html } = await providersPage.signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: req.path === '/login', path: req.path, returnTo: req.path === '/login' ? providersPage.loginReturnTarget(req.originalUrl) : '', url: req.originalUrl, phone: qrPageSignin.enabled });
         // A minute of shared caching: the provider list changes only when the owner sets a key, and the page stays
         // indexable (no private, no no-store).
         res.type('html').set('Cache-Control', cache.htmlHeaders({ maxAge: 60 })).send(html);

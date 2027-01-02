@@ -19,13 +19,13 @@ const OV_NAV_AUTH = MY_HOST ? {
 // also renders /machines there), and Network's own pages everywhere else. Never the shared fallback: that is
 // Home, My Account, Themes on every host (the owner, 2026-11-12).
 const OV_PAGE_LINKS = MY_HOST
-    ? [{"label":"My Account","href":"/"},{"label":"Profile","href":"/profile"},{"label":"Themes","href":"/themes"},{"label":"Security","href":"/security"}]
+    ? [{"label":"My Account","href":"/"}]
     : location.hostname.replace(/^www\./, '') === 'openvibe.link'
         ? [{"label":"Link","href":"/","icon":"fa-desktop","featured":true},{"label":"Machines","href":"/machines","icon":"fa-laptop"},{"label":"Network","href":"https://openvibe.network/"},{"label":"My Account","href":"https://openvibe.my/"}]
         : [{"label":"Network","href":"/"},{"label":"Link","href":"https://openvibe.link/","icon":"fa-desktop","featured":true},{"label":"My Account","href":"https://openvibe.my/"},{"label":"Wallet","href":"/wallet"},{"label":"Themes","href":"/themes"}];
 
-// /my#delete is the return target of the re-authentication path (and a deep link): it opens the accounts
-// section and puts the cursor in the delete confirmation field. Read before core.js rewrites the hash.
+// /my#delete is the return target of the re-authentication path (and a deep link): it opens Account › Your data
+// and puts the cursor in the delete confirmation field. Read before core.js rewrites the hash.
 const OV_DELETE_DEEP_LINK = window.location.hash === '#delete';
 /** Seconds left in the 10-minute fresh sign-in window, from the token's auth_time (OIDC; readable, not secret). */
 function freshSignInLeft() {
@@ -73,12 +73,13 @@ function showSignedOutHub() {
         ['fa-table-cells', 'Your sites', 'Every OpenVibe site you use, and what is new on each.'],
         ['fa-chart-simple', 'Your numbers', 'What you made, watched and earned, counted.'],
         ['fa-gear', 'Settings', 'Your profile, your look, your sign-ins, your privacy and your data.'],
-        ['fa-mobile-screen', 'Sign in on another device', 'A code to scan: no password to type on a phone or a TV.'],
+        ['my-i-phone', 'Sign in on another device', 'A code to scan: no password to type on a phone or a TV.'],
     ].forEach(([icon, title, says]) => {
         const li = el('li');
         // The tile is a wrapper: the glyph kit draws an svg as big as its <i>, so the <i> stays icon-sized.
         const tile = el('span', 'my-out-ic');
-        const i = el('i', `fa-solid ${icon}`);
+        // A phone is drawn as a phone (my.css .my-i-phone): the glyph set's phone is a telephone handset.
+        const i = el('i', icon.startsWith('fa-') ? `fa-solid ${icon}` : icon);
         i.setAttribute('aria-hidden', 'true');
         tile.append(i);
         const words = el('span', 'my-out-t');
@@ -148,22 +149,24 @@ async function loadUser() {
             startUsernameEditor(data.user);
             myPageReads = Promise.allSettled([
                 loadStanding(),
-                loadThemes(), loadThemeSubmissions(),
+                // What the top card, Home and the page's look need. Every part reads its own when it first opens
+                // (my/core.js MY_PART_READS, ask 152 §7): they all went at first paint, whichever tab was open.
+                loadThemes(),
                 loadAccounts(),
-                renderExport(), renderDeletion(),
-                loadConsent(),
-                loadLabelPrefs(),
-                loadNotifPrefs(), loadQuietHours(), loadTopicFollows(),
-                loadLinked(),
-                loadSignInMethods(),
-                loadCodePlaces(),
+                loadTopicFollows(),
                 loadAnonInfo(),
                 loadEmailStatus(),
-                loadRecentTools(),
             ]);
             // Security's cards read when that section is shown (security.js loadSecuritySection), not with all of the
             // above. Opened already (the address named it, or a tap before this account answered): start it now.
             if (document.getElementById('sec-security')?.classList?.contains('active')) loadSecuritySection();
+            // The same for the part that is open now (its reads waited for this account): on openvibe.my the tabs' open
+            // row (Home has none), on openvibe.link's hub its one section.
+            const framed = typeof myOn === 'function' && myOn();
+            const openRow = framed ? [...document.querySelectorAll('.myf-row.active[data-part]')][0] : null;
+            const openSec = framed ? null : [...document.querySelectorAll('.section')].find((sec) => sec.classList.contains('active'));
+            const openPart = openRow ? openRow.dataset.part : openSec ? openSec.id.slice(4) : '';
+            if (openPart && typeof partReads === 'function') partReads(openPart);
 
             // Init navbar
             OpenVibeNavbar.init({ service: 'network', notificationsRealtime: true, token: authToken, user: currentUser, menu: OV_WALLET_MENU, links: OV_PAGE_LINKS, ...OV_NAV_AUTH });
@@ -231,10 +234,6 @@ function markName(el, p) {
 }
 
 function renderHeader(user) {
-    const avatar = document.getElementById('user-avatar');
-    const fallback = avatarPlaceholder(user, 96);
-    avatar.src = avatarSrc(user, 96);
-    avatar.onerror = () => { avatar.src = fallback; };
     const nameEl = document.getElementById('user-name');
     nameEl.textContent = usernameInput.label(user);
     markName(nameEl, user);
@@ -252,7 +251,9 @@ function renderHeader(user) {
     // The hero wears your profile colour, and its actions know whether you stream (today.js may have drawn them first).
     const hero = document.getElementById('page-header');
     if (hero && /^#[0-9a-f]{6}$/i.test(String(user.profile_color || ''))) hero.style.setProperty('--me', user.profile_color);
-    if (typeof renderActions === 'function') renderActions(globalThis.__tdUnread || null);
+    if (typeof renderActions === 'function') renderActions();
+    // The picture (the bar's own), the counts, the items and Public page: my/card.js.
+    if (typeof meCard === 'function') meCard(user);
 }
 
 function renderUsernameLinks(user) {
@@ -276,7 +277,9 @@ function mergeProfileResponse(user) {
 }
 
 function renderProfile(user) {
-    document.getElementById('pf-bio').value = user.bio || '';
+    // One bio (ask 152 §4): the one your public page shows (its own, or else the profile's), saved as both.
+    const bio = document.getElementById('pf-bio');
+    bio.value = bio.dataset.saved = String(user.public_page_bio || user.bio || '');
     document.getElementById('pf-email').value = user.email || '';
     document.getElementById('pf-color').value = user.profile_color || '#8b5cf6';
     const pub = document.getElementById('pf-public');
@@ -286,17 +289,17 @@ function renderProfile(user) {
     const listed = document.getElementById('pf-online-listed');
     if (listed) { listed.checked = Number(user.online_listed) === 1; listed.disabled = !!user.is_anon; }
     renderUsernameLinks(user);
-    const pageBio = document.getElementById('public-page-bio');
-    if (pageBio) {
+    if (typeof myRowStates === 'function') myRowStates(user);
+    const pageLinks = document.getElementById('public-page-links');
+    if (pageLinks) {
         const unavailable = !!user.is_anon;
-        pageBio.value = user.public_page_bio || '';
         let links = []; try { links = typeof user.public_page_links === 'string' ? JSON.parse(user.public_page_links) : (user.public_page_links || []); } catch {}
         document.getElementById('public-page-links').value = (Array.isArray(links) ? links : []).map(x => `${x.label} | ${x.url}`).join('\n');
         let places = {}; try { places = typeof user.public_page_places === 'string' ? JSON.parse(user.public_page_places) : (user.public_page_places || {}); } catch {}
         for (const key of ['live', 'media', 'space', 'community']) document.getElementById(`public-place-${key}`).checked = places[key] !== false;
-        for (const id of ['public-page-bio', 'public-page-links', 'public-place-live', 'public-place-media', 'public-place-space', 'public-place-community', 'public-page-preview-toggle', 'public-page-save']) document.getElementById(id).disabled = unavailable;
+        for (const id of ['public-page-links', 'public-place-live', 'public-place-media', 'public-place-space', 'public-place-community', 'public-page-preview-toggle', 'public-page-save']) document.getElementById(id).disabled = unavailable;
+        // The featured video's choices are read when Your details opens (my/core.js MY_PART_READS).
         if (unavailable) document.getElementById('public-page-msg').textContent = 'Sign in to edit your public page.';
-        else loadFeaturedChoices();
     }
     if (!user.is_anon) {
         document.getElementById('pf-bio').disabled = false;
@@ -305,7 +308,7 @@ function renderProfile(user) {
         const emailHint = document.getElementById('pf-email-hint');
         if (emailHint) emailHint.textContent = DEFAULT_EMAIL_HINT;
         const saveButton = document.querySelector('#profile-form .btn-primary');
-        if (saveButton) saveButton.textContent = 'Save Changes';
+        if (saveButton) saveButton.textContent = 'Save profile';
     }
 }
 
@@ -349,7 +352,7 @@ function renderAccountId(user) {
             share.disabled = false;
         });
     }
-    const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) { prev.src = avatarSrc(currentUser, 96); prev.onerror = () => { prev.src = avatarPlaceholder(currentUser, 96); }; } };
+    const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) meFace(prev, currentUser); };
     const refreshSavedAccountPhoto = (url) => {
         try {
             const all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
@@ -512,28 +515,56 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
         // refuses it if another tab has switched this browser to someone else since.
         if (!myPageAccount) return alert('Your account is still loading. Try again in a moment.');
         // Bio and privacy edits never write an identity, even when an older tab saves last.
-        // Email goes only when it was changed here: emptied, it takes the address out (email is optional; an empty field
-        // used to keep the old one), and a field this page never touched leaves an address added elsewhere alone.
-        const typed = document.getElementById('pf-email').value.trim();
+        // The bio goes only when it was changed here, as the profile's and the public page's one (the page had a second
+        // field for it): a longer bio from before stays as it is while the colour or a switch is saved.
+        const bioField = document.getElementById('pf-bio');
+        const bio = bioField.value.trim();
+        const saved = bioField.dataset ? bioField.dataset.saved : undefined;
+        const bioChanged = saved === undefined || bio !== String(saved).trim();
         const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({
             expect_user_id: myPageAccount.userId,
-            bio: document.getElementById('pf-bio').value,
-            email: typed === String(currentUser?.email || '') ? undefined : typed,
+            ...(bioChanged ? { bio, public_page_bio: bio } : {}),
             profile_color: document.getElementById('pf-color').value,
             profile_public: document.getElementById('pf-public').checked,
             // undefined (a page from before the switch) leaves the choice as it is.
             online_listed: document.getElementById('pf-online-listed')?.checked,
         })});
+        if (bioChanged && bioField.dataset) bioField.dataset.saved = bio;
         mergeProfileResponse(data.user);
         renderHeader(currentUser);
-        if (typeof loadEmailStatus === 'function') loadEmailStatus();
-        if (data.email_suggestion) profileEmailCheck.show({ ok: true, suggestion: data.email_suggestion });
+        if (typeof myRowStates === 'function') myRowStates(currentUser);
         alert('Profile updated!');
     } catch (err) {
-        if (/^email\./.test(err.code || '')) { profileEmailCheck.show(err.data); document.getElementById('pf-email').focus(); return; }
         if (err.code === 'auth.sign_in_again' && window.OpenVibeReauth) { if (confirm(err.message + ' Sign in now?')) window.OpenVibeReauth.go('/my#profile'); return; }
         alert('Error: ' + err.message);
     }
+});
+
+// The main address (Account › Email addresses; it stood in Edit Profile too). It goes only when it was changed here:
+// emptied, it takes the address out (email is optional; an empty field used to keep the old one), and a field this page
+// never touched leaves an address added elsewhere alone.
+document.getElementById('primary-email-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (isAnonSession()) return;
+    if (!myPageAccount) return alert('Your account is still loading. Try again in a moment.');
+    const button = document.getElementById('pf-email-save');
+    const typed = document.getElementById('pf-email').value.trim();
+    if (typed === String(currentUser?.email || '')) return;
+    if (button) button.disabled = true;
+    try {
+        const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ expect_user_id: myPageAccount.userId, email: typed }) });
+        mergeProfileResponse(data.user);
+        renderHeader(currentUser);
+        if (typeof myRowStates === 'function') myRowStates(currentUser);
+        if (typeof loadEmailStatus === 'function') loadEmailStatus();
+        if (typeof loadEmails === 'function') loadEmails();
+        if (data.email_suggestion) profileEmailCheck.show({ ok: true, suggestion: data.email_suggestion });
+        alert(typed ? 'Your main address is saved.' : 'The address is out of your account.');
+    } catch (err) {
+        if (/^email\./.test(err.code || '')) { profileEmailCheck.show(err.data); document.getElementById('pf-email').focus(); return; }
+        if (err.code === 'auth.sign_in_again' && window.OpenVibeReauth) { if (confirm(err.message + ' Sign in now?')) window.OpenVibeReauth.go('/my#emails'); return; }
+        alert('Error: ' + err.message);
+    } finally { if (button) button.disabled = false; }
 });
 
 // Featured video (plan 196): your own public videos and clips to pin first on your page. Hidden while it is off.
@@ -560,7 +591,7 @@ async function loadFeaturedChoices() {
         const box = document.getElementById('public-page-preview'); box.hidden = false;
         box.replaceChildren();
         const h = document.createElement('h4'); h.textContent = (currentUser && usernameInput.label(currentUser)) || 'Your name'; box.append(h);
-        const bio = document.createElement('p'); bio.textContent = document.getElementById('public-page-bio').value; box.append(bio);
+        const bio = document.createElement('p'); bio.textContent = document.getElementById('pf-bio').value; box.append(bio);
         for (const row of document.getElementById('public-page-links').value.split('\n').filter(Boolean)) { const a = document.createElement('p'); a.textContent = row; box.append(a); }
     };
     document.getElementById('public-page-preview-toggle').addEventListener('click', preview);
@@ -575,7 +606,7 @@ async function loadFeaturedChoices() {
         const pin = document.getElementById('public-page-featured-field').hidden || featured.value === featured.dataset.saved ? null : featured.value;
         save.disabled = true; msg.textContent = 'Saving…';
         try {
-            const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ public_page_bio: document.getElementById('public-page-bio').value, public_page_links: links, public_page_places: places,
+            const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ public_page_links: links, public_page_places: places,
                 ...(pin === null ? {} : { public_page_featured: pin }) }) });
             if (pin !== null) featured.dataset.saved = pin;
             mergeProfileResponse(data.user); msg.textContent = 'Your public page is saved.'; preview();
@@ -602,12 +633,14 @@ function loadAccounts() {
                 <div class="meta">${a.is_anon ? 'Anonymous #' + (a.anon_number || '?') : '@' + esc(username)}</div>
             </div>
             <div class="actions">
-                ${String(a.id) !== String(activeId) ? `<button class="btn btn-outline" onclick="switchAccount('${a.id}')">Switch</button>` : '<span style="font-size:11px;color:var(--success-text, var(--success));font-weight:600">Active</span>'}
+                ${String(a.id) !== String(activeId) ? `<button class="btn btn-outline" onclick="switchAccount('${a.id}')">Switch</button>` : '<span style="font-size:12px;color:var(--success-text, var(--success));font-weight:600">Active</span>'}
                 ${String(a.id) !== String(activeId) ? `<button class="btn btn-danger" onclick="removeAccount('${a.id}')"><i class="fa-solid fa-xmark"></i></button>` : ''}
             </div>
         </div>
     `;
     }).join('');
+    // Its row says how many are here (the list is this browser's own: no read).
+    if (typeof myRowState === 'function') myRowState('accounts', accounts.length > 1 ? `${accounts.length} accounts on this device` : accounts.length === 1 ? 'Only this account here' : '');
 }
 
 // ── Your data (ADR-033): the export job (each service adds its part; ready within 30 minutes, kept 7 days) and
@@ -630,7 +663,7 @@ async function renderExport() {
     if (!body || !currentUser) return;
     clearTimeout(exportPoll);
     body.textContent = '';
-    if (currentUser.is_anon) { body.appendChild(ovEl('p', 'Guests have no account to export.')); return; }
+    if (currentUser.is_anon) { body.appendChild(ovEl('p', 'An anon has no account to export.')); return; }
     const r = await accountApi('/api/v1/account/export');
     const latest = ((r.body && r.body.exports) || [])[0];
     const row = ovEl('div', '', 'btn-row');
@@ -688,7 +721,7 @@ async function renderDeletion() {
     const body = document.getElementById('delete-body');
     if (!body || !currentUser) return;
     body.textContent = '';
-    if (currentUser.is_anon) { body.appendChild(ovEl('p', 'Guests have no account to delete.')); return; }
+    if (currentUser.is_anon) { body.appendChild(ovEl('p', 'An anon has no account to delete.')); return; }
     const r = await accountApi('/api/v1/account/deletion');
     const d = r.body && r.body.deletion;
     const row = ovEl('div', '', 'btn-row');
@@ -708,7 +741,7 @@ async function renderDeletion() {
         row.appendChild(keep); body.appendChild(row);
         return;
     }
-    body.appendChild(ovEl('p', 'Your account stays usable for 30 days after you ask, and you can keep it at any time before then. On the day, your account and what the OpenVibe services keep about you are erased; that cannot be undone.'));
+    // What deleting means is the card's own line (my.html #delete-card), with the rest behind its "?".
     const freshLeft = freshSignInLeft();
     const freshLine = ovEl('p', freshLeft > 0
         ? `You signed in again just now: you have about ${Math.max(1, Math.ceil(freshLeft / 60))} minute${Math.ceil(freshLeft / 60) === 1 ? '' : 's'} to confirm.`

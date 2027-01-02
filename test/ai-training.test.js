@@ -236,7 +236,8 @@ const row = async (id) => await db.prepare('SELECT ai_training_opt_out, ai_train
     const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'my.html'), 'utf8');
     assert.match(html, /<input type="checkbox" role="switch" class="ovk-switch" id="ai-training-use" [^>]*>\s*<span class="ovk-set-text">Use my public posts for AI training/);
     assert.match(html, /id="ai-training-note">[^<]+<a href="\/terms">Read the terms<\/a><\/small>/);
-    assert.ok(html.includes('<script src="/js/my/ai-training.js" defer></script>'));
+    // Its script loads with Account › Privacy (my/core.js MY_PART_SCRIPTS), and reads as it loads.
+    assert.ok(!html.includes('src="/js/my/ai-training.js"') && fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'core.js'), 'utf8').includes("data: { has: 'loadAiTraining', src: ['/js/my/ai-training.js'] }"));
     const script = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'ai-training.js'), 'utf8');
     assert.ok(script.includes("'/api/v1/me/ai-training'") && script.includes('expect_subject') && script.includes('if_revision'));
     const index = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');

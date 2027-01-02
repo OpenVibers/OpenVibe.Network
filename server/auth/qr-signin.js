@@ -89,6 +89,18 @@ function creatorOf(req) {
     return jti ? String(jti) : `tok:${sha256(req.token || '')}`;
 }
 
+/**
+ * The account hub (openvibe.my) asking for a signed-in person: its page calls this API across origins with the person's own
+ * token in the Authorization header and no cookies (public/js/my/core.js). Start, approve and deny only: the scanning device
+ * is always on Network's own /q page. 2027-01-01: the hub had moved to its own domain and was refused here, so nobody got a code.
+ */
+function fromMyHub(req, config) {
+    const hub = config.my && config.my.baseUrl;
+    if (!hub || !/^\/(?:start|[0-9A-Z]{26}\/(?:approve|deny))\/?$/i.test(req.path || '')) return false;
+    if (!/^Bearer \S/.test(String((req.headers && req.headers.authorization) || ''))) return false;
+    try { return new URL(req.headers.origin).origin === new URL(hub).origin; } catch { return false; }
+}
+
 /** A same-origin browser request. No Origin (curl, server-to-server) is allowed; a foreign one is not. */
 function sameOrigin(req, config) {
     const origin = req.headers && req.headers.origin;
@@ -120,13 +132,44 @@ function publicUser(user) {
     return { id: user.id, username: user.username, display_name: user.display_name || user.username, avatar_url: user.avatar_url || null };
 }
 
+/** The account a QR sign-in lands on: the survivor of a merge, or null when it is banned, deleted or gone. */
+async function signableUser(t, userId) {
+    const user = await t.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    if (!user || user.is_banned || user.deleted_at) return null;
+    const survivor = await accountAliases.effectiveUser(t, user);
+    return survivor && !survivor.is_banned && !survivor.deleted_at ? survivor : null;
+}
+
+/** An ordinary device session (the signToken a password sign-in uses) carrying `authTime`, or none when it is null:
+ *  a session made by a code is never itself a fresh sign-in. Its row names the device summary, never a UA or an IP. */
+async function deviceSession(t, { user, authTime, device, signToken, privateKey, config, now }) {
+    const token = signToken(user, privateKey, config, { authTime: authTime == null ? null : Number(authTime) });
+    await t.prepare('INSERT INTO user_sessions (user_id, session_token, device_name, expires_at) VALUES (?, ?, ?, ?)')
+        .run(user.id, crypto.randomUUID(), device || 'Device', new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString());
+    return token;
+}
+
+/** The usual "New sign-in" notice. The sign-in stands even if the notice cannot be stored. */
+async function noticeNewSignIn(notifications, userId, message, url) {
+    if (!notifications) return;
+    try {
+        await notifications.create({ user_id: userId, type: 'GENERIC', category: 'system', priority: 'high', title: 'New sign-in', message, service: 'network', url });
+    } catch { /* see above */ }
+}
+
+/** The QR of `url` as SVG, dark on a white tile whatever the theme (a scanner needs the contrast). */
+function qrSvgOf(url) {
+    return QRCode.toString(url, { type: 'svg', errorCorrectionLevel: 'M', margin: 2, width: 232, color: { dark: '#0d0d14', light: '#ffffff' } });
+}
+
 function createQrSignin({ db, config, privateKey, signToken, requireAuth, notifications = null, now = () => Date.now() }) {
     const router = express.Router();
     router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
-    // A browser POST must come from this Network origin, whatever first-party CORS would otherwise allow.
+    // A browser POST must come from this Network origin, whatever first-party CORS would otherwise allow. The source device's
+    // three (start, approve, deny) may also come from the account hub on its own domain (fromMyHub).
     router.use((req, res, next) => {
-        if (req.method === 'POST' && !sameOrigin(req, config)) return res.status(403).json({ error: 'origin not allowed' });
+        if (req.method === 'POST' && !sameOrigin(req, config) && !fromMyHub(req, config)) return res.status(403).json({ error: 'origin not allowed' });
         next();
     });
 
@@ -164,10 +207,7 @@ function createQrSignin({ db, config, privateKey, signToken, requireAuth, notifi
 
         let qrSvg;
         try {
-            qrSvg = await QRCode.toString(url.toString(), {
-                type: 'svg', errorCorrectionLevel: 'M', margin: 2, width: 232,
-                color: { dark: '#0d0d14', light: '#ffffff' },
-            });
+            qrSvg = await qrSvgOf(url.toString());
         } catch {
             return res.status(500).json({ error: 'qr_unavailable' });
         }
@@ -251,13 +291,8 @@ function createQrSignin({ db, config, privateKey, signToken, requireAuth, notifi
 
         // status === 'approved': exactly one poll may create the session.
         const result = await db.tx(async (t) => {
-            const user = await t.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
-            if (!user || user.is_banned || user.deleted_at) {
-                await t.prepare("UPDATE qr_signin_transfers SET status = 'denied' WHERE id = ? AND status = 'approved'").run(row.id);
-                return { denied: true };
-            }
-            const survivor = await accountAliases.effectiveUser(t, user);
-            if (!survivor || survivor.is_banned || survivor.deleted_at) {
+            const survivor = await signableUser(t, row.user_id);
+            if (!survivor) {
                 await t.prepare("UPDATE qr_signin_transfers SET status = 'denied' WHERE id = ? AND status = 'approved'").run(row.id);
                 return { denied: true };
             }
@@ -267,14 +302,7 @@ function createQrSignin({ db, config, privateKey, signToken, requireAuth, notifi
 
             // A QR-created session is not a fresh sign-in: inherit the source session's auth_time (or none),
             // so the owner's key/money check still require a real re-authentication.
-            const authTime = row.source_auth_time == null ? null : Number(row.source_auth_time);
-            const token = signToken(survivor, privateKey, config, { authTime });
-            // The device summary only: no raw User-Agent and no IP in the target's session row.
-            await t.prepare(`INSERT INTO user_sessions (user_id, session_token, device_name, expires_at)
-                VALUES (?, ?, ?, ?)`).run(
-                survivor.id, crypto.randomUUID(), row.device_summary || 'Device',
-                new Date(now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-            );
+            const token = await deviceSession(t, { user: survivor, authTime: row.source_auth_time, device: row.device_summary, signToken, privateKey, config, now: now() });
             return { token, user: survivor };
         });
 
@@ -290,20 +318,9 @@ function createQrSignin({ db, config, privateKey, signToken, requireAuth, notifi
         setSessionCookies(res, result.token);
         res.clearCookie(COOKIE, { path: COOKIE_PATH, sameSite: 'lax', secure: true, httpOnly: true });
         await audit(db, result.user.id, 'qr_signin_used', { transfer_id: row.id, device: row.device_summary || 'Device', outcome: 'used' });
-        if (notifications) {
-            try {
-                await notifications.create({
-                    user_id: result.user.id,
-                    type: 'GENERIC',
-                    category: 'system',
-                    priority: 'high',
-                    title: 'New sign-in',
-                    message: `${row.device_summary || 'Device'} signed in by QR from your other device. If this was not you, sign out everywhere and change your password.`,
-                    service: 'network',
-                    url: 'https://openvibe.network/my',
-                });
-            } catch { /* the sign-in stands even if the notice cannot be stored */ }
-        }
+        await noticeNewSignIn(notifications, result.user.id,
+            `${row.device_summary || 'Device'} signed in by QR from your other device. If this was not you, sign out everywhere and change your password.`,
+            'https://openvibe.network/my');
         res.json({ state: 'used', signed_in: true, user: publicUser(result.user) });
     });
 
@@ -382,7 +399,8 @@ async function sweep(db, { now = Date.now() } = {}) {
     const expired = new Date(now).toISOString();
     const transfers = (await db.prepare('DELETE FROM qr_signin_transfers WHERE expires_at < ?').run(expired)).changes;
     const starts = (await db.prepare("DELETE FROM qr_signin_starts WHERE created_at < datetime(ov_now(), '-2 hours')").run()).changes;
-    return transfers + starts;
+    const requests = (await db.prepare('DELETE FROM qr_page_requests WHERE expires_at < ?').run(expired)).changes;
+    return transfers + starts + requests;
 }
 
 /** The public /q page: static markup plus the shared look-boot script, never cached. */
@@ -400,6 +418,7 @@ function pageHandler(_req, res) {
 }
 
 module.exports = {
-    createQrSignin, sweep, enabled, pageHandler, deviceSummary, newUlid, sameOrigin, sameHash,
+    createQrSignin, sweep, enabled, pageHandler, deviceSummary, newUlid, sameOrigin, fromMyHub, sameHash,
+    signableUser, deviceSession, noticeNewSignIn, qrSvgOf, audit, CODE_RE,
     COOKIE, COOKIE_PATH, TTL_MS, MAX_LIVE, MAX_ATTEMPTS,
 };
