@@ -200,17 +200,13 @@ assert.match(FRAME_CSS, /@media \(min-width: 900px\) \{[\s\S]*\.settings \{ disp
     assert.ok(!tries.some((u) => /live|tools|games|design/.test(u)), 'none you already use');
     assert.strictEqual(p.ids['td-sites-h'].textContent, 'Your sites');
 
-    p.sandbox.renderMoney({ balance: 1240, vibes: 30 }, { transactions: [{ delta: 20, reason: 'quest:go-live', reason_text: 'for the quest Go live',
-        reason_subject: { name: 'Go live', url: 'https://openvibe.quest/quests/go-live' }, created_at: ago(90) }] });
+    p.sandbox.renderMoney({ balance: 1240, vibes: 30 });
     assert.deepStrictEqual([p.ids.coins.hidden, p.ids['td-coins'].textContent, p.ids['td-vibes'].textContent, p.ids['td-vibes-row'].hidden], [false, (1240).toLocaleString(), '30', false]);
-    assert.match(p.ids['td-money-last'].textContent, /^\+20 for the quest Go live · 1 h ago$/);
-    assert.strictEqual(p.ids['td-money-last'].all((c) => c.tagName === 'A')[0].href, 'https://openvibe.quest/quests/go-live', 'the reason links to the quest');
     // UI note #502 (12-11): at par (vibes_scale 2) 400 hundredths are 4.00 Vibes, as the bar shows them, never "400".
-    p.sandbox.renderMoney({ balance: 1240, vibes: 400, vibes_scale: 2 }, { transactions: [] });
+    p.sandbox.renderMoney({ balance: 1240, vibes: 400, vibes_scale: 2 });
     assert.strictEqual(p.ids['td-vibes'].textContent, (4).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-    p.sandbox.renderMoney({ balance: 1240 }, { transactions: [{ delta: 5, reason: 'nobody:declared-this', reason_site: 'OpenVibe.Fun', created_at: ago(90) }] });
-    assert.match(p.ids['td-money-last'].textContent, /^\+5 for something on OpenVibe.Fun · 1 h ago$/);
-    assert.doesNotMatch(p.ids['td-money-last'].textContent, /nobody|declared-this/);
+    // The top card (ask 152 §1): two plain numbers and Wallet, no last-transaction sentence and no Tip a creator.
+    assert.ok(!/td-money-last|me-tip|Tip a creator/.test(HTML), 'no last change and no Tip a creator in the card');
 
     p.sandbox.renderStuff({ following: 14 }, { total: 230 }, { nodes: [{ id: 1 }, { id: 2, revoked_at: 'x' }] });
     assert.match(p.ids['td-stuff-row'].textContent, /14following/);
@@ -447,7 +443,8 @@ assert.match(FRAME_CSS, /@media \(min-width: 900px\) \{[\s\S]*\.settings \{ disp
     p.sandbox.apiFetch = () => Promise.reject(Object.assign(new Error('down'), { status: 503 }));
     await p.sandbox.loadToday();
     assert.ok(/td-ready/.test(p.ids.today.className), 'drawn');
-    assert.ok(p.ids['td-greeting'] === undefined && /Good|Up late/.test(p.ids['user-greeting'].textContent), 'with a greeting');
+    assert.ok(!/user-greeting|Good afternoon/.test(HTML + SRC), 'no greeting above your name (ask 152)');
+    assert.ok(!/coins\/me\/history/.test(SRC), 'and no read for the last change it showed');
     assert.strictEqual(p.ids['me-agents'].hidden, false, 'and the Agents row, so the queue is still one tap away');
 
     console.log('my today: live follows, continue, your sites by your own use, money and numbers; empty blocks stay out; APIs down still draws');

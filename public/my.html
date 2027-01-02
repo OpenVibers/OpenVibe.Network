@@ -58,26 +58,28 @@
          An approval says what kind of act it is in plain words (plan HO1: publishing for others to see, sending
          something to someone, spending your money), which agent asked and in which thread; the agent's name is
          shown, never its id. Review opens the approval itself — the hub never approves with one tap. -->
+    <!-- The top card (ask 152 §1, my/card.js): who you are, your counts, your balances and what you wear, the same on every tab. -->
     <header class="me" id="page-header">
-        <div class="me-top">
-            <div class="me-who">
-                <span class="me-face"><img class="avatar" id="user-avatar" alt=""></span>
-                <div class="info">
-                    <div class="greeting" id="user-greeting"></div>
-                    <h1 id="user-name">Loading...</h1>
-                    <div class="subtitle" id="user-subtitle"></div>
-                    <div class="badges" id="user-badges"></div>
-                    <button type="button" class="me-status" id="me-status" hidden><i aria-hidden="true"></i><span data-me-status-t>Online</span><small>Change</small></button>
-                </div>
-            </div>
-            <div class="me-money" id="coins" hidden>
-                <a class="me-bals" href="/wallet" aria-label="Your balances: open the wallet">
-                    <span class="me-bal"><span class="td-coin" aria-hidden="true"></span><b id="td-coins">0</b><small>OpenCoins</small></span>
-                    <span class="me-bal" id="td-vibes-row" hidden><span class="td-coin td-coin-v" aria-hidden="true"></span><b id="td-vibes">0</b><small>Vibes</small></span>
-                </a>
-                <p class="me-last" id="td-money-last" hidden></p>
-                <a class="me-tip" href="https://openvibe.tips"><i class="fa-solid fa-hand-holding-heart" aria-hidden="true"></i> Tip a creator</a>
-            </div>
+        <a class="me-face" href="#avatar-card" aria-label="Change your picture"><img class="avatar" id="user-avatar" alt=""></a>
+        <div class="info">
+            <h1 id="user-name">Loading...</h1>
+            <div class="me-line"><span class="subtitle" id="user-subtitle"></span><span class="badges" id="user-badges"></span><a class="me-chip" id="me-standing" href="#standing" hidden></a></div>
+        </div>
+        <div class="me-sum">
+        <p class="me-nums" id="me-nums" hidden></p>
+        <p class="me-money" id="coins" hidden>
+            <span class="me-bal"><span class="td-coin" aria-hidden="true"></span><b id="td-coins">0</b> <small>OpenCoins</small></span>
+            <span class="me-bal" id="td-vibes-row" hidden><span class="td-coin td-coin-v" aria-hidden="true"></span><b id="td-vibes">0</b> <small>Vibes</small></span>
+            <a class="me-wallet" href="/wallet">Wallet</a>
+        </p>
+        </div>
+        <div class="me-wear" id="me-wear" aria-label="What you wear" aria-busy="true" data-my-account></div>
+        <div class="me-do">
+        <button type="button" class="me-status" id="me-status" hidden><i aria-hidden="true"></i><span data-me-status-t>Online</span><small>Change</small></button>
+        <div class="me-go" data-my-account>
+            <a class="ovk-btn ovk-btn--quiet" id="me-public" href="https://openvibe.network/">Public page</a>
+            <a class="ovk-btn ovk-btn--quiet" href="#details">Edit profile</a>
+        </div>
         </div>
     </header>
 
@@ -928,6 +930,7 @@
 <script src="/js/my/frame.js" defer></script>
 <script src="/js/my/tools.js" defer></script>
 <script src="/js/my/today.js" defer></script>
+<script src="/js/my/card.js" defer></script>
 <script src="/js/my/machines.js" defer></script>
 <script src="/js/my/spare.js" defer></script>
 <script src="/js/my/access.js" defer></script>

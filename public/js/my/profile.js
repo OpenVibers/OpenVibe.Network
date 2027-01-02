@@ -231,10 +231,6 @@ function markName(el, p) {
 }
 
 function renderHeader(user) {
-    const avatar = document.getElementById('user-avatar');
-    const fallback = avatarPlaceholder(user, 96);
-    avatar.src = avatarSrc(user, 96);
-    avatar.onerror = () => { avatar.src = fallback; };
     const nameEl = document.getElementById('user-name');
     nameEl.textContent = usernameInput.label(user);
     markName(nameEl, user);
@@ -253,6 +249,8 @@ function renderHeader(user) {
     const hero = document.getElementById('page-header');
     if (hero && /^#[0-9a-f]{6}$/i.test(String(user.profile_color || ''))) hero.style.setProperty('--me', user.profile_color);
     if (typeof renderActions === 'function') renderActions(globalThis.__tdUnread || null);
+    // The picture (the bar's own), the counts, the items and Public page: my/card.js.
+    if (typeof meCard === 'function') meCard(user);
 }
 
 function renderUsernameLinks(user) {
@@ -349,7 +347,7 @@ function renderAccountId(user) {
             share.disabled = false;
         });
     }
-    const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) { prev.src = avatarSrc(currentUser, 96); prev.onerror = () => { prev.src = avatarPlaceholder(currentUser, 96); }; } };
+    const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) meFace(prev, currentUser); };
     const refreshSavedAccountPhoto = (url) => {
         try {
             const all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
