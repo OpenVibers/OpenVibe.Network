@@ -741,7 +741,7 @@ async function renderDeletion() {
         row.appendChild(keep); body.appendChild(row);
         return;
     }
-    body.appendChild(ovEl('p', 'Your account stays usable for 30 days after you ask, and you can keep it at any time before then. On the day, your account and what the OpenVibe services keep about you are erased; that cannot be undone.'));
+    // What deleting means is the card's own line (my.html #delete-card), with the rest behind its "?".
     const freshLeft = freshSignInLeft();
     const freshLine = ovEl('p', freshLeft > 0
         ? `You signed in again just now: you have about ${Math.max(1, Math.ceil(freshLeft / 60))} minute${Math.ceil(freshLeft / 60) === 1 ? '' : 's'} to confirm.`

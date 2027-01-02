@@ -1075,6 +1075,8 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 .session-row .svc-icon i[data-ov-icon] { width: 22px; height: 22px; }
 /* The buttons of one row have one height: 44 px, as the targets on a phone are (the sessions' Revoke, a row of two). */
 .settings .btn, .settings .ovk-btn, .settings label.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; box-sizing: border-box; }
+/* …and a hidden one stays hidden (Withdraw my confirmation, the username's Try again and Sign in again showed always). */
+.settings .btn[hidden], .settings .ovk-btn[hidden] { display: none; }
 .settings .btn-row { flex-wrap: wrap; align-items: center; }
 .settings .btn i[data-ov-icon] { width: 16px; height: 16px; }
 /* A row's second line that tells the part's state now (my/frame.js myRowState). */
@@ -1082,3 +1084,14 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 /* Email addresses: the main address first, then every address the account keeps. */
 .my-email-main { margin: 12px 0 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
 .allowed-note { margin: -4px 0 8px; }
+/* One line, the rest behind a "?" (ask 152 §3): Privacy, AI, Uncensored AI and Your data. The line is the summary, so
+   the whole line opens it (44 px on touch); what explains waits inside. Works without a script. */
+.my-why { margin: 0 0 12px; }
+.my-why > summary { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; list-style: none; font-size: 13px; line-height: 1.6; color: var(--text-secondary); border-radius: 8px; }
+.my-why > summary::-webkit-details-marker { display: none; }
+.my-why > summary > span { flex: 1; min-width: 0; }
+.my-why > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.my-q { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 1px solid var(--border); border-radius: 50%; font-size: 12px; font-weight: 700; color: var(--text-secondary); }
+.my-why > summary:hover .my-q, .my-why[open] .my-q { border-color: var(--accent); color: var(--accent); }
+.card .my-why > p { margin: 6px 30px 0 0; }
+@media (pointer: coarse) { .my-why > summary { min-height: 44px; align-items: center; } }

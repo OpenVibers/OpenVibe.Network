@@ -308,6 +308,7 @@ function showSection(id, btn) {
     const run = () => {
         if (id === 'history' && typeof loadHistory === 'function') loadHistory();
         if (id === 'content' && typeof loadAdultSection === 'function') loadAdultSection();
+        if (id === 'themes' && typeof loadThemeList === 'function') loadThemeList();   // the 100 themes wait for Look
         if (id === 'approvals' && typeof loadApprovals === 'function') loadApprovals();
         if (id === 'machines' && typeof loadMachines === 'function') loadMachines();
         if (id === 'machines' && typeof loadSpare === 'function') loadSpare().catch(() => {});

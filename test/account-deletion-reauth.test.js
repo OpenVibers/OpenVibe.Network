@@ -106,7 +106,7 @@ assert.match(read('public/js/login.js'), /const avatarSrc = safeHttpUrl\(account
 assert.doesNotMatch(read('public/js/login.js'), /\/avatar\/u\/\$\{account\.subject_id\}/, 'no subject picture route in the chooser: it answers generic for private profiles');
 assert.match(profile, /again\.onclick = reauthForDeletion/, 'the 401 prompt signs in again through reauth');
 assert.doesNotMatch(profile, /again\.onclick = addAccount/, 'the old add_account path is gone: it reuses the session and the loop comes back');
-assert.match(profile, /Your account stays usable for 30 days after you ask, and you can keep it at any time before then/, 'the step says the account stays usable and can be kept');
+assert.match(read('public/my.html'), /id="delete-card">[\s\S]*?<summary><span>Your account stays usable for 30 days after you ask, and you can keep it until then\. After that it cannot be undone\.<\/span>/, 'the step says, in its one line, the account stays usable, can be kept, and then cannot be undone');
 assert.match(profile, /A fresh sign-in gives you 10 minutes to confirm/, 'the step states the 10-minute window');
 assert.match(profile, /window\.OpenVibeReauth\.go\('\/my#delete'\)/, 'a reauth return to the delete step');
 assert.match(profile, /OpenVibeDeletion\.showBanner\(s\.body\)/, 'the banner appears as soon as the deletion is scheduled');
