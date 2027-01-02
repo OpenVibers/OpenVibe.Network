@@ -1,12 +1,13 @@
 /* ════════════════════════════════════════════════════
    OpenVibe.Network — admin panel: the Routes tab (plan routes 12-22, R5). Where OpenVibe's connections to other sites
    go out from: each route with its live state, its pool of locations in order (drag to change it), Test, History,
-   and the pause a refusal sets, with Resume. Below them every location, with its On and Drain switches.
+   and the pause a refusal sets, with Resume. Below them every location, with its On and Drain switches. New route and
+   Edit open the form in ./route-form.js.
    The server is server/link/routing.js and ./routing-admin.js, mounted only while NETWORK_ROUTES is on: the tab stays
    out of the list until GET /api/v1/admin/routes answers. Every change sends the revision this page read; a change
    someone else made first is read again, never written over. Classic script; uses core.js's api(), esc() and toast().
    ════════════════════════════════════════════════════ */
-const RT = { routes: [], locations: [], tests: {}, history: {}, busy: false, timer: null };
+const RT = { routes: [], locations: [], tests: {}, history: {}, busy: false, timer: null, form: null };
 const RT_STRATEGY = { failover: 'In order: the next one only when one breaks', rolling: 'Takes turns on a schedule', nearest: 'The fastest one first',
     sticky: 'The same one for each key', spread: 'Shared out by weight' };
 const RT_STATE = { ok: 'Working', slow: 'Slow', down: 'Down', refused: 'Refused' };
@@ -55,21 +56,30 @@ async function loadRoutes() {
             <button type="button" class="btn btn-sm" data-rt-act="again"><i data-ov-icon="retry" aria-hidden="true"></i> Try again</button></div>`;
         return;
     }
-    el.innerHTML = rtRender();
-    for (const name of Object.keys(RT.history)) rtShowHistory(name);
+    rtPaint(el);
     clearTimeout(RT.timer);
-    // The live state again every 20 s, only while this tab is the one shown and nothing is being dragged or saved.
-    RT.timer = setTimeout(() => { const sec = document.getElementById('sec-routes'); if (sec && sec.offsetParent && !document.hidden && !RT.busy) loadRoutes(); }, 20000);
+    // The live state again every 20 s, only while this tab is the one shown, nothing is being dragged or saved and no form is open.
+    RT.timer = setTimeout(() => { const sec = document.getElementById('sec-routes'); if (sec && sec.offsetParent && !document.hidden && !RT.busy && !RT.form) loadRoutes(); }, 20000);
+}
+/** Draws the tab again. An open form is kept as it is, with what was typed: a location switched meanwhile does not wipe it. */
+function rtPaint(el) {
+    const kept = el.querySelector('[data-rt-form]');
+    el.innerHTML = rtRender();
+    const slot = el.querySelector('[data-rt-form]');
+    if (kept && slot && kept.dataset.rtForm === slot.dataset.rtForm) slot.replaceWith(kept);
+    for (const name of Object.keys(RT.history)) rtShowHistory(name);
 }
 
 function rtRender() {
-    const routes = RT.routes.length ? RT.routes.map(rtRoute).join('') : `<div class="card"><p class="rt-note">No routes yet. A route is added with
-        PUT /api/v1/admin/routes/:name (docs/routes.md); this page then shows it, orders its locations and resumes it.</p></div>`;
+    const adding = RT.form && !RT.form.name;
+    const routes = RT.routes.length ? RT.routes.map(rtRoute).join('') : adding ? '' : '<div class="card"><p class="rt-note">No routes yet. Add one with New route.</p></div>';
     return `<p class="admin-intro">Where OpenVibe's connections to other sites go out from. A change here reaches every site within seconds, with no deploy.
-        A refusal from the other side pauses the whole route: OpenVibe never tries another location to get around it.</p>${routes}${rtLocations()}`;
+        A refusal from the other side pauses the whole route: OpenVibe never tries another location to get around it.</p>
+        ${adding ? rtFormHtml(null) : '<div class="rt-acts"><button type="button" class="btn btn-primary" data-rt-act="new"><i data-ov-icon="plus" aria-hidden="true"></i> New route</button></div>'}${routes}${rtLocations()}`;
 }
 
 function rtRoute(r) {
+    if (RT.form && RT.form.name === r.name) return rtFormHtml(r);
     const state = !r.enabled ? ['off', 'Off'] : r.paused ? ['bad', 'Paused'] : ['ok', 'Running'];
     const hosts = r.allow.map((a) => `${a.host} (port ${a.ports.join(', ')})`).join(', ');
     const facts = [`Connects to ${hosts}`, RT_STRATEGY[r.strategy] || r.strategy,
@@ -85,7 +95,8 @@ function rtRoute(r) {
         <div class="rt-head"><h3><i data-ov-icon="route" aria-hidden="true"></i> ${esc(r.title)}</h3><code>${esc(r.name)}</code><span class="rt-badge is-${state[0]}">${state[1]}</span></div>
         <ul class="rt-facts">${facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>${pause}
         <h4 class="rt-sub">Where it goes out from, first to last</h4>${r.locations.length > 1 ? '<p class="rt-hint">Drag a location by its handle to change the order.</p>' : ''}${pool}
-        <div class="rt-acts"><button type="button" class="btn btn-sm" data-rt-act="test" data-rt-route="${esc(r.name)}"><i data-ov-icon="flask" aria-hidden="true"></i> Test</button>
+        <div class="rt-acts"><button type="button" class="btn btn-sm" data-rt-act="edit" data-rt-route="${esc(r.name)}"><i data-ov-icon="pencil" aria-hidden="true"></i> Edit</button>
+        <button type="button" class="btn btn-sm" data-rt-act="test" data-rt-route="${esc(r.name)}"><i data-ov-icon="flask" aria-hidden="true"></i> Test</button>
         <button type="button" class="btn btn-sm" data-rt-act="history" data-rt-route="${esc(r.name)}" aria-expanded="${RT.history[r.name] ? 'true' : 'false'}"><i data-ov-icon="history" aria-hidden="true"></i> History</button></div>
         <div class="rt-test" data-rt-test="${esc(r.name)}" aria-live="polite">${RT.tests[r.name] ? rtTestHtml(RT.tests[r.name]) : ''}</div>
         <div class="rt-history" data-rt-history="${esc(r.name)}"${RT.history[r.name] ? '' : ' hidden'}></div></article>`;
@@ -184,7 +195,9 @@ function rtMove(item, by) {
 }
 
 function rtWire(el) {
+    el.addEventListener('submit', (e) => rtFormEvent(el, e));
     el.addEventListener('click', (e) => {
+        if (rtFormEvent(el, e)) return;
         const b = e.target.closest('[data-rt-act]');
         if (!b || b.disabled) return;
         const act = b.dataset.rtAct, name = b.dataset.rtRoute;
@@ -206,6 +219,7 @@ function rtWire(el) {
         }
     });
     el.addEventListener('change', (e) => {
+        if (rtFormEvent(el, e)) return;
         const box = e.target.closest('[data-rt-loc]');
         if (box) rtPutLocation(box.dataset.rtLoc, box.dataset.rtField, box.checked);
     });

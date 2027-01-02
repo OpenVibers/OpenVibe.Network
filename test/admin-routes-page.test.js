@@ -45,6 +45,7 @@ function admin(answer) {
     };
     vm.createContext(ctx);
     vm.runInContext(SRC, ctx, { filename: 'routes.js' });
+    vm.runInContext(read('js/admin/route-form.js'), ctx, { filename: 'route-form.js' });
     return { ctx, document, calls, toasts, el: document.getElementById('routes-content') };
 }
 const problem = (status, code, detail) => Object.assign(new Error('Request failed'), { status, body: { code, detail } });

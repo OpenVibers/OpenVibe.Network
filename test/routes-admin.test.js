@@ -5,6 +5,8 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const express = require('express');
+const fs = require('node:fs');
+const path = require('node:path');
 const { ids, serviceAuth, validate } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
 const principals = require('../server/registry/link-principals');
@@ -144,6 +146,21 @@ const { SHARING } = require('../server/link/routing-admin');
         assert.equal(older.body.events.length, h.length);
         assert.ok(older.body.events.every((e) => e.id < r.body.next));
         assert.equal((await asAdmin('GET', '/routes/relay.example/history?before=x')).status, 422);
+
+        // ── 90 days: an older event is not shown, and the hourly prune deletes it and nothing newer ──
+        const count = async () => Number((await db.prepare('SELECT count(*) AS n FROM network_route_events').get()).n);
+        const all = await count(), day = 86_400_000, now = Date.now();
+        const oldest = (await db.prepare("SELECT id FROM network_route_events WHERE route = 'relay.example' ORDER BY id LIMIT 3").all()).map((e) => Number(e.id));
+        await db.prepare('UPDATE network_route_events SET created_at = ? WHERE id = ?').run(now - 91 * day, oldest[0]);
+        await db.prepare('UPDATE network_route_events SET created_at = ? WHERE id = ?').run(now - 90 * day - 60_000, oldest[1]);
+        await db.prepare('UPDATE network_route_events SET created_at = ? WHERE id = ?').run(now - 89 * day, oldest[2]);
+        const shown = (await asAdmin('GET', `/routes/relay.example/history?before=${r.body.next}`)).body.events.map((e) => e.id);
+        assert.ok(!shown.includes(oldest[0]) && !shown.includes(oldest[1]) && shown.includes(oldest[2]), 'past 90 days it is not shown, before the prune runs');
+        await require('../server/link/routing-admin').prune(db, now);
+        assert.equal(await count(), all - 2, 'the prune deletes what is past 90 days, and only that');
+        assert.ok(await db.prepare('SELECT 1 FROM network_route_events WHERE id = ?').get(oldest[2]), '89 days old stays');
+        assert.match(fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8'),
+            /setInterval\(\(\) => require\('\.\/link\/routing-admin'\)\.prune\(db, Date\.now\(\)\)[^\n]*60 \* 60 \* 1000\)\);/, 'every hour, from the server');
         console.log('routes-admin: the Test decides without connecting, the history is the route events, and the owner switch is theirs alone');
     } finally {
         server.close();

@@ -47,7 +47,16 @@ Every change sends the revision the page read; a change someone made first is re
   would be skipped (off, draining, resting after failures, not official, its owner has not switched it on, offline, full).
   It only decides: nothing connects and no credential is made.
 - **History** is the route's `network.route.changed` and `network.route.refused` events, newest first, 30 at a time.
-  They are kept in `network_route_events`, written in the same transaction as the event (the outbox is only a queue).
+  They are kept in `network_route_events`, written in the same transaction as the event (the outbox is only a queue),
+  for 90 days: an hourly cleanup deletes older ones (as `link_exit_log` is pruned), and the feed never shows one that
+  waits for it. The cleanup runs whether `NETWORK_ROUTES` is on or not, so rows from a time it was on still go.
+- **New route** and **Edit** ([public/js/admin/route-form.js](../public/js/admin/route-form.js)) send the whole route
+  (`network.route-manage-request@1`): title, name (new only; a route keeps its name), hosts and ports (host names only,
+  never an address), tunnel or connector, the strategy (with minutes for Takes turns, and a weight from 1 to 1000 for
+  each location while it is Shared by weight; weights are dropped otherwise), the locations in the pool, what happens
+  when none can carry it, the caps (connections at once, GB a month; empty is no limit), Carries sign-ins and On. A new
+  route is off unless the admin switches it on. An edit names the revision the page read; a pause is left as it is
+  (only Resume lifts it). A form that is open survives the 20-second refresh.
 - **My machines** shows each of the person's Link machines the switch, in the plan's words: "Other people's OpenVibe
   connections go out through this computer's internet, so those sites see your address."
 

@@ -1672,6 +1672,8 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
     timers.push(setInterval(() => require('./identity/usernames').maintenance(db).catch((e) => console.warn('[Username] upkeep failed:', e.code)), 60_000));
     // The OpenVibe exit's abuse log: 30 days after a stream's last bytes, unless a complaint holds it (server/link/exit.js).
     timers.push(setInterval(() => require('./link/exit').prune(db, Date.now()).catch((e) => console.warn('[Exit log] prune failed:', e.message)), 60 * 60 * 1000));
+    // Routes' history: 90 days, whether NETWORK_ROUTES is on now or was once (server/link/routing-admin.js).
+    timers.push(setInterval(() => require('./link/routing-admin').prune(db, Date.now()).catch((e) => console.warn('[Routes] history prune failed:', e.message)), 60 * 60 * 1000));
     timers.push(setInterval(() => notificationService.maintenance().catch((e) => console.warn('[Notifications] maintenance failed:', e.message)), 60 * 60 * 1000));
 
     // Process email queue every 2 minutes

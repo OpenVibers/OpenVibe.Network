@@ -1037,7 +1037,33 @@ html[data-ov-motion="off"] .setup-more>summary::before{transition:none}
 #sec-routes .rt-history .btn { justify-self: start; min-height: 44px; }
 #sec-routes .rt-locs { display: grid; gap: 10px; }
 #sec-routes .rt-locs h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+/* New route and Edit (js/admin/route-form.js): the shared ov-field and ov-choice look, in sections of their own. */
+#sec-routes [hidden] { display: none !important; }
+#sec-routes .rt-form { display: grid; gap: 16px; min-width: 0; }
+#sec-routes .rt-form h3 { display: flex; align-items: center; gap: 8px; margin: 0; overflow-wrap: anywhere; }
+#sec-routes .rt-form h3 i { flex: none; color: var(--accent); }
+#sec-routes .rt-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px 16px; }
+#sec-routes .rt-fs { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--border); }
+#sec-routes .rt-fs legend { padding: 0 8px 0 0; font-weight: 700; }
+#sec-routes .rt-fs .ov-choices { grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); }
+#sec-routes .rt-name { align-self: start; min-height: 44px; display: flex; align-items: center; overflow-wrap: anywhere; }
+#sec-routes .rt-hosts, #sec-routes .rt-picks { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+#sec-routes .rt-host { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 9em) 44px; gap: 8px; align-items: end; }
+#sec-routes .rt-part { display: grid; gap: 4px; min-width: 0; font-size: .85rem; font-weight: 650; color: var(--text-secondary); }
+#sec-routes .rt-fs > .btn { justify-self: start; }
+#sec-routes .rt-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
+#sec-routes .rt-pick > .rt-switch { flex: 1 1 14em; min-width: 0; }
+#sec-routes .rt-pick:not(:has([name="loc"]:checked)) .rt-weight { display: none; }   /* a weight only for a location in the pool */
+#sec-routes .rt-weight { display: inline-flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: .9rem; }
+/* The panel's phone rule stretches every input but a checkbox (.admin-clarity, 600 px): not a choice's dot, nor a weight. */
+#sec-routes .ov-choice > input[type=radio] { width: 18px !important; min-width: 18px !important; }
+#sec-routes .rt-weight input { width: 6.5em !important; }
+#sec-routes .rt-roll { max-width: 20em; }
+#sec-routes .rt-form > .rt-switch { justify-self: start; }
 @media (max-width: 600px) {
+    #sec-routes .rt-host { grid-template-columns: minmax(0, 1fr) 44px; }
+    #sec-routes .rt-host .rt-part:first-child { grid-column: 1 / -1; }
+    #sec-routes .rt-pick { padding-bottom: 8px; }
     #sec-routes .rt-badge { margin-left: 0; }
     #sec-routes .rt-events li { grid-template-columns: minmax(0, 1fr); }
     #sec-routes .rt-loc-row .rt-loc { flex-basis: 100%; }

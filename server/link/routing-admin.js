@@ -6,7 +6,8 @@
  *                                             each location in the pool whether it would carry it, or why not. It only
  *                                             decides: nothing connects, no credential is made, nothing is written.
  *   GET  /api/v1/admin/routes/:name/history   the route's network.route.changed and network.route.refused events,
- *                                             newest first, 30 at a time (?before=<id> for older ones).
+ *                                             newest first, 30 at a time (?before=<id> for older ones). Kept 90 days:
+ *                                             prune() runs hourly (server/index.js), as link/exit.js prunes its log.
  *   GET  /api/v1/me/route-sharing             the signed-in person's own machines and whether each carries other
  *                                             people's route connections (link_egress_devices.routes_on, off by default).
  *   PUT  /api/v1/me/route-sharing/:node       {on}: that switch, for their own machine only. Off ends every route
@@ -18,6 +19,7 @@ const { internals } = require('./routing');
 
 const { fail, iso, wrap, NAME, poolOf, order, carrier } = internals;
 const PAGE = 30;
+const KEEP_MS = 90 * 86_400_000;
 const NODE = /^lnk_[0-9A-HJKMNP-TV-Z]{26}$/;
 // The plan's words for the switch (plans/routes, "Rules that are not options"), shown beside it on My machines.
 const SHARING = "Other people's OpenVibe connections go out through this computer's internet, so those sites see your address.";
@@ -57,18 +59,21 @@ async function test(db, name, body, now) {
     return { route: name, port, answer, ...(blocked ? { blocked } : {}), location: pick, locations, tested_at: iso(now) };
 }
 
-async function history(db, name, before) {
+/** 90 days after it was written a route event goes; history() never shows an older one that is still waiting for it. */
+const prune = (db, now) => db.prepare('DELETE FROM network_route_events WHERE created_at < ?').run(now - KEEP_MS);
+
+async function history(db, name, before, now) {
     if (!NAME.test(name)) throw fail(404, 'route.unknown');
     if (before != null && !/^\d{1,15}$/.test(String(before))) throw fail(422, 'route.invalid', 'before is an event id');
     const rows = await db.prepare(`SELECT id, event_type, payload, created_at FROM network_route_events WHERE route = ? AND id < ?
-        ORDER BY id DESC LIMIT ${PAGE + 1}`).all(name, before == null ? Number.MAX_SAFE_INTEGER : Number(before));
+        AND created_at >= ? ORDER BY id DESC LIMIT ${PAGE + 1}`).all(name, before == null ? Number.MAX_SAFE_INTEGER : Number(before), now - KEEP_MS);
     const events = rows.slice(0, PAGE).map((e) => ({ id: Number(e.id), type: e.event_type === 'network.route.refused' ? 'refused' : 'changed', ...e.payload }));
     return { route: name, events, next: rows.length > PAGE ? events[events.length - 1].id : null };
 }
 
 function mountAdmin(admin, now) {
     admin.post('/routes/:name/test', wrap((db, req) => test(db, req.params.name, req.body || {}, now())));
-    admin.get('/routes/:name/history', wrap((db, req) => history(db, req.params.name, req.query.before)));
+    admin.get('/routes/:name/history', wrap((db, req) => history(db, req.params.name, req.query.before, now())));
 }
 
 async function ownerOf(db, req) {
@@ -105,4 +110,4 @@ function meRouter(requireAuth, now) {
     return me;
 }
 
-module.exports = { test, history, mountAdmin, meRouter, SHARING };
+module.exports = { test, history, prune, mountAdmin, meRouter, SHARING, KEEP_MS };

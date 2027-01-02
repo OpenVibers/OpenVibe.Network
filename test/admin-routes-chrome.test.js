@@ -57,13 +57,19 @@ const server = http.createServer((req, res) => {
     res.end(fs.readFileSync(file));
 });
 // A light theme as the theme loader paints one: its variables on the root, and its mode.
-const LIGHT = "(()=>{const r=document.documentElement;r.setAttribute('data-theme-mode','light');for(const [k,v] of Object.entries({'--bg':'#f6f7fb','--bg-secondary':'#eef0f6','--bg-card':'#ffffff','--text':'#15171c','--text-secondary':'#3c4150','--text-muted':'#5b6275','--border':'#d5d9e3'}))r.style.setProperty(k,v);})()";
+const LIGHT = "(()=>{const r=document.documentElement;r.setAttribute('data-theme-mode','light');for(const [k,v] of Object.entries({'--bg':'#f6f7fb','--bg-secondary':'#eef0f6','--bg-card':'#ffffff','--text':'#15171c','--text-secondary':'#3c4150','--text-muted':'#5b6275','--border':'#d5d9e3','--bg-primary':'#f6f7fb','--bg-tertiary':'#e6e9f1','--bg-hover':'#eceef4','--bg-input':'#ffffff','--text-primary':'#15171c'}))r.style.setProperty(k,v);})()";
 const LOOK = `(()=>{const sec=document.getElementById('sec-routes'), item=sec.querySelector('.rt-pool-item'), small=sec.querySelector('.rt-loc small');
     const presses=[...sec.querySelectorAll('button, .rt-switch')].filter((b)=>b.getClientRects().length).map((b)=>{const r=b.getBoundingClientRect();return [b.getAttribute('aria-label')||b.textContent.trim(), Math.round(r.width), Math.round(r.height), r.right<=innerWidth+1];});
     return {sideways:document.documentElement.scrollWidth>innerWidth+1, inner:sec.scrollWidth>sec.clientWidth+1, listed:!document.getElementById('routes-tab-btn').hidden,
         open:sec.classList.contains('active'), cards:sec.querySelectorAll('.rt-route').length, resume:!!sec.querySelector('[data-rt-act="resume"]'),
         small:presses.filter((p)=>p[1]<44||p[2]<44||!p[3]), presses:presses.length, selects:sec.querySelectorAll('select').length,
         bg:getComputedStyle(item).backgroundColor, muted:getComputedStyle(small).color, text:getComputedStyle(sec.querySelector('.rt-reason')).color};})()`;
+
+const FORM = `(()=>{const sec=document.getElementById('sec-routes'), f=sec.querySelector('[data-rt-form]');
+    const presses=f?[...f.querySelectorAll('button, .rt-switch, .ov-choice, input:not([type=checkbox]):not([type=radio])')].filter((b)=>b.getClientRects().length).map((b)=>{const r=b.getBoundingClientRect();return [b.getAttribute('aria-label')||b.name||b.textContent.trim().slice(0,30), Math.round(r.width), Math.round(r.height), r.right<=innerWidth+1];}):[];
+    return {open:!!f, sideways:document.documentElement.scrollWidth>innerWidth+1, inner:sec.scrollWidth>sec.clientWidth+1, selects:sec.querySelectorAll('select').length,
+        small:presses.filter((p)=>p[1]<44||p[2]<44||!p[3]), narrow:f?[...f.querySelectorAll('.ov-choice-body, .rt-loc')].filter((b)=>b.getBoundingClientRect().width<120).length:-1, fields:f?f.querySelectorAll('input.ov-input').length:0,
+        weights:f?[...f.querySelectorAll('[data-rt-weight]')].filter((w)=>w.getClientRects().length).length:0, on:f?f.querySelectorAll('[name="loc"]:checked').length:0, bg:f?getComputedStyle(f).backgroundColor:''};})()`;
 
 (async () => {
     await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
@@ -108,6 +114,26 @@ const LOOK = `(()=>{const sec=document.getElementById('sec-routes'), item=sec.qu
             const [method, where, body] = puts[puts.length - 1];
             assert.deepStrictEqual([method, where, body.expected_revision, body.locations.map((l) => l.id)],
                 ['PUT', `/api/v1/admin/routes/${ROUTE.name}`, 5, ['community-berlin-3', 'ov-node-01', 'direct']], tag + ': the new order');
+
+            // New route and Edit (js/admin/route-form.js): the same width, the same 44 px presses, no select; weights
+            // show for Shared by weight. OV_SHOTS=<dir> keeps a picture of each form to look at.
+            for (const act of ['edit', 'new']) {
+                await p.evaluate(`(()=>{const c=document.querySelector('#sec-routes [data-rt-act="form-cancel"]');if(c)c.click();document.querySelector('#sec-routes [data-rt-act="${act}"]').click();
+                    const f=document.querySelector('#sec-routes [data-rt-form]');f.querySelector('[name="strategy"][value="spread"]').click();
+                    for(const b of [...f.querySelectorAll('[name="loc"]')].slice(0,2))if(!b.checked)b.click();})()`);
+                const form = await p.evaluate(FORM);
+                assert.ok(form.open && !form.sideways && !form.inner, `${tag} ${act}: the form is open and nothing scrolls sideways: ` + JSON.stringify(form));
+                assert.equal(form.selects, 0, `${tag} ${act}: no native select`);
+                assert.equal(form.narrow, 0, `${tag} ${act}: every choice's words have room (a stretched input once squeezed them to a letter a line)`);
+                assert.ok(form.on >= 2 && form.weights === form.on && form.fields >= 6, `${tag} ${act}: hosts, limits and a weight for each location switched on`);
+                if (width === 390) assert.deepStrictEqual(form.small, [], `${tag} ${act}: every press and field is at least 44 px and on the screen`);
+                if (theme === 'light') assert.strictEqual(form.bg, 'rgb(255, 255, 255)', `${tag} ${act}: the theme\u2019s card`);
+                if (process.env.OV_SHOTS) {
+                    const clip = await p.evaluate("(()=>{const r=document.querySelector('#sec-routes [data-rt-form]').getBoundingClientRect();return {x:0,y:Math.max(0,r.top+scrollY-8),width:innerWidth,height:r.height+16,scale:1};})()");
+                    const { data } = await p.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip });
+                    fs.writeFileSync(path.join(process.env.OV_SHOTS, `routes-${act}-${width}-${theme}.png`), Buffer.from(data, 'base64'));
+                }
+            }
             await p.close();
         }
         assert.notStrictEqual(looks['1280px dark'].bg, looks['1280px light'].bg, 'dark and light differ');
