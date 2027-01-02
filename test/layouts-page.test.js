@@ -48,7 +48,7 @@ const store = layoutsMod.createLayouts({ db, baseUrl: 'https://openvibe.network/
 let broken = null;   // when set, the store call throws this: a database that failed
 const layouts = {
     gallery: async (q) => { if (broken) throw broken; return store.gallery(q); },
-    shared: async (t) => { if (broken) throw broken; return store.shared(t); },
+    shared: async (t, opts) => { if (broken) throw broken; return store.shared(t, opts); },
 };
 const app = express();
 app.use(pages({ layouts, baseUrl: 'https://openvibe.network', log: quiet }));
@@ -83,7 +83,7 @@ try {
     const look = (id, place, visible = true) => ({ id, visible, place });
     const drawn = preview({ parts: [look('stop', { x: 0, y: 0, w: 2, h: 2 }), look('stick', { x: 2, y: 0, w: 2, h: 2 }), look('battery', { x: 0, y: 2, w: 1, h: 1 }), look('tilt', { dock: 'right', order: 0, w: 1, h: 1 })] });
     assert.ok(drawn.includes('style="--lyt-cols:4"'), drawn.slice(0, 120));
-    assert.ok(drawn.includes('<li>Tilt: right edge</li>'), 'a docked part names its edge');
+    assert.ok(drawn.includes('<li>tilt: right edge</li>'), 'a docked part names its edge');
 
     // Not in the gallery until its maker puts it there.
     r = await get('/layouts');
