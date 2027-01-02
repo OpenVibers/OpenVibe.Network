@@ -177,6 +177,16 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
 
     const rowFor = async (subject, id) => await db.prepare('SELECT * FROM ui_layouts WHERE id = ? AND subject_id = ?').get(id, subject);
     const activeRow = async (subject, surface, device) => await db.prepare('SELECT * FROM ui_layouts WHERE subject_id = ? AND surface = ? AND device = ? AND active').get(subject, surface, device);
+    // Inside db.tx only: the row as it is now, locked until the transaction ends. Every writer reads the row it
+    // changes here, never before its transaction, so two writes at once (a publish and a save) run one after the
+    // other and the second starts from the first one's document, part names and revision instead of overwriting them.
+    const lockedRow = async (subject, id) => await db.prepare('SELECT * FROM ui_layouts WHERE id = ? AND subject_id = ? FOR UPDATE').get(id, subject);
+    // Inside db.tx only: lock this person's layouts for one surface and device in id order (as activate does), then
+    // read the active one again, so a save of the active layout waits for an activation, reset or other save.
+    const lockedActiveRow = async (subject, surface, device) => {
+        await db.prepare('SELECT id FROM ui_layouts WHERE subject_id = ? AND surface = ? AND device = ? ORDER BY id FOR UPDATE').all(subject, surface, device);
+        return await activeRow(subject, surface, device);
+    };
 
     async function active(subject, surface, device) {
         const row = await activeRow(subject, surface, device);
@@ -208,7 +218,7 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
         const partNames = JSON.stringify(catalogPartNames(body.catalog, doc));
         const ms = at(); const stamp = nowIso(now);
         return await db.tx(async () => {
-            const current = await activeRow(user.subject_id, surface, device);
+            const current = await lockedActiveRow(user.subject_id, surface, device);
             let row;
             if (current) {
                 const revision = Number(current.revision) + 1;
@@ -254,16 +264,18 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
 
     /** PATCH: a new name; nothing else changes. */
     async function rename(user, id, body) {
-        const row = await rowFor(user.subject_id, id);
-        if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+        if (!await rowFor(user.subject_id, id)) throw new LayoutError(404, 'layout.not_found', 'no such layout');
         if (!isObject(body) || typeof body.name !== 'string' || !body.name.trim() || body.name.length > 80) {
             throw new LayoutError(400, 'layout.name_required', 'send { name }: one to eighty characters');
         }
         if (BAD_TEXT.test(body.name)) throw new LayoutError(422, 'layout.invalid', "a name can't carry a URL or code");
-        const doc = parseDoc(row.doc);
-        if (!doc) throw new LayoutError(500, 'layout.corrupt', 'this layout cannot be read');
-        const name = body.name.trim(); const revision = Number(row.revision) + 1; const stamp = nowIso(now);
+        const name = body.name.trim(); const stamp = nowIso(now);
         return await db.tx(async () => {
+            const row = await lockedRow(user.subject_id, id);
+            if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+            const doc = parseDoc(row.doc);
+            if (!doc) throw new LayoutError(500, 'layout.corrupt', 'this layout cannot be read');
+            const revision = Number(row.revision) + 1;
             await db.prepare('UPDATE ui_layouts SET name = ?, doc = ?, revision = ?, updated_at = ? WHERE id = ?')
                 .run(name, JSON.stringify({ ...doc, name }), revision, stamp, id);
             await queue(db, user.subject_id, { surface: row.surface, device: row.device, layout_id: id, change: 'renamed', revision, sharing: row.sharing }, stamp);
@@ -308,10 +320,12 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
     }
 
     async function remove(user, id) {
-        const row = await rowFor(user.subject_id, id);
-        if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
-        const stamp = nowIso(now); const revision = Number(row.revision) + 1;
+        if (!await rowFor(user.subject_id, id)) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+        const stamp = nowIso(now);
         await db.tx(async () => {
+            const row = await lockedRow(user.subject_id, id);
+            if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+            const revision = Number(row.revision) + 1;
             await db.prepare('DELETE FROM ui_layouts WHERE id = ?').run(id);
             await queue(db, user.subject_id, { surface: row.surface, device: row.device, layout_id: id, change: 'deleted', revision, sharing: row.sharing }, stamp);
         });
@@ -320,14 +334,16 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
 
     /** Reset to the product's default: the active arrangement stops being active; the saved row stays. */
     async function reset(user, surface, device) {
-        const row = await activeRow(user.subject_id, surface, device);
-        if (!row) return false;
-        const revision = Number(row.revision) + 1; const stamp = nowIso(now);
-        await db.tx(async () => {
+        if (!await activeRow(user.subject_id, surface, device)) return false;
+        const stamp = nowIso(now);
+        return await db.tx(async () => {
+            const row = await lockedActiveRow(user.subject_id, surface, device);
+            if (!row) return false;
+            const revision = Number(row.revision) + 1;
             await db.prepare('UPDATE ui_layouts SET active = FALSE, revision = ?, updated_at = ? WHERE id = ?').run(revision, stamp, row.id);
             await queue(db, user.subject_id, { surface, device, layout_id: row.id, change: 'reset', revision, sharing: row.sharing }, stamp);
+            return true;
         });
-        return true;
     }
 
     async function share(user, id) {
@@ -337,7 +353,7 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
             // Read again under the row lock: two Share presses at once both see no token outside it, and each wrote its
             // own, so the first answer carried a link that was already dead. A layout in the gallery stays there; a
             // link to it is the same token (shared() reads both).
-            const row = await db.prepare('SELECT * FROM ui_layouts WHERE id = ? AND subject_id = ? FOR UPDATE').get(id, user.subject_id);
+            const row = await lockedRow(user.subject_id, id);
             if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
             const token = row.share_token || crypto.randomBytes(24).toString('base64url');
             const sharing = row.sharing === 'gallery' ? 'gallery' : 'link';
@@ -354,10 +370,12 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
     }
 
     async function unshare(user, id) {
-        const row = await rowFor(user.subject_id, id);
-        if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
-        const revision = Number(row.revision) + 1; const stamp = nowIso(now);
+        if (!await rowFor(user.subject_id, id)) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+        const stamp = nowIso(now);
         return await db.tx(async () => {
+            const row = await lockedRow(user.subject_id, id);
+            if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+            const revision = Number(row.revision) + 1;
             const doc = parseDoc(row.doc) || {};
             await db.prepare("UPDATE ui_layouts SET sharing = 'private', share_token = NULL, published_at = NULL, doc = ?, revision = ?, updated_at = ? WHERE id = ?")
                 .run(JSON.stringify({ ...doc, sharing: 'private' }), revision, stamp, id);
@@ -367,10 +385,12 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
     }
 
     async function publish(user, id) {
-        const row = await rowFor(user.subject_id, id);
-        if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
-        const revision = Number(row.revision) + 1; const stamp = nowIso(now);
+        if (!await rowFor(user.subject_id, id)) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+        const stamp = nowIso(now);
         return await db.tx(async () => {
+            const row = await lockedRow(user.subject_id, id);
+            if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+            const revision = Number(row.revision) + 1;
             const doc = parseDoc(row.doc) || {};
             await db.prepare("UPDATE ui_layouts SET sharing = 'gallery', published_at = ?, doc = ?, revision = ?, updated_at = ? WHERE id = ?")
                 .run(stamp, JSON.stringify({ ...doc, sharing: 'gallery' }), revision, stamp, id);
@@ -380,10 +400,12 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
     }
 
     async function unpublish(user, id) {
-        const row = await rowFor(user.subject_id, id);
-        if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
-        const revision = Number(row.revision) + 1; const stamp = nowIso(now);
+        if (!await rowFor(user.subject_id, id)) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+        const stamp = nowIso(now);
         return await db.tx(async () => {
+            const row = await lockedRow(user.subject_id, id);
+            if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+            const revision = Number(row.revision) + 1;
             const doc = parseDoc(row.doc) || {};
             await db.prepare("UPDATE ui_layouts SET sharing = 'private', published_at = NULL, doc = ?, revision = ?, updated_at = ? WHERE id = ?")
                 .run(JSON.stringify({ ...doc, sharing: 'private' }), revision, stamp, id);

@@ -93,6 +93,70 @@ const layout={surface:catalog.id,surface_version:1,device:'phone',name:'Example 
         // The public gallery label projection has no reason to invent old names.
         await db.prepare("UPDATE ui_layouts SET part_names='{}'::jsonb WHERE id=?").run(saved.id);
         assert.deepEqual((await store.gallery({previewNames:true}))[0].partNames,{});
-        console.log('layout label storage: catalog save/update/activation, unchanged JSON and legacy empty names');
+        // concurrent-publish-and-rename: a publish, rename, unpublish or unshare sent while the same active layout is
+        // saved must not write back the document it read before the save, nor reuse its revision. Each pair runs in
+        // both orders, at once, through the store's own calls; the outcome must equal the same two calls one by one.
+        const chargeCatalog=structuredClone(catalog);
+        chargeCatalog.parts[1]={...chargeCatalog.parts[1],id:'charge',name:'Charge left'};
+        const chargeLayout=structuredClone(layout);chargeLayout.parts[1].id='charge';
+        const visibleLayout=structuredClone(layout);visibleLayout.parts[1].visible=true;
+        const person=async tag=>{
+            const u={subject_id:ids.newId('user'),display_name:`Concurrent ${tag}`};
+            await db.prepare('INSERT INTO users(subject_id,is_banned) VALUES(?,0)').run(u.subject_id);
+            const first=await store.setActive(u,catalog.id,'phone',{catalog,layout});
+            return {u,first};
+        };
+        const stored=async id=>await db.prepare('SELECT doc,name,sharing,part_names,revision FROM ui_layouts WHERE id=?').get(id);
+        const revisionsOf=results=>results.map(r=>Number(r.revision)).sort((x,y)=>x-y);
+        const both=async(one,two,swap)=>swap?(await Promise.all([two(),one()])).reverse():await Promise.all([one(),two()]);
+        for (const swap of [false,true]) {
+            // C1: publish while the active layout is saved with battery replaced by charge.
+            {
+                const {u,first}=await person(`publish ${swap}`);const start=Number(first.revision);
+                const results=await both(()=>store.publish(u,first.id),()=>store.setActive(u,catalog.id,'phone',{catalog:chargeCatalog,layout:chargeLayout}),swap);
+                assert.deepEqual(revisionsOf(results),[start+1,start+2],`publish and save each get their own revision (swap=${swap})`);
+                const row=await stored(first.id);
+                assert.equal(Number(row.revision),start+2);assert.equal(row.sharing,'gallery');
+                assert.deepEqual(row.doc.parts.map(p=>p.id),['stop','charge'],'the saved parts survive the publish');
+                assert.equal(row.doc.sharing,'gallery');
+                assert.deepEqual(row.part_names,{stop:'Emergency halt',charge:'Charge left'});
+                const shown=(await store.gallery({previewNames:true})).find(g=>g.id===first.id);
+                const hidden=shown.parts.filter(p=>!p.visible).map(p=>shown.partNames[p.id]||p.id);
+                assert.deepEqual(hidden,['Charge left'],'the gallery names the hidden part by its product name');
+            }
+            // C2: rename while the same catalog's layout is saved with battery visible.
+            {
+                const {u,first}=await person(`rename ${swap}`);const start=Number(first.revision);
+                const results=await both(()=>store.rename(u,first.id,{name:'Renamed at once'}),()=>store.setActive(u,catalog.id,'phone',{catalog,layout:visibleLayout}),swap);
+                assert.deepEqual(revisionsOf(results),[start+1,start+2],`rename and save each get their own revision (swap=${swap})`);
+                const row=await stored(first.id);
+                assert.equal(Number(row.revision),start+2);
+                assert.equal(row.doc.parts.find(p=>p.id==='battery').visible,true,'the save that succeeded is kept');
+                // The save carries its own name; whichever ran last names the row, and the document agrees with it.
+                assert.equal(row.doc.name,row.name);
+                assert.ok([layout.name,'Renamed at once'].includes(row.name));
+            }
+            // The take-back variants: unpublish and unshare while the active layout is saved.
+            for (const undo of ['unpublish','unshare']) {
+                const {u,first}=await person(`${undo} ${swap}`);
+                await store.publish(u,first.id);const start=Number((await stored(first.id)).revision);
+                const results=await both(()=>store[undo](u,first.id),()=>store.setActive(u,catalog.id,'phone',{catalog:chargeCatalog,layout:chargeLayout}),swap);
+                assert.deepEqual(revisionsOf(results),[start+1,start+2],`${undo} and save each get their own revision (swap=${swap})`);
+                const row=await stored(first.id);
+                assert.equal(Number(row.revision),start+2);assert.equal(row.sharing,'private');assert.equal(row.doc.sharing,'private');
+                assert.deepEqual(row.doc.parts.map(p=>p.id),['stop','charge'],`the saved parts survive the ${undo}`);
+            }
+        }
+        // Sequential, the same calls give the same results: Charge left, and battery visible.
+        {
+            const {u,first}=await person('sequential publish');
+            await store.publish(u,first.id);await store.setActive(u,catalog.id,'phone',{catalog:chargeCatalog,layout:chargeLayout});
+            const shown=(await store.gallery({previewNames:true})).find(g=>g.id===first.id);
+            assert.deepEqual(shown.parts.filter(p=>!p.visible).map(p=>shown.partNames[p.id]||p.id),['Charge left']);
+            const second=await person('sequential rename');
+            await store.rename(second.u,second.first.id,{name:'Renamed'});await store.setActive(second.u,catalog.id,'phone',{catalog,layout:visibleLayout});
+            assert.equal((await stored(second.first.id)).doc.parts.find(p=>p.id==='battery').visible,true);
+        }
+        console.log('layout label storage: catalog save/update/activation, unchanged JSON and legacy empty names, concurrent writers');
     } finally { relay.writerFor=realWriter;await db.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});
