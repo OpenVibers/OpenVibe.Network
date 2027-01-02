@@ -99,4 +99,4 @@ async function loadSpare() {
         spEl('a', 'sp-more', ['The whole list and its settings on OpenVibe Codes'], { href: `${SP_CODES}/settings/spare` }),
     ].filter(Boolean));
 }
-document.addEventListener('DOMContentLoaded', () => { loadSpare().catch(() => {}); });
+// Read when Your machines opens (my/core.js showSection), not on every page load: it is a call to OpenVibe.Codes.

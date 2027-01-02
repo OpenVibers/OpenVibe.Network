@@ -74,7 +74,9 @@ function page(answer, onRead) {
     };
     vm.createContext(ctx);
     vm.runInContext(src + `\nmyPageAccount = { active: '${A.id}', token: '${A.token}', userId: '${A.id}' };`
-        + '\nthis.go = loadSecurityCards; this.atOnce = SECURITY_READS_AT_ONCE; this.getAuthToken = getAuthToken;', ctx);
+        // Sign-in and security's three cards, then Apps with access's and Blocked people's lists (their own parts since
+        // ask 152 §4), opened one after the other: every read still goes as the header's account, at most two at once.
+        + '\nthis.go = async () => { await loadSecurityCards(); await loadApps(); await loadBlocks(); }; this.atOnce = SECURITY_READS_AT_ONCE; this.getAuthToken = getAuthToken;', ctx);
     return { ctx, els, log, store };
 }
 
@@ -96,6 +98,10 @@ async function main() {
     }
     const section = fnSource(read('public/js/my/security.js'), 'loadSecuritySection');
     assert.ok(section.includes('loadSecurityCards()'), 'the Security section starts its cards through the queue');
+    // Signed-in apps and Blocked people are their own parts (ask 152 §4): read when they open, not with Security's cards.
+    assert.ok(!/loadApps|loadBlocks/.test(fnSource(read('public/js/my/security.js'), 'loadSecurityCards')), 'the section reads only its own three cards');
+    const core = read('public/js/my/core.js');
+    assert.ok(core.includes("allowed: ['loadApps', 'loadConsentApps'],") && core.includes("blocks: ['loadBlocks'],"), 'each list is read when its part opens');
     for (const fn of ['loadSessions', 'loadMfaSettings', 'loadPasskeySettings', 'loadApps', 'loadBlocks']) {
         assert.ok(!new RegExp(`\\b${fn}\\(\\)`).test(section), `the section does not start ${fn} outside the queue`);
     }

@@ -11,8 +11,11 @@ const profile = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my',
 
 assert.ok(html.includes('<div class="card" id="labels-card">') && html.includes('What you see'), 'the card');
 assert.ok(html.indexOf('id="consent-card"') < html.indexOf('id="labels-card"'), 'beside Your data choices');
-assert.ok(html.includes('<script src="/js/my/labels.js" defer></script>'), 'its script');
-assert.match(profile, /myPageReads = Promise\.allSettled\(\[[^\]]*\bloadLabelPrefs\(\),[^\]]*\]\);/, 'started with the page');
+// Account › What you see (ask 152 §4): its own part; its script and its read come when the part first opens.
+const core = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'core.js'), 'utf8');
+assert.ok(html.includes('<div class="section" id="sec-labels" data-my-tab="account">') && html.includes('class="myf-row" href="#labels" data-part="labels"'), 'its part and its row');
+assert.ok(!html.includes('src="/js/my/labels.js"') && core.includes("labels: { has: 'loadLabelPrefs', src: ['/js/my/labels.js'] }"), 'its script, with the part');
+assert.ok(core.includes("labels: ['loadLabelPrefs'],") && !/\bloadLabelPrefs\(\)/.test(profile), 'read when the part opens, not with the page');
 
 for (const id of ['nudity', 'language', 'graphic', '18+', 'flashing', 'spoilers']) assert.ok(js.includes(`['${id}', `), id);
 assert.ok(js.includes("[['show', 'Show'], ['blur', 'Blur'], ['hide', 'Hide']]"), 'three equal choices');

@@ -66,7 +66,7 @@ function consentRow(purpose) {
     const appsLabel = holders.length ? ` · ${holders.length === 1 ? '1 app' : `${holders.length} apps`} allowed` : '';
     const state = (active.length ? 'On for OpenVibe' : holders.length ? 'Off for OpenVibe' : 'Off by default') + appsLabel;
     const holdersNote = holders.length ? `<p class="consent-note consent-holders"><b>Still allowed for ${consentEsc(holders.join(', '))}.</b>
-        These buttons are OpenVibe's own choice. Turn an app off under <a href="#consent-apps">Apps you allowed</a>.</p>` : '';
+        These buttons are OpenVibe's own choice. Turn an app off under <a href="#consent-apps">Apps with access</a>.</p>` : '';
     const kinds = purpose.kinds.length ? `<div class="consent-kinds"><span class="consent-label">Which content</span>
         <div class="consent-kind-grid">${purpose.kinds.map((kind) => {
             const checked = current ? current.kinds.includes(kind) : false;
@@ -215,16 +215,23 @@ function renderConsentApps() {
 
 /** Turn one app's purpose off, or end a refusal's quiet days. The answer is the new "Apps you allowed". */
 async function saveConsentApp(btn, path, done) {
+    // Said under the list (Connections › Apps with access), where the button was pressed.
+    const say = (text, bad) => {
+        const el = document.getElementById('consent-apps-status');
+        if (!el) return consentStatus(text, bad);
+        el.textContent = text || '';
+        el.classList.toggle('consent-error', !!bad);
+    };
     btn.disabled = true;
-    consentStatus('Saving…', false);
+    say('Saving…', false);
     try {
         consentAppsDoc = await apiFetch(path, { method: 'DELETE' });
         renderConsentApps();
-        consentStatus(done, false);
-        loadConsent();   // the history shows the change
+        say(done, false);
+        if (consentDoc) loadConsent();   // Privacy's history shows the change, once it was read
     } catch (err) {
         btn.disabled = false;
-        consentStatus('Could not save that (' + (err && err.status ? 'HTTP ' + err.status : 'network error') + '). Nothing changed.', true);
+        say('Could not save that (' + (err && err.status ? 'HTTP ' + err.status : 'network error') + '). Nothing changed.', true);
     }
 }
 

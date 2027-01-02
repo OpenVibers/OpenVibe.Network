@@ -2,7 +2,7 @@
 // A dead address on /my (public/js/my/security.js, paintDeadAddress), in a real Chrome at 390 and 1280 px, dark and
 // light: when the account's own status says mail does not arrive, the page says "Mail does not arrive at this address.
 // Change it or take it out." first, with what the mail service said and both buttons, each 44 px; Change it opens
-// Profile with the Email field ready; Take it out saves an empty Email and the notice goes. A working address shows
+// Account › Email addresses with the field ready; Take it out saves an empty Email and the notice goes. A working address shows
 // nothing. Nothing scrolls sideways. The page's own my.html, my.css and openvibe-shared's kit.css; the account API is a
 // stand-in in the page.
 //   ov test test/my-mail-dead-chrome.test.js        (OV_SHOT_DIR=<dir> also writes the pictures)
@@ -94,10 +94,10 @@ const server = http.createServer((req, res) => {
                 assert.ok(v.ink !== v.ground && !v.sideways, `${name}: readable, nothing sideways (${JSON.stringify(v)})`);
                 if (shots) fs.writeFileSync(path.join(shots, `mail-dead-${width}-${light ? 'light' : 'dark'}.png`), Buffer.from((await p.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
 
-                // Change it: Profile, with the Email field ready to type over.
+                // Change it: Account › Email addresses (the address's one place, ask 152 §4), the field ready to type over.
                 await tap('#mail-dead-change');
                 await until(p, `document.activeElement && document.activeElement.id === 'pf-email'`);
-                assert.ok(await p.evaluate(`document.getElementById('sec-profile').classList.contains('active')`), `${name}: Profile is open`);
+                assert.ok(await p.evaluate(`document.getElementById('sec-emails').classList.contains('active')`), `${name}: Email addresses is open`);
                 if (shots) fs.writeFileSync(path.join(shots, `mail-dead-change-${width}-${light ? 'light' : 'dark'}.png`), Buffer.from((await p.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
 
                 // Take it out: an empty Email, saved as this page's account; the notice goes.
@@ -106,7 +106,7 @@ const server = http.createServer((req, res) => {
                 const calls = JSON.parse(await p.evaluate('JSON.stringify(__calls.filter((c) => c[0] === "PUT"))'));
                 assert.deepStrictEqual(calls, [['PUT', '/api/auth/profile', 'tok', { expect_user_id: '7', email: '' }]], `${name}: one save, as this account`);
                 assert.deepStrictEqual(JSON.parse(await p.evaluate(`JSON.stringify([document.getElementById('pf-email').value, __toast])`)),
-                    ['', 'The address is out of your account. You can add one any time in Profile.']);
+                    ['', 'The address is out of your account. You can add one any time in Account, Email addresses.']);
                 assert.ok(!(await look()).sideways);
                 await p.close();
 

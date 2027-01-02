@@ -27,6 +27,8 @@
         const ok = !!answer && typeof answer.use_for_training === 'boolean' && Number.isSafeInteger(answer.revision);
         confirmed = ok ? answer.use_for_training : null;
         if (ok) { revision = answer.revision; subject = subject || answer.subject; }
+        // Its row (Account › Privacy) says the side the server confirmed, as the switch does.
+        if (ok && typeof myRowState === 'function') myRowState('data', answer.use_for_training ? 'AI training of your posts: on' : 'AI training of your posts: off');
         input.indeterminate = confirmed === null;
         input.checked = confirmed === true;
         input.dataset.state = confirmed === null ? 'unknown' : (confirmed ? 'on' : 'off');
@@ -68,5 +70,7 @@
         if (confirmed === null || locked) return show(null);
         save(input.checked, confirmed);
     });
+    // It loads with its part (my/core.js MY_PART_SCRIPTS), so this first read is the part's.
+    if (typeof window !== 'undefined') window.loadAiTraining = () => check();
     check();
 })();

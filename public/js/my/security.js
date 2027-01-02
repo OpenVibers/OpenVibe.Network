@@ -14,7 +14,7 @@ function paintDeadAddress(st) {
     if (why) { why.textContent = st && st.bounce_reason ? `What the mail service said: ${st.bounce_reason}` : ''; why.hidden = !why.textContent; }
 }
 function changeDeadAddress() {
-    showSection('profile');
+    showSection('emails');   // the main address's one place (Account › Email addresses)
     const field = document.getElementById('pf-email');
     if (field) { field.scrollIntoView({ block: 'center' }); field.focus(); field.select(); }
 }
@@ -28,10 +28,10 @@ async function removeDeadAddress(btn) {
         const field = document.getElementById('pf-email');
         if (field) field.value = '';
         document.getElementById('mail-dead').hidden = true;
-        toast('The address is out of your account. You can add one any time in Profile.', 'success');
+        toast('The address is out of your account. You can add one any time in Account, Email addresses.', 'success');
         loadEmailStatus();
     } catch (e) {
-        if (e.code === 'auth.sign_in_again' && window.OpenVibeReauth) return window.OpenVibeReauth.go('/my#profile');
+        if (e.code === 'auth.sign_in_again' && window.OpenVibeReauth) return window.OpenVibeReauth.go('/my#emails');
         if (said) said.textContent = e.message || 'That did not work. Try again.';
     } finally { btn.disabled = false; }
 }
@@ -793,6 +793,9 @@ function loadSecuritySection() {
     // open then). A page of a full account whose tab went anonymous since is a switch, said below.
     if (securitySectionLoad || typeof myPageAccount === 'undefined' || !myPageAccount) return securitySectionLoad;
     securitySectionLoad = (async () => {
+        // The authenticator's and the passkeys' scripts load with the part (my/core.js MY_PART_SCRIPTS).
+        const scripts = typeof partScripts === 'function' ? partScripts('security') : null;
+        if (scripts) await scripts;
         if (myPageReads) await Promise.race([myPageReads, new Promise((r) => setTimeout(r, SECURITY_FIRST_WAIT_MS))]);
         await loadSecurityCards();
     })();
@@ -804,7 +807,9 @@ function loadSecuritySection() {
 // this first read, a card's Try again and the refresh after a Revoke, Block or Unblock all read as the header's account
 // or not at all. The same account with a renewed token is still the same account.
 function loadSecurityCards() {
-    return loadInTurn([loadMfaSettings, loadPasskeySettings, loadSessions, loadApps, loadBlocks], SECURITY_READS_AT_ONCE);
+    // Signed-in apps and Blocked people are their own parts now (Connections › Apps with access, Account › Blocked
+    // people: my/core.js MY_PART_READS), read when they open.
+    return loadInTurn([loadMfaSettings, loadPasskeySettings, loadSessions], SECURITY_READS_AT_ONCE);
 }
 // The token a Security card reads with: the header's account's (notifAccountToken), taken as the read leaves. Another
 // tab switched to B (or to anonymous mode): null, and the card says so and offers Reload instead of drawing B's
@@ -853,14 +858,22 @@ async function loadSessions() {
         // and this page allows inline script, so "<img onerror=…>" as a device name ran here, beside the sign-in token.
         for (const s of data.sessions) {
             const row = document.createElement('div'); row.className = 'linked-item session-row';
+            // A phone where the session says so (its name or User-Agent, as qrSetDevice reads it), else a computer: never
+            // the telephone handset for every row. The smartphone is my.css's .my-i-phone (the glyph set has none yet).
             const icon = document.createElement('span'); icon.className = 'svc-icon';
-            const i = document.createElement('i'); i.className = 'fa-solid fa-mobile-screen'; icon.appendChild(i);
+            const said = String(s.device_name || '');
+            const phone = /iPhone|iPod|Android|Mobile|Phone/i.test(said) && !/iPad|Tablet/i.test(said);
+            const i = document.createElement('i'); i.setAttribute('aria-hidden', 'true');
+            if (phone) i.className = 'my-i-phone'; else i.setAttribute('data-ov-icon', 'computer');
+            icon.appendChild(i);
             const main = document.createElement('div');
             const name = document.createElement('div'); name.className = 'svc-name'; name.textContent = s.device_name || 'Unknown Device';
             const meta = document.createElement('div'); meta.className = 'svc-user';
-            meta.textContent = `IP: ${s.ip || '?'} · Last used: ${new Date(s.last_used).toLocaleDateString()}`;
+            // Only what is known: no "IP: ?" for a session that kept none.
+            const used = s.last_used ? new Date(s.last_used) : null;
+            meta.textContent = [s.ip ? `IP: ${s.ip}` : '', used && !isNaN(used) ? `Last used: ${used.toLocaleDateString()}` : ''].filter(Boolean).join(' · ');
             main.append(name, meta);
-            const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-danger';
+            const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-outline';
             btn.textContent = 'Revoke'; btn.setAttribute('aria-label', 'Revoke ' + (s.device_name || 'Unknown Device'));
             btn.addEventListener('click', () => revokeSession(s.id, btn));
             row.append(icon, main, btn);
@@ -879,6 +892,8 @@ async function loadBlocks() {
     try {
         const data = await apiFetch('/api/v1/me/blocks', { token });
         box.replaceChildren();
+        const blocked = (data.blocks || []).length;
+        if (typeof myRowState === 'function') myRowState('blocks', blocked ? `${blocked} blocked` : 'Nobody blocked');
         if (!(data.blocks || []).length) {
             const p = document.createElement('p'); p.style.cssText = 'color:var(--text-muted);font-size:13px'; p.textContent = 'You have not blocked anyone.';
             box.appendChild(p); return;

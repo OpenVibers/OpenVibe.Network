@@ -70,6 +70,7 @@ function meStanding(doc) {
     if (!level) return;
     // "New" alone beside a name reads as a badge for something new: that level says "New member"; the others their own word.
     const word = level.name === 'New' ? 'New member' : level.name;
+    if (typeof myRowState === 'function') myRowState('standing', `Standing: ${word}`);
     chip.textContent = word;
     chip.setAttribute('aria-label', `Your standing: ${word}`);
 }
