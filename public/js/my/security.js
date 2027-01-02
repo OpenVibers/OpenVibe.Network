@@ -54,7 +54,7 @@ async function loadEmailStatus() {
                 ? `<p><strong>${esc(a.email)}</strong> is verified, but it is not your main address yet, so go-live emails have nowhere to go. Make it your main address under <a href="#account-emails-card">Email addresses</a>.</p>`
                 : `<p><strong>${esc(a.email)}</strong> is on your account but not verified yet, so go-live emails can't go to it. Verify it under <a href="#account-emails-card">Email addresses</a>: we send a link to that address.</p>`;
         } else if (!st.email) {
-            body.innerHTML = `<p>No email address on your account, so you can't receive go-live emails. Add one in <a href="#" onclick="showSection('profile');return false">Profile</a> — we'll send a confirmation link.</p>`;
+            body.innerHTML = `<p>No email address on your account, so you can't receive go-live emails. Add one under <a href="#emails">Email addresses</a>: we'll send a confirmation link.</p>`;
         } else if (st.bounced) {
             body.innerHTML = `<p><span style="color:var(--danger-text, var(--danger,#ef4444))"><i class="fa-solid fa-triangle-exclamation"></i> Mail does not arrive at <strong>${esc(st.email)}</strong>.</span> No email is sent there. Change it or take it out in <a href="#" onclick="changeDeadAddress();return false">Profile</a>.</p>`;
         } else if (st.verified) {

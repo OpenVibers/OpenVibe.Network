@@ -666,6 +666,8 @@ html[data-ov-motion=off] .me-act:hover{transform: none}
 .pp-places-row{display:flex;flex-wrap:wrap;gap:10px 18px}
 .pp-places-row .data-check{align-items:center}
 .pp-places-row .data-check input{margin-top:0}
+.data-check input[type=checkbox]:not(.ovk-switch){width:20px;height:20px;margin-top:0}   /* width:auto squeezed the shared box to an oval */
+#avatar-msg:not(:empty){margin-top:8px}
 #public-page-card > p.muted{margin-bottom:16px}
 
 /* Signed out on openvibe.my (public/js/my/profile.js showSignedOutHub): what the page is, one way in, what is inside. */

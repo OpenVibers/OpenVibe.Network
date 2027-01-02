@@ -32,8 +32,8 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('accou
                 const cs = getComputedStyle(row), inp = row.querySelector('input'), r = row.getBoundingClientRect(), ir = inp.getBoundingClientRect();
                 return { display: cs.display, textTransform: cs.textTransform, marginBottom: cs.marginBottom, width: r.width, input: [ir.width, ir.height], href: row.querySelector('a') ? row.querySelector('a').href : null };
             });
-            const save = document.querySelector('.btn-row .ovk-icon-btn'); const sr = save.getBoundingClientRect();
-            return { rows, save: { name: save.getAttribute('aria-label'), w: sr.width, h: sr.height, left: sr.left, right: sr.right }, vw: innerWidth, sw: document.documentElement.scrollWidth };
+            const save = document.querySelector('#profile-form [type="submit"]'); const sr = save.getBoundingClientRect();
+            return { rows, save: { name: save.textContent.trim(), w: sr.width, h: sr.height, left: sr.left, right: sr.right }, vw: innerWidth, sw: document.documentElement.scrollWidth };
         })())`));
         assert.strictEqual(got.vw, 390);
         assert.strictEqual(got.rows.length, 3, 'three switch rows');
@@ -45,8 +45,8 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('accou
             assert.ok(row.width > 250 && row.width <= 390, 'row fits the phone');
             assert.ok(row.input[0] >= 40 && row.input[0] <= 60 && row.input[1] >= 24 && row.input[1] <= 32, 'switch keeps its box');
         }
-        assert.strictEqual(got.save.name, 'Save changes');
-        assert.ok(got.save.w >= 24 && got.save.h >= 24 && got.save.left >= 0 && got.save.right <= 390, 'save action fits');
+        assert.strictEqual(got.save.name, 'Save profile');
+        assert.ok(got.save.w >= 44 && got.save.h >= 44 && got.save.left >= 0 && got.save.right <= 390, 'save action fits');
         // Real keyboard order through the three switches to the save button; Space toggles the focused switch.
         await page.evaluate("document.querySelector('#pf-color').focus()");
         const key = async (k, code, vk) => { await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: vk }); await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk }); };
@@ -65,7 +65,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('accou
         await key('Tab', 'Tab', 9);
         assert.strictEqual(await page.evaluate('document.activeElement.id'), 'levels-board', 'Tab reaches leaderboard switch');
         await key('Tab', 'Tab', 9);
-        assert.strictEqual(await page.evaluate("document.activeElement.getAttribute('aria-label')"), 'Save changes', 'Tab reaches save');
+        assert.strictEqual(await page.evaluate("document.activeElement.textContent.trim()"), 'Save profile', 'Tab reaches save');
         await page.close();
         console.log('account-switch-rows-chrome: 390x844 rows, keyboard and save');
     } finally { await browser.close(); await server.close(); fs.rmSync(tmp, { recursive: true, force: true }); }

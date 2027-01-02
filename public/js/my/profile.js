@@ -308,7 +308,7 @@ function renderProfile(user) {
         const emailHint = document.getElementById('pf-email-hint');
         if (emailHint) emailHint.textContent = DEFAULT_EMAIL_HINT;
         const saveButton = document.querySelector('#profile-form .btn-primary');
-        if (saveButton) saveButton.textContent = 'Save Changes';
+        if (saveButton) saveButton.textContent = 'Save profile';
     }
 }
 
