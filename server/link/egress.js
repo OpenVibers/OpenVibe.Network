@@ -227,7 +227,7 @@ async function ownRoute(db, owner, now) {
     return { mode: 'link', device: online.id, device_name: online.name || 'My computer', relay_url: online.relay_url, ...prefs, routes };
 }
 
-async function open(db, { session_id: session, credential, node_id: nodeId, link_id: linkId }, now = Date.now(), { bot } = {}) {
+async function open(db, { session_id: session, credential, node_id: nodeId, link_id: linkId, route }, now = Date.now(), { bot } = {}) {
     // Link's exit names itself link_id (internal/egress/client.go Open); node_id is what this side always read, so every
     // session was refused (12-13: Link 0.93.4's refusal log, "OpenVibe did not confirm the session"). Either name.
     const device = nodeId || linkId;
@@ -242,6 +242,8 @@ async function open(db, { session_id: session, credential, node_id: nodeId, link
     if (!row || row.ended || Number(row.expires_at) <= now || row.node_id !== device ||
         !crypto.timingSafeEqual(Buffer.from(row.credential_hash, 'hex'), Buffer.from(sha(credential), 'hex'))) throw fail(403, 'refused');
     const target = await node(db, device);
+    // A route credential (./routing.js, plan routes R2): its route and location decide, for its one host and port.
+    if (row.route) return require('./routing').recheck(db, row, route, now);
     // Never trust the ownership captured at registration: unpairing, transfers and opt-out take effect here.
     if (target.owner_kind !== 'user' || target.owner_subject !== row.owner_subject) {
         // Another person's machine only as an OpenVibe exit, for the desk session settled to it (never a route session).
@@ -344,13 +346,17 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
         }));
         self.put('/egress/heartbeat', express.json({ limit: '2kb' }), wrap(async (req, res) => {
             const db = req.app.locals.db, n = await ownNode(db, req);
-            if (n.owner_kind !== 'user') throw fail(403, 'person_required');
+            // OpenVibe's own and a project's machines say they are online only to carry routes (./routing.js), so only
+            // while NETWORK_ROUTES is on; who may use them is still routing's carriage(), never this row.
+            const routesOnly = n.owner_kind !== 'user';
+            if (routesOnly && !(['platform', 'project'].includes(n.owner_kind) && require('./routing').isEnabled())) throw fail(403, 'person_required');
             const url = String(req.body?.relay_url || '');
             // A device cannot make a cloud host connect to an arbitrary URL or local address.
             if (!/^wss:\/\/[a-z0-9-]+\.openvibe\.link\/__ov_egress$/.test(url)) throw fail(422, 'invalid_relay');
             await db.prepare(`INSERT INTO link_egress_devices(node_id, relay_url, checked_at) VALUES (?, ?, ?)
                 ON CONFLICT(node_id) DO UPDATE SET relay_url = EXCLUDED.relay_url, checked_at = EXCLUDED.checked_at`).run(n.id, url, now());
-            res.json(await settings(db, n.owner_subject));
+            // A machine nobody owns as a person has no person's settings: it carries route credentials only.
+            res.json(routesOnly ? { routes_only: true } : await settings(db, n.owner_subject));
         }));
         // A cloud Node can read only the decision for a desk assigned to its own Bot machine id.
         self.get('/egress/desks/:desk', wrap(async (req, res) => {
@@ -464,4 +470,4 @@ function publicRouter() {
     return r;
 }
 
-module.exports = { cloudMachine, cloudHost, settleDesk, deskPlan, publicRouter, mount, settings, validateSettings, selectRoute, open, egressCredential, EXPLANATION, DEFAULT_BYTES };
+module.exports = { newSession, cloudMachine, cloudHost, settleDesk, deskPlan, publicRouter, mount, settings, validateSettings, selectRoute, open, egressCredential, EXPLANATION, DEFAULT_BYTES };

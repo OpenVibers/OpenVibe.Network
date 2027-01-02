@@ -803,6 +803,16 @@ if (require('./link/mesh-domains').isEnabled()) {
     app.use('/api/v1/mesh/names', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-names').router(requireAuth,
         { bot: require('./registry/machines').createBotClient({ baseUrl: config.services.bot.internalUrl, privateKey, issuer: config.jwt.issuer }) }));
 }
+// Routes (plan routes 12-22, R2): where OpenVibe's outgoing connections leave from, one admin setting for every site
+// (server/link/routing.js). Off unless NETWORK_ROUTES is on; off means nothing is mounted.
+if (require('./link/routing').isEnabled()) {
+    const routeRouters = require('./link/routing').routers({ requireAuth });
+    app.use('/api/v1/routes', rateLimit({ windowMs: 60_000, max: 600 }), routeRouters.api);
+    app.use(['/api/v1/admin/routes', '/api/v1/admin/route-locations'], rateLimit({ windowMs: 60_000, max: 60 }));
+    app.use('/api/v1/admin', routeRouters.admin);
+    // A person's switch for their own machines (plan routes R5, server/link/routing-admin.js).
+    app.use('/api/v1/me/route-sharing', rateLimit({ windowMs: 60_000, max: 60 }), routeRouters.me);
+}
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
 {
@@ -1662,6 +1672,8 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
     timers.push(setInterval(() => require('./identity/usernames').maintenance(db).catch((e) => console.warn('[Username] upkeep failed:', e.code)), 60_000));
     // The OpenVibe exit's abuse log: 30 days after a stream's last bytes, unless a complaint holds it (server/link/exit.js).
     timers.push(setInterval(() => require('./link/exit').prune(db, Date.now()).catch((e) => console.warn('[Exit log] prune failed:', e.message)), 60 * 60 * 1000));
+    // Routes' history: 90 days, whether NETWORK_ROUTES is on now or was once (server/link/routing-admin.js).
+    timers.push(setInterval(() => require('./link/routing-admin').prune(db, Date.now()).catch((e) => console.warn('[Routes] history prune failed:', e.message)), 60 * 60 * 1000));
     timers.push(setInterval(() => notificationService.maintenance().catch((e) => console.warn('[Notifications] maintenance failed:', e.message)), 60 * 60 * 1000));
 
     // Process email queue every 2 minutes

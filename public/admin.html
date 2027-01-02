@@ -106,6 +106,7 @@
                 <button class="admin-tab-btn" onclick="showTab('analytics',this)"><i class="fa-solid fa-chart-column"></i> Analytics</button>
                 <button class="admin-tab-btn owner-only" onclick="showTab('domains',this)"><i class="fa-solid fa-globe"></i> Domains</button>
                 <button class="admin-tab-btn" onclick="showTab('hosting',this)"><i class="fa-solid fa-server"></i> Hosting</button>
+                <button class="admin-tab-btn" id="routes-tab-btn" data-off onclick="showTab('routes',this)"><i data-ov-icon="route" aria-hidden="true"></i> Routes</button>
                 <button class="admin-tab-btn owner-only" onclick="showTab('storage',this)"><i class="fa-solid fa-hard-drive"></i> Storage</button>
                 <button class="admin-tab-btn owner-only" onclick="showTab('grants',this)"><i class="fa-solid fa-key"></i> Service grants</button>
                 <button class="admin-tab-btn" onclick="location.href='/admin/crawlers'"><i class="fa-solid fa-globe"></i> Crawlers</button>
@@ -660,6 +661,11 @@
         </div>
     </div>
 
+    <!-- Routes (plan routes R5): where OpenVibe's connections to other sites go out from (js/admin/routes.js; NETWORK_ROUTES). -->
+    <div class="section admin-clarity" id="sec-routes">
+        <div id="routes-content"><div class="loading">Loading...</div></div>
+    </div>
+
     <div class="section admin-clarity" id="sec-domains">
         <p class="admin-intro">These addresses route people to tools across OpenVibe. Add or change an address when introducing a domain; remove the saved override to return to the built-in routing.</p>
         <div id="domains-content"><div class="loading">Loading...</div></div>
@@ -753,6 +759,8 @@
 <script src="/js/admin/analytics.js" defer></script>
 <script src="/js/admin/domains.js" defer></script>
 <script src="/js/admin/hosting.js" defer></script>
+<script src="/js/admin/routes.js" defer></script>
+<script src="/js/admin/route-form.js" defer></script>
 <script src="/js/admin/team.js" defer></script>
 <script src="/js/admin/term-requests.js" defer></script>
 <script src="/js/admin/boot.js" defer></script>

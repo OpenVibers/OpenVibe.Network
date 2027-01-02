@@ -40,6 +40,7 @@ const tabLoaders = {
     analytics: loadAnalytics,
     domains: loadDomains,
     hosting: loadHosting,
+    routes: loadRoutes,
     team: loadTeam,
 };
 
@@ -91,6 +92,7 @@ async function _bootAdmin() {
     // Open the tab from the URL slug (or restore the last-visited location).
     routeFromUrl();
     loadReviewCount();
+    routesNavProbe();
 }
 
 /**
@@ -169,7 +171,8 @@ function filterAdminNav(query) {
  * only the ones whose button carries the owner-only marker, so a button that lost it is still never listed or found.
  */
 function _adminTabAllowed(tab) {
-    if (tab.style.display === 'none') return false;
+    // data-off: a tab whose part is off on this server until its own check says otherwise (Routes, js/admin/routes.js).
+    if (tab.style.display === 'none' || tab.hasAttribute('data-off')) return false;
     const id = ((tab.getAttribute('onclick') || '').match(/showTab\('([^']+)'/) || [])[1];
     return !(id && OWNER_ONLY_TABS.has(id) && currentUser && !currentUser.is_owner);
 }

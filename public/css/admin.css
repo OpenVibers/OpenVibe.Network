@@ -980,3 +980,91 @@ html[data-ov-motion="off"] .setup-more>summary::before{transition:none}
 .username-tools summary { cursor: pointer; padding: 10px 0; }
 .username-tools ul { margin-left: 18px; }
 .username-tools li { margin-bottom: 8px; }
+
+/* Routes (plan routes R5, js/admin/routes.js): one card per route, its pool in order with a drag handle, then the
+   locations with their On and Drain switches. Theme tokens only; every control is at least 44 px on touch. */
+#sec-routes .rt-route { display: grid; gap: 10px; min-width: 0; }
+#sec-routes .rt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+#sec-routes .rt-head h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1.05rem; min-width: 0; overflow-wrap: anywhere; }
+#sec-routes .rt-head h3 i, #sec-routes .rt-locs h3 i { color: var(--accent); }
+#sec-routes .rt-head code { color: var(--text-muted); font-size: .85rem; overflow-wrap: anywhere; }
+#sec-routes .rt-badge { margin-left: auto; padding: 3px 10px; border-radius: 999px; font-size: .8rem; font-weight: 700; border: 1px solid var(--border); }
+#sec-routes .rt-badge.is-ok { color: var(--success-text, var(--success)); border-color: var(--success); }
+#sec-routes .rt-badge.is-bad { color: var(--danger-text, var(--danger)); border-color: var(--danger); }
+#sec-routes .rt-badge.is-off { color: var(--text-muted); }
+#sec-routes .rt-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; list-style: none; color: var(--text-secondary); font-size: .9rem; }
+#sec-routes .rt-facts li { overflow-wrap: anywhere; min-width: 0; }
+#sec-routes .rt-sub { margin: 6px 0 0; font-size: .95rem; }
+#sec-routes .rt-hint, #sec-routes .rt-note { margin: 0; color: var(--text-muted); font-size: .88rem; line-height: 1.45; }
+#sec-routes .rt-paused { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--danger); border-radius: 10px; background: var(--bg-secondary); }
+#sec-routes .rt-paused p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+#sec-routes .rt-paused b { color: var(--danger-text, var(--danger)); }
+#sec-routes .rt-paused .btn { justify-self: start; min-height: 44px; }
+#sec-routes .rt-reason { color: var(--text); }
+#sec-routes .rt-pool, #sec-routes .rt-loc-list, #sec-routes .rt-test-list, #sec-routes .rt-events { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+#sec-routes .rt-pool-item, #sec-routes .rt-loc-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 6px; border: 1px solid var(--border);
+    border-radius: 10px; background: var(--bg-card); }
+#sec-routes .rt-pool-item.is-dragging { border-color: var(--accent); box-shadow: 0 6px 18px -8px var(--shadow); position: relative; z-index: 1; }
+#sec-routes .rt-pool-item.is-down, #sec-routes .rt-pool-item.is-refused { border-left: 3px solid var(--danger); }
+#sec-routes .rt-pool-item.is-slow { border-left: 3px solid var(--warning); }
+#sec-routes .rt-grip, #sec-routes .rt-step { display: grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 8px;
+    background: transparent; color: var(--text-secondary); cursor: pointer; }
+#sec-routes .rt-grip { cursor: grab; touch-action: none; }
+#sec-routes .rt-pool-item.is-dragging .rt-grip { cursor: grabbing; }
+#sec-routes .rt-grip:hover, #sec-routes .rt-step:hover:not(:disabled) { background: var(--bg-hover, var(--bg-tertiary)); color: var(--text); }
+#sec-routes .rt-grip:focus-visible, #sec-routes .rt-step:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#sec-routes .rt-step:disabled { opacity: .35; cursor: default; }
+#sec-routes .rt-n { flex: none; width: 24px; text-align: center; font-weight: 800; color: var(--text-muted); }
+#sec-routes .rt-loc { display: grid; flex: 1; min-width: 0; gap: 2px; }
+#sec-routes .rt-loc b { overflow-wrap: anywhere; }
+#sec-routes .rt-loc small { color: var(--text-muted); line-height: 1.35; overflow-wrap: anywhere; }
+#sec-routes .rt-loc-row { flex-wrap: wrap; padding: 8px 10px; }
+#sec-routes .rt-switch { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 4px; cursor: pointer; }
+#sec-routes .rt-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+#sec-routes .rt-acts .btn { min-height: 44px; }
+#sec-routes .rt-test:empty { display: none; }
+#sec-routes .rt-test, #sec-routes .rt-history { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--bg-secondary); }
+#sec-routes .rt-history[hidden] { display: none; }
+#sec-routes .rt-answer { margin: 0; line-height: 1.45; }
+#sec-routes .rt-test-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+#sec-routes .rt-test-list li.is-ready i { color: var(--success-text, var(--success)); }
+#sec-routes .rt-test-list li.is-not i { color: var(--danger-text, var(--danger)); }
+#sec-routes .rt-test-list span { color: var(--text-secondary); }
+#sec-routes .rt-events li { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 1fr); gap: 2px 12px; line-height: 1.45; }
+#sec-routes .rt-events time { color: var(--text-muted); font-size: .85rem; }
+#sec-routes .rt-events span { overflow-wrap: anywhere; }
+#sec-routes .rt-events li.is-bad span { color: var(--danger-text, var(--danger)); }
+#sec-routes .rt-history .btn { justify-self: start; min-height: 44px; }
+#sec-routes .rt-locs { display: grid; gap: 10px; }
+#sec-routes .rt-locs h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+/* New route and Edit (js/admin/route-form.js): the shared ov-field and ov-choice look, in sections of their own. */
+#sec-routes [hidden] { display: none !important; }
+#sec-routes .rt-form { display: grid; gap: 16px; min-width: 0; }
+#sec-routes .rt-form h3 { display: flex; align-items: center; gap: 8px; margin: 0; overflow-wrap: anywhere; }
+#sec-routes .rt-form h3 i { flex: none; color: var(--accent); }
+#sec-routes .rt-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px 16px; }
+#sec-routes .rt-fs { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--border); }
+#sec-routes .rt-fs legend { padding: 0 8px 0 0; font-weight: 700; }
+#sec-routes .rt-fs .ov-choices { grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); }
+#sec-routes .rt-name { align-self: start; min-height: 44px; display: flex; align-items: center; overflow-wrap: anywhere; }
+#sec-routes .rt-hosts, #sec-routes .rt-picks { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+#sec-routes .rt-host { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 9em) 44px; gap: 8px; align-items: end; }
+#sec-routes .rt-part { display: grid; gap: 4px; min-width: 0; font-size: .85rem; font-weight: 650; color: var(--text-secondary); }
+#sec-routes .rt-fs > .btn { justify-self: start; }
+#sec-routes .rt-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
+#sec-routes .rt-pick > .rt-switch { flex: 1 1 14em; min-width: 0; }
+#sec-routes .rt-pick:not(:has([name="loc"]:checked)) .rt-weight { display: none; }   /* a weight only for a location in the pool */
+#sec-routes .rt-weight { display: inline-flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: .9rem; }
+/* The panel's phone rule stretches every input but a checkbox (.admin-clarity, 600 px): not a choice's dot, nor a weight. */
+#sec-routes .ov-choice > input[type=radio] { width: 18px !important; min-width: 18px !important; }
+#sec-routes .rt-weight input { width: 6.5em !important; }
+#sec-routes .rt-roll { max-width: 20em; }
+#sec-routes .rt-form > .rt-switch { justify-self: start; }
+@media (max-width: 600px) {
+    #sec-routes .rt-host { grid-template-columns: minmax(0, 1fr) 44px; }
+    #sec-routes .rt-host .rt-part:first-child { grid-column: 1 / -1; }
+    #sec-routes .rt-pick { padding-bottom: 8px; }
+    #sec-routes .rt-badge { margin-left: 0; }
+    #sec-routes .rt-events li { grid-template-columns: minmax(0, 1fr); }
+    #sec-routes .rt-loc-row .rt-loc { flex-basis: 100%; }
+}

@@ -757,6 +757,8 @@ function mcForOthers(m) {
             { saves: { ...saves('shared-jobs', jobsYes, 'runs only yours.'), ...needs('Only their tools run now, with no network: its internet connection is only for your own jobs.') }, disabled: !canJobs && !c.shared_jobs, hint: canJobs ? '' : 'This computer runs only your own tasks. Set it up again with: openvibe-link install --worker --serve-others' }));
     }
     if (typeof mcAccessSwitches === 'function') field.append(...[mcAccessSwitches(m, 'others')].filter(Boolean));
+    // Routes (plan routes R5, route-sharing.js): other people's OpenVibe connections through it, off until you say.
+    if (typeof mcRouteSwitch === 'function') field.append(...[mcRouteSwitch(m)].filter(Boolean));
     return field;
 }
 
