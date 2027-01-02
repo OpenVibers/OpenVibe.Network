@@ -97,7 +97,7 @@ function render(src, providers, hrefFor, { mount = false } = {}) {
 }
 
 /** The page as it goes out, with the providers this Network offers today. */
-async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true, returnTo = '', path = '', url = '' } = {}) {
+async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true, returnTo = '', path = '', url = '', phone = false } = {}) {
     let providers = [];
     if (wanted) {
         try {
@@ -117,8 +117,24 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
     if (purpose) {
         html = html.replace('<p class="login-purpose" id="login-purpose" hidden></p>', () => `<p class="login-purpose" id="login-purpose">${esc(purpose)}</p>`);
     }
+    html = html.replace(PHONE_LINE_MARK, () => (phone && path === '/login' ? PHONE_LINE : ''))
+        .replace(PHONE_MARK, () => (phone && path === '/login' ? PHONE_PANEL : ''));
     return { html, providers };
 }
+
+// Sign in with your phone (server/auth/qr-page-signin.js): a quiet panel beside the form from 700 px, one line under
+// the buttons below that. Empty until js/login-phone.js has a code; the words are here so the first paint has them.
+const PHONE_LINE_MARK = '<!--OV:PHONE-SIGNIN-LINE-->';
+const PHONE_MARK = '<!--OV:PHONE-SIGNIN-->';
+const PHONE_LINE = '<button type="button" class="phone-signin-open" id="phone-signin-open" aria-controls="phone-signin" aria-expanded="false">Show a code for another phone</button>';
+const PHONE_PANEL = `<aside class="phone-signin" id="phone-signin" aria-labelledby="phone-signin-title">
+        <h2 id="phone-signin-title">Or sign in with your phone</h2>
+        <div class="phone-signin-qr" id="phone-signin-qr" role="img" aria-label="Sign-in code"></div>
+        <p class="phone-signin-number" id="phone-signin-number" hidden>Number <b id="phone-signin-digits"></b></p>
+        <p class="phone-signin-line" id="phone-signin-line" aria-live="polite">Scan it with the camera of a phone where you are signed in</p>
+        <button type="button" class="phone-signin-again" id="phone-signin-again" hidden>Show a new code</button>
+    </aside>
+    <script src="/js/login-phone.js" defer></script>`;
 
 /**
  * Where /login sends a sign-in that is not an app's, read from the request URL exactly as public/js/login.js
