@@ -22,10 +22,12 @@ const PROFILE = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my',
 
 assert.match(HTML, /<section class="card" id="standing-card" aria-labelledby="standing-title" hidden>/, 'the card, hidden until it loads');
 assert.ok(HTML.indexOf('id="account-id-card"') < HTML.indexOf('id="standing-card"'), 'after the account ID');
-assert.ok(HTML.indexOf('id="standing-card"') < HTML.indexOf('id="avatar-card"'), 'before the avatar');
+// Account › Standing and account ID (ask 152): the two cards are one part of the Account tab.
+const part = HTML.slice(HTML.indexOf('id="sec-standing" data-my-tab="account"'), HTML.indexOf('id="sec-export"'));
+assert.ok(part.includes('id="account-id-card"') && part.includes('id="standing-card"'), 'in Account, beside the account ID');
 assert.ok(HTML.includes('<script src="/js/my/standing.js" defer></script>'), 'its script');
 assert.match(PROFILE, /startUsernameEditor\(data\.user\);\s*myPageReads = Promise\.allSettled\(\[\s*loadStanding\(\),/, 'started for a signed-in person only');
-const fixed = HTML.slice(HTML.indexOf('id="standing-card"'), HTML.indexOf('id="avatar-card"'));
+const fixed = HTML.slice(HTML.indexOf('id="standing-card"'), HTML.indexOf('id="sec-export"'));
 assert.match(fixed, /file size, disk space, how many things run at once, and limits for apps, services and people who are not signed in/, 'what never scales');
 assert.match(fixed, /not what you may do/, 'a level is not access');
 assert.match(fixed, /scales your limits by the level your session carries/, 'the session\'s level is the one in force');

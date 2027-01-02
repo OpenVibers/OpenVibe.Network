@@ -21,11 +21,10 @@ const LINK = Object.freeze([
     { label: 'My Account', href: 'https://openvibe.my/' },
 ]);
 
+// openvibe.my is one page with its own six tabs (public/js/my/frame.js, ask 152): the bar names the page only, and its
+// menu keeps search and every site. Profile, Themes and Security were a second set of tabs over the first.
 const MY = Object.freeze([
     { label: 'My Account', href: '/' },
-    { label: 'Profile', href: '/profile' },
-    { label: 'Themes', href: '/themes' },
-    { label: 'Security', href: '/security' },
 ]);
 
 const HOSTS = new Set(['openvibe.network', 'www.openvibe.network', 'openvibe.link', 'www.openvibe.link', 'openvibe.my', 'www.openvibe.my']);

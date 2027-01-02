@@ -25,7 +25,7 @@ const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
 const MY = read('public', 'my.html');
 const cut = (re) => { const m = re.exec(MY); assert.ok(m, `my.html has ${re}`); return m[0]; };
 // The account home as my.html has it, from the header through You, today: Needs you, the quick actions, the Agents row.
-const home = cut(/<div class="page" id="main">[\s\S]*?(?=<div class="card" id="account-emails-card">)/);
+const home = cut(/<div class="page" id="main">[\s\S]*?(?=<h2 class="settings-h")/);
 assert.ok(home.includes('id="needs-you"') && home.includes('id="me-agents"'));
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
 const shared = path.dirname(require.resolve('openvibe-shared/package.json'));

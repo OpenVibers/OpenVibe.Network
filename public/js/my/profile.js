@@ -19,13 +19,13 @@ const OV_NAV_AUTH = MY_HOST ? {
 // also renders /machines there), and Network's own pages everywhere else. Never the shared fallback: that is
 // Home, My Account, Themes on every host (the owner, 2026-11-12).
 const OV_PAGE_LINKS = MY_HOST
-    ? [{"label":"My Account","href":"/"},{"label":"Profile","href":"/profile"},{"label":"Themes","href":"/themes"},{"label":"Security","href":"/security"}]
+    ? [{"label":"My Account","href":"/"}]
     : location.hostname.replace(/^www\./, '') === 'openvibe.link'
         ? [{"label":"Link","href":"/","icon":"fa-desktop","featured":true},{"label":"Machines","href":"/machines","icon":"fa-laptop"},{"label":"Network","href":"https://openvibe.network/"},{"label":"My Account","href":"https://openvibe.my/"}]
         : [{"label":"Network","href":"/"},{"label":"Link","href":"https://openvibe.link/","icon":"fa-desktop","featured":true},{"label":"My Account","href":"https://openvibe.my/"},{"label":"Wallet","href":"/wallet"},{"label":"Themes","href":"/themes"}];
 
-// /my#delete is the return target of the re-authentication path (and a deep link): it opens the accounts
-// section and puts the cursor in the delete confirmation field. Read before core.js rewrites the hash.
+// /my#delete is the return target of the re-authentication path (and a deep link): it opens Account › Your data
+// and puts the cursor in the delete confirmation field. Read before core.js rewrites the hash.
 const OV_DELETE_DEEP_LINK = window.location.hash === '#delete';
 /** Seconds left in the 10-minute fresh sign-in window, from the token's auth_time (OIDC; readable, not secret). */
 function freshSignInLeft() {

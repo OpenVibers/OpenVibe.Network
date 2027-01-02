@@ -59,13 +59,14 @@ const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
 assert.ok(!/Quick Access|showcase-grid|quick-access/.test(HTML), 'the Quick Access grid is gone');
 assert.ok(!/buildDashboardShowcase/.test(TOOLS + BOOT), 'and its builder');
 assert.match(HTML, /id="today"/);
-assert.ok(HTML.indexOf('id="today"') < HTML.indexOf('id="settings"') && HTML.indexOf('id="settings"') < HTML.indexOf('class="section-tabs"'), 'You, today first, then Settings');
+assert.ok(HTML.indexOf('id="my-tabs"') < HTML.indexOf('id="today"') && HTML.indexOf('id="today"') < HTML.indexOf('<div class="settings"'), 'the tabs, then You, today (Home), then the other tabs\' parts');
 assert.ok(!/user\.email \? ' · '/.test(PROFILE), 'the email is not beside your name (this page may be on a stream)');
 assert.match(BOOT, /loadToday\(\)/, 'boot starts it');
 assert.match(HTML, /id="coins"/, 'the navbar\'s OpenCoins chip (/my#coins) lands on Your money');
 const CSS = fs.readFileSync(path.join(__dirname, '..', 'public/css/my.css'), 'utf8');
-assert.ok(HTML.indexOf('<div class="settings">') < HTML.indexOf('class="section-tabs"') && HTML.indexOf('class="section-tabs"') < HTML.indexOf('id="sec-anon"'), 'the settings are one block: the tabs, then every section');
-assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;grid-template-columns:208px minmax\(0,1fr\)/, 'on a computer the tabs are a sidebar beside the open section (L43)');
+assert.ok(HTML.indexOf('<div class="settings"') < HTML.indexOf('class="myf-parts"') && HTML.indexOf('class="myf-parts"') < HTML.indexOf('id="sec-anon"'), 'the parts are one block: the rows, then every part');
+const FRAME_CSS = fs.readFileSync(path.join(__dirname, '..', 'public/css/my-frame.css'), 'utf8');
+assert.match(FRAME_CSS, /@media \(min-width: 900px\) \{[\s\S]*\.settings \{ display: grid; grid-template-columns: 280px minmax\(0, 1fr\)/, 'on a computer the rows stand beside the open part');
 
 (async () => {
     // ── Everything at once ──
@@ -342,7 +343,7 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     // ── Agents (plan 61): the phone's way into the Action Center, counted from the lists it opens ──
     p = page();
     assert.ok(HTML.indexOf('id="me-acts"') < HTML.indexOf('id="me-agents"') && HTML.indexOf('id="me-agents"') < HTML.indexOf('id="today"'), 'Agents sits under the quick actions');
-    assert.match(HTML, /<a class="me-agents" id="me-agents" href="#notifications" hidden>/, 'hidden until today.js has drawn it, a real link first');
+    assert.match(HTML, /<a class="me-agents" id="me-agents" data-my-tab="home" href="#notifications" hidden>/, 'hidden until today.js has drawn it, a real link first');
     assert.match(CSS, /\.me-agents \{[^}]*min-height: 56px/, 'a tap target taller than 44 px');
     assert.doesNotMatch(CSS, /@media[^{]*\{[^}]*\.me-agents\b[^}]*display: none/, 'no screen size hides it');
     assert.match(CSS, /\.link-hub :is\([^)]*#me-agents/, 'the Machines hub alone leaves it out');

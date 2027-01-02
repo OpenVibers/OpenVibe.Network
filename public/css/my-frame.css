@@ -1,0 +1,62 @@
+/* openvibe.my's frame (public/js/my/frame.js, ask 152): the top card, six tabs under it, and only the open tab below.
+   Every block of my.html names its tab in data-my-tab; body[data-my-at] is the open one (Home until the script says).
+   openvibe.link's hub (body.link-hub) has none of this: my.css keeps it the Machines section alone. Theme tokens only. */
+.myf-tabs, .myf-anon, .myf-back { display: none; }
+body:not(.link-hub) [data-my-tab=""] { display: none !important; }
+body:not(.link-hub):not([data-my-at]) [data-my-tab]:not([data-my-tab~="home"]),
+body:not(.link-hub)[data-my-at="home"] [data-my-tab]:not([data-my-tab~="home"]),
+body:not(.link-hub)[data-my-at="profile"] [data-my-tab]:not([data-my-tab~="profile"]),
+body:not(.link-hub)[data-my-at="apps"] [data-my-tab]:not([data-my-tab~="apps"]),
+body:not(.link-hub)[data-my-at="inbox"] [data-my-tab]:not([data-my-tab~="inbox"]),
+body:not(.link-hub)[data-my-at="connections"] [data-my-tab]:not([data-my-tab~="connections"]),
+body:not(.link-hub)[data-my-at="account"] [data-my-tab]:not([data-my-tab~="account"]),
+body.my-anon:not(.link-hub) [data-my-account] { display: none !important; }
+body:not(.link-hub).my-machines-open { padding-bottom: 40px; }
+body:not(.link-hub) .me { margin-bottom: 12px; }
+
+/* The tabs: icon over word on a phone, all six in one row down to 360 px; icon beside word on a computer. */
+body:not(.link-hub) .myf-tabs { position: sticky; top: var(--ovk-top, 52px); z-index: 30; display: flex; gap: 2px; margin: 0 -20px 16px; padding: 4px 8px;
+    background: var(--bg); border-bottom: 1px solid var(--border); }
+.myf-tab { position: relative; flex: 1 1 auto; min-width: 44px; min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 3px; padding: 4px 3px; border-radius: 10px; color: var(--text-secondary); font-size: 12px; font-weight: 650; line-height: 1.1; text-decoration: none; white-space: nowrap; }
+.myf-tab i { display: block; width: 22px; height: 22px; font-size: 22px; line-height: 1; }
+.myf-tab:hover { color: var(--text); background: var(--bg-secondary); }
+.myf-tab[aria-selected="true"] { color: var(--text); background: var(--bg-card); box-shadow: inset 0 -2px 0 var(--accent); }
+.myf-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.myf-n { position: absolute; top: 2px; left: calc(50% + 6px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent-strong, var(--accent));
+    color: var(--on-accent-strong, var(--on-accent, #fff)); font-size: 12px; font-weight: 750; line-height: 18px; text-align: center; }
+body.my-anon:not(.link-hub) .myf-anon { display: block; margin: -6px 0 14px; color: var(--text-secondary); font-size: 13px; }
+@media (max-width: 600px) { body:not(.link-hub) .myf-tabs { margin: 0 -12px 12px; padding: 4px; } }
+
+/* A tab's parts: grouped rows (icon, name, one short line). */
+.myf-parts { display: grid; gap: 2px; padding: 6px; margin-bottom: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-card); }
+.myf-row { display: grid; grid-template-columns: 28px minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: auto; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px; border-radius: 10px;
+    color: var(--text); text-decoration: none; }
+.myf-row > i { display: block; width: 22px; height: 22px; font-size: 22px; justify-self: center; color: var(--accent-light, var(--accent)); }
+.myf-row b { display: block; font-size: 15px; font-weight: 700; }
+.myf-row small { display: block; overflow: hidden; color: var(--text-secondary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.myf-row:hover { background: var(--bg-secondary); }
+.myf-row.active { background: var(--bg-secondary); box-shadow: inset 3px 0 0 var(--accent); }
+.myf-row:focus-visible, .myf-back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.myf-back { align-items: center; gap: 10px; min-height: 44px; margin: 0 0 12px; color: var(--text); font-size: 18px; font-weight: 800; text-decoration: none; }
+.myf-back::before, .myf-row::after { content: ""; width: 9px; height: 9px; border: solid var(--text-secondary); border-width: 0 0 2px 2px; transform: rotate(45deg); }
+.myf-row::after { transform: rotate(-135deg); }
+
+/* A phone: the list, or one part alone with a way back. The Apps tab has no rows: its things stand in the tab. */
+@media (max-width: 899px) {
+    body:not(.link-hub):not([data-my-open]) .settings > .section { display: none !important; }
+    body:not(.link-hub)[data-my-open] .myf-parts { display: none !important; }
+    body:not(.link-hub)[data-my-open]:not([data-my-at="apps"]) .myf-back { display: flex; }
+}
+/* A computer: the list (280 px) beside the open part, the first row open when none was asked for. */
+@media (min-width: 900px) {
+    .page { max-width: 1080px; }
+    body:not(.link-hub) .myf-tabs { justify-content: flex-start; gap: 4px; padding: 6px 8px; }
+    .myf-tab { flex: 0 1 auto; flex-direction: row; gap: 8px; min-height: 44px; padding: 6px 14px; font-size: 14px; }
+    .myf-tab i { width: 18px; height: 18px; font-size: 18px; }
+    .myf-n { position: static; }
+    body:not(.link-hub):not([data-my-at="apps"]) .settings { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 24px; align-items: start; }
+    .myf-parts { grid-column: 1; grid-row: 1; margin: 0; }
+    .settings > .section { grid-column: 2; grid-row: 1; min-width: 0; }
+    .myf-row::after { display: none; }
+}
